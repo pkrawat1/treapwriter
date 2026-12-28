@@ -1,4 +1,4 @@
-/* wordgard-rust demo styling — clean, compact, dark by default. System font
+/* treapwriter demo styling — clean, compact, dark by default. System font
    stack for chrome/UI; monospace only inside the editor grid. */
 
 :root {
@@ -341,18 +341,18 @@ label.inline {
 
 /* --- the virtualized editor ---------------------------------------------- */
 
-.editor-pane .wg-editor-root {
+.editor-pane .tpw-editor-root {
   flex: 1;
   min-height: 0;
   background: var(--bg-editor);
 }
 
-.wg-editor-root {
+.tpw-editor-root {
   position: relative;
   height: 100%;
 }
 
-.wg-editor-scroll {
+.tpw-editor-scroll {
   position: absolute;
   inset: 0;
   overflow: auto;
@@ -362,12 +362,12 @@ label.inline {
   background: transparent;
 }
 
-.wg-editor-canvas {
+.tpw-editor-canvas {
   position: absolute;
   inset: 0;
 }
 
-.wg-editor-sizer {
+.tpw-editor-sizer {
   position: relative;
   width: 1px;
 }
@@ -376,13 +376,13 @@ label.inline {
    click-through by default so empty layer space never blocks the canvas
    underneath; only a mounted island's own root element (a direct child)
    captures pointer events for its own interactions. */
-.wg-editor-widgets {
+.tpw-editor-widgets {
   position: absolute;
   inset: 0 0 auto 0;
   pointer-events: none;
 }
 
-.wg-editor-widgets > * {
+.tpw-editor-widgets > * {
   pointer-events: auto;
   position: absolute;
 }
@@ -390,11 +390,11 @@ label.inline {
 /* Selection ring (Task 3): view.js's _syncWidgets toggles this class when
    the current canvas selection fully encloses an island's char range —
    e.g. after Backspace/Delete's first press selects the whole island. */
-.wg-editor-widgets > .wg-widget-selected {
+.tpw-editor-widgets > .tpw-widget-selected {
   outline: 2px solid var(--accent);
 }
 
-.wg-editor-a11y {
+.tpw-editor-a11y {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -403,13 +403,13 @@ label.inline {
   white-space: nowrap;
 }
 
-/* --wg-text-pad is the single source for the text inset; view.js reads it to
+/* --tpw-text-pad is the single source for the text inset; view.js reads it to
    build the canvas theme (_syncTheme) and for mouse hit-testing. */
-.wg-editor-root {
-  --wg-text-pad: 10px;
+.tpw-editor-root {
+  --tpw-text-pad: 10px;
 }
 
-.wg-editor-hidden-input {
+.tpw-editor-hidden-input {
   position: absolute;
   width: 1px;
   height: 1em;
@@ -426,14 +426,14 @@ label.inline {
 }
 
 /* --- table widget island (Task 7) -----------------------------------------
-   `.wg-table-island` IS the mounted island's own root element (`el`) --
-   `.wg-editor-widgets > *` above already forces `position: absolute` on it
-   and `.wg-editor-widgets > .wg-widget-selected` already rings it on
+   `.tpw-table-island` IS the mounted island's own root element (`el`) --
+   `.tpw-editor-widgets > *` above already forces `position: absolute` on it
+   and `.tpw-editor-widgets > .tpw-widget-selected` already rings it on
    selection, so neither is repeated here. Being `position`ed (absolute) is
    itself enough of a containing block for the grip/strip children
    positioned absolutely below, so there's no separate wrapper element. */
-.wg-table-island {
-  left: var(--wg-text-pad, 10px);
+.tpw-table-island {
+  left: var(--tpw-text-pad, 10px);
   border-collapse: collapse;
   table-layout: fixed;
   background: var(--bg-editor);
@@ -442,7 +442,7 @@ label.inline {
   line-height: 22px;
 }
 
-.wg-table-island td {
+.tpw-table-island td {
   border: 1px solid var(--border);
   padding: 0 6px;
   min-width: 32px;
@@ -452,7 +452,7 @@ label.inline {
   outline: none;
 }
 
-.wg-table-island td:focus {
+.tpw-table-island td:focus {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   background: var(--bg-input);
@@ -461,17 +461,17 @@ label.inline {
 /* Column resize grip: a thin drag target straddling a column boundary,
    invisible until hovered/dragged so it never competes visually with the
    grid lines the border rule above already draws. */
-.wg-col-grip {
+.tpw-col-grip {
   position: absolute;
   top: 0;
   width: 6px;
   cursor: col-resize;
-  /* Same reason as .wg-image-handle: a touch drag here is a resize. */
+  /* Same reason as .tpw-image-handle: a touch drag here is a resize. */
   touch-action: none;
   background: transparent;
 }
 
-.wg-col-grip:hover {
+.tpw-col-grip:hover {
   background: var(--accent-dim);
   opacity: 0.6;
 }
@@ -479,7 +479,7 @@ label.inline {
 /* Floating structural-affordance strip: shown only while a cell is
    focused (TableIsland toggles `display` directly), positioned just under
    that cell. */
-.wg-table-strip {
+.tpw-table-strip {
   position: absolute;
   z-index: 1;
   display: none;
@@ -494,22 +494,22 @@ label.inline {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 
-.wg-table-strip-btn {
+.tpw-table-strip-btn {
   font-size: 11px;
   padding: 3px 6px;
   white-space: nowrap;
 }
 
 /* --- math widget island (Task 9) -------------------------------------------
-   `.wg-math-island` is a plain <div> (no native element like <table> fits
+   `.tpw-math-island` is a plain <div> (no native element like <table> fits
    "rendered LaTeX"), left-anchored at the text inset same as
-   `.wg-table-island` -- `.wg-editor-widgets > *` already forces `position:
+   `.tpw-table-island` -- `.tpw-editor-widgets > *` already forces `position:
    absolute` and rings selection, so neither is repeated here. `display:
    inline-flex` lays out the top-level node sequence (text/sym/frac/sqrt/
    sup/sub siblings) in a row, centered vertically against tall children
    like a stacked fraction. */
-.wg-math-island {
-  left: var(--wg-text-pad, 10px);
+.tpw-math-island {
+  left: var(--tpw-text-pad, 10px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -523,13 +523,13 @@ label.inline {
   cursor: text;
 }
 
-.wg-math-island:hover {
+.tpw-math-island:hover {
   outline: 1px solid var(--border-soft);
 }
 
 /* Nested node sequences (frac num/den, sqrt's arg, sup/sub's arg) get the
    same row layout as the island's own top-level sequence. */
-.wg-math-seq {
+.tpw-math-seq {
   display: inline-flex;
   align-items: center;
 }
@@ -537,7 +537,7 @@ label.inline {
 /* parseMath ok:false (malformed LaTeX) or an in-flight edit that's
    momentarily broken MATH_RE -- shown as the raw source in a tinted <code>
    rather than crashing on a tree that was never built. */
-.wg-math-error {
+.tpw-math-error {
   color: var(--danger);
   background: var(--bg-input);
   border: 1px solid var(--border);
@@ -546,7 +546,7 @@ label.inline {
   font-family: var(--mono);
 }
 
-.wg-math-frac {
+.tpw-math-frac {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -554,31 +554,31 @@ label.inline {
   vertical-align: middle;
 }
 
-.wg-math-frac-num,
-.wg-math-frac-den {
+.tpw-math-frac-num,
+.tpw-math-frac-den {
   display: inline-flex;
   padding: 0 2px;
 }
 
 /* The fraction bar sits between numerator and denominator, drawn as the
    denominator's own border-top rather than a separate element. */
-.wg-math-frac-den {
+.tpw-math-frac-den {
   border-top: 1px solid var(--text);
 }
 
-.wg-math-sqrt {
+.tpw-math-sqrt {
   display: inline-flex;
   align-items: flex-start;
   margin: 0 2px;
 }
 
-.wg-math-sqrt-glyph {
+.tpw-math-sqrt-glyph {
   padding-right: 1px;
 }
 
 /* The radical's overline, same border-top-as-rule technique as the
    fraction bar above. */
-.wg-math-sqrt-arg {
+.tpw-math-sqrt-arg {
   display: inline-flex;
   border-top: 1px solid var(--text);
   padding-top: 1px;
@@ -586,7 +586,7 @@ label.inline {
 
 /* Edit mode: textarea (raw LaTeX source) stacked above a live preview,
    replacing the static centered-row layout above while editing. */
-.wg-math-island.wg-math-editing {
+.tpw-math-island.tpw-math-editing {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -596,14 +596,14 @@ label.inline {
   cursor: default;
 }
 
-.wg-math-edit-source {
+.tpw-math-edit-source {
   font-family: var(--mono);
   font-size: 13px;
   min-height: 44px;
   resize: vertical;
 }
 
-.wg-math-edit-preview {
+.tpw-math-edit-preview {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -617,22 +617,22 @@ label.inline {
 }
 
 /* --- image widget island (Task 10) -----------------------------------------
-   `.wg-image-island` IS the mounted island's own root element (a <figure>)
-   -- `.wg-editor-widgets > *` already forces `position: absolute` on it and
-   `.wg-editor-widgets > .wg-widget-selected` already rings it on selection,
+   `.tpw-image-island` IS the mounted island's own root element (a <figure>)
+   -- `.tpw-editor-widgets > *` already forces `position: absolute` on it and
+   `.tpw-editor-widgets > .tpw-widget-selected` already rings it on selection,
    so neither is repeated here, same as table/math's own island rules. A
    <figure> (not a plain <div>) is what naturally pairs with an optional
    <figcaption> child below, without a separate wrapper -- being
    `position`ed is itself enough of a containing block for the resize
    handle positioned absolutely below. */
-.wg-image-island {
-  left: var(--wg-text-pad, 10px);
+.tpw-image-island {
+  left: var(--tpw-text-pad, 10px);
   display: inline-block;
   margin: 0;
   line-height: 0; /* collapses the gap under img's default inline baseline alignment */
 }
 
-.wg-image-island img {
+.tpw-image-island img {
   display: block;
   max-width: 100%;
   border-radius: var(--radius);
@@ -642,7 +642,7 @@ label.inline {
    'none' and 'flex' (never relies on an empty-string fallback to this base
    rule, same explicit-value discipline table-widget.js's own strip
    show/hide uses), swapped in on a load error or a security-gate reject. */
-.wg-image-placeholder {
+.tpw-image-placeholder {
   display: none;
   align-items: center;
   justify-content: center;
@@ -659,7 +659,7 @@ label.inline {
   overflow-wrap: break-word;
 }
 
-.wg-image-caption {
+.tpw-image-caption {
   margin-top: 4px;
   line-height: 1.3;
   color: var(--text-dim);
@@ -668,12 +668,12 @@ label.inline {
 }
 
 /* Corner resize handle: bottom-right, invisible until hovered -- same
-   reveal-on-hover restraint as .wg-col-grip so it never visually competes
+   reveal-on-hover restraint as .tpw-col-grip so it never visually competes
    with the image itself when idle. CSS-anchored to the figure's own corner
    (right/bottom: 0) rather than JS-positioned like table's per-column
    grips: a single corner tracks the figure's own box automatically as it
    resizes, no equivalent of _positionGrips needed. */
-.wg-image-handle {
+.tpw-image-handle {
   position: absolute;
   right: 0;
   bottom: 0;
@@ -687,7 +687,7 @@ label.inline {
   border-bottom: 2px solid transparent;
 }
 
-.wg-image-island:hover .wg-image-handle {
+.tpw-image-island:hover .tpw-image-handle {
   border-right-color: var(--accent-dim);
   border-bottom-color: var(--accent-dim);
 }
@@ -743,7 +743,7 @@ label.inline {
   border-bottom: 1px solid var(--border);
 }
 
-.collab-side .wg-editor-root {
+.collab-side .tpw-editor-root {
   flex: 1;
   min-height: 0;
   background: var(--bg-editor);

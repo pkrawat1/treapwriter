@@ -12,7 +12,7 @@ from test_composition import cdp, comp, commit, ime_key, runs
 from test_collab import open_collab, leaf, place, texts, wait_converged, PARA2, PARA3
 
 SPELL = """(a) => {
-  const v = wg.view;
+  const v = tpw.view;
   const l = v.leaves.find((r) => r.text.includes(a.word));
   const from = l.start + l.text.indexOf(a.word);
   const [p, q] = [v.posToDom(from), v.posToDom(from + a.word.length)];
@@ -34,10 +34,10 @@ KEY = """(k) => {
 def load(ed, html, mode='edit', query=''):
     ed.open(query)
     ed.js("""(a) => {
-      wg.ed.setHTML(a.html);
-      wg.view.setMode(a.mode);
-      wg.view.focus();
-      wg.view.setCaret(wg.view.index.firstLeaf().start);
+      tpw.ed.setHTML(a.html);
+      tpw.view.setMode(a.mode);
+      tpw.view.focus();
+      tpw.view.setCaret(tpw.view.index.firstLeaf().start);
     }""", {'html': html, 'mode': mode})
 
 
@@ -46,7 +46,7 @@ def on_windows(ed):
 
 
 def look(ed):
-    return ed.js("wg.view.index.leavesIn(0, wg.editor.len()).map((r) => [r.text, r.spans.map(([n, , m, a]) => [n, m, Object.keys(a ?? {})])])")
+    return ed.js("tpw.view.index.leavesIn(0, tpw.editor.len()).map((r) => [r.text, r.spans.map(([n, , m, a]) => [n, m, Object.keys(a ?? {})])])")
 
 
 # --- input methods -----------------------------------------------------------
@@ -77,8 +77,8 @@ def a_peer_writing_meanwhile_leaves_that_one_step(ed):
     place(p, 'alice', PARA2, 5, b['start'] + 4 - a['start'])
     s = p.context.new_cdp_session(p)
     comp(s, 'に')
-    p.evaluate("(at) => wgc.edit('bob', at, at, 'Bob ')", leaf(p, 'bob', 'Collaborating')['start'])
-    p.wait_for_function("wgc.clients.get('alice').view.leaves[0].text.startsWith('Bob ')")
+    p.evaluate("(at) => tpwc.edit('bob', at, at, 'Bob ')", leaf(p, 'bob', 'Collaborating')['start'])
+    p.wait_for_function("tpwc.clients.get('alice').view.leaves[0].text.startsWith('Bob ')")
     comp(s, 'にほ')
     commit(s, '日本')
     wait_converged(p)
@@ -131,24 +131,24 @@ def enter_and_escape_of_an_input_method_leave_the_fields_alone(ed):
     # The address of a link.
     ed.caret('This page', 3)
     ed.press('Mod+k')
-    ed.page.wait_for_selector('.wg-link-url')
+    ed.page.wait_for_selector('.tpw-link-url')
     comp(s, 'に')
     ime_key(s, 'Escape')
-    eq(at(), 'wg-link-url')
+    eq(at(), 'tpw-link-url')
     commit(s, 'に')
     ed.press('Escape')
     # What a picture shows.
     ed.js("""() => {
-      const r = wg.view.leaves.find((r) => r.atom?.type === 'image');
-      wg.view.setSelection(r.start, r.start + r.len);
+      const r = tpw.view.leaves.find((r) => r.atom?.type === 'image');
+      tpw.view.setSelection(r.start, r.start + r.len);
     }""")
-    ed.page.focus('.wg-image-alt')
+    ed.page.focus('.tpw-image-alt')
     for key in ('Enter', 'Escape'):
         comp(s, 'に')
         ime_key(s, key)
-        eq(at(), 'wg-image-alt', key)
+        eq(at(), 'tpw-image-alt', key)
         commit(s, '日')
-    eq(ed.js("document.querySelector('.wg-image-alt').value"), 'sample日日')
+    eq(ed.js("document.querySelector('.tpw-image-alt').value"), 'sample日日')
     ed.press('Enter')
     assert any('sample日日' in t for t in ed.texts()), ed.texts()
 
@@ -156,18 +156,18 @@ def enter_and_escape_of_an_input_method_leave_the_fields_alone(ed):
 @test
 def the_key_that_ended_a_composition_in_safari_does_nothing_more(ed):
     load(ed, '<p>the one and the other and the last</p>')
-    label = lambda: ed.js("document.querySelector('.wg-find-count').textContent")
+    label = lambda: ed.js("document.querySelector('.tpw-find-count').textContent")
     ed.press('Mod+f')
     s = cdp(ed)
     comp(s, 'th')
     commit(s, 'the')
-    ed.page.wait_for_function("document.querySelector('.wg-find-count').textContent.includes('4')")
+    ed.page.wait_for_function("document.querySelector('.tpw-find-count').textContent.includes('4')")
     was = label()
     ime_key(s, 'Enter')
     ed.page.wait_for_timeout(50)
     eq(label(), was, 'the search stays where it is')
     ime_key(s, 'Escape')
-    assert ed.js('wg.find.isOpen')
+    assert ed.js('tpw.find.isOpen')
     ed.press('Enter')
     ed.page.wait_for_timeout(50)
     assert label() != was, 'a plain Enter goes on'
@@ -175,11 +175,11 @@ def the_key_that_ended_a_composition_in_safari_does_nothing_more(ed):
     # A new comment.
     ed.select(ed.leaf('the')['start'], ed.leaf('the')['start'] + 3)
     ed.page.click('#comment-btn')
-    ed.page.wait_for_selector('.wg-cc-new')
+    ed.page.wait_for_selector('.tpw-cc-new')
     comp(s, 'に')
     commit(s, '日')
     ime_key(s, 'Escape')
-    eq(ed.js("document.activeElement.className"), 'wg-cc-new')
+    eq(ed.js("document.activeElement.className"), 'tpw-cc-new')
 
 
 @test
@@ -210,7 +210,7 @@ def ctrl_alt_types_what_the_layout_has_there(ed):
         for altgr in (True, False):
             taken = ed.js(KEY, {'key': key, 'code': code, 'modifierAltGraph': altgr, **mods})
             eq(taken, False, f'{name} {key}')
-    eq(ed.js("document.querySelectorAll('.wg-cc-new').length"), 0, 'no comment was begun')
+    eq(ed.js("document.querySelectorAll('.tpw-cc-new').length"), 0, 'no comment was begun')
     eq(ed.leaves()[0][0], 0, 'and no heading made')
     # Where the layout has nothing there, the keys are the shortcut they are in Word.
     for key, code, kind in (('é', 'Digit2', 2), ('"', 'Digit3', 3), ('1', 'Digit1', 1), ('ě', 'Digit2', 2)):
@@ -218,17 +218,17 @@ def ctrl_alt_types_what_the_layout_has_there(ed):
         eq(ed.leaves()[0][0], kind, key)
     for key, code in (('m', 'Semicolon'), ('ь', 'KeyM')):
         eq(ed.js(KEY, {'key': key, 'code': code, **mods}), True, key)
-        ed.page.wait_for_selector('.wg-cc-new')
+        ed.page.wait_for_selector('.tpw-cc-new')
         ed.press('Escape')
-        ed.page.wait_for_function("!document.querySelector('.wg-cc-new')?.checkVisibility()")
+        ed.page.wait_for_function("!document.querySelector('.tpw-cc-new')?.checkVisibility()")
 
 
 @test
 def the_find_bars_alt_keys_are_the_letters_and_not_their_places(ed):
     on_windows(ed)
     ed.open()
-    ed.js('wg.find.open()')
-    pressed = lambda: ed.js("wg.find.options.matchCase")
+    ed.js('tpw.find.open()')
+    pressed = lambda: ed.js("tpw.find.options.matchCase")
     eq(ed.js(KEY, {'key': 'c', 'code': 'KeyI', 'altKey': True}), True, 'C on Dvorak')
     eq(pressed(), True)
     eq(ed.js(KEY, {'key': 'j', 'code': 'KeyC', 'altKey': True}), False, 'J on Dvorak')
@@ -245,21 +245,21 @@ TABLE = '<table dir="rtl"><tr><td>אב</td><td>גד</td></tr><tr><td></td><td></
 def a_line_with_no_letter_in_a_right_to_left_table_reads_as_the_table(ed):
     load(ed, '<p>z</p><table><tr><td>a</td><td>b</td></tr><tr><td></td><td></td></tr></table>')
     ed.js("""() => {
-      const at = wg.editor.tableAt(wg.view.leaves[1].start).index;
-      wg.view.applyUntracked((e, ctx) => e.setBlockAttrAt(at, 'dir', 'rtl', ctx.author, ctx.now()));
+      const at = tpw.editor.tableAt(tpw.view.leaves[1].start).index;
+      tpw.view.applyUntracked((e, ctx) => e.setBlockAttrAt(at, 'dir', 'rtl', ctx.author, ctx.now()));
     }""")
-    way = lambda: ed.js("wg.view.leaves.slice(1, 5).map((r) => getComputedStyle(r.el).direction)")
+    way = lambda: ed.js("tpw.view.leaves.slice(1, 5).map((r) => getComputedStyle(r.el).direction)")
     eq(way(), ['ltr', 'ltr', 'rtl', 'rtl'], 'the empty cells')
-    ed.js('wg.view.setCaret(wg.view.leaves[3].start)')
+    ed.js('tpw.view.setCaret(tpw.view.leaves[3].start)')
     ed.type('12')
     eq(way(), ['ltr', 'ltr', 'rtl', 'rtl'], 'a number')
     ed.type('x')
     eq(way(), ['ltr', 'ltr', 'ltr', 'rtl'], 'a letter has its own')
     # The arrows go through an empty cell and do not turn back in it.
-    ed.js('wg.view.setCaret(wg.view.leaves[4].start)')
+    ed.js('tpw.view.setCaret(tpw.view.leaves[4].start)')
     ed.press('ArrowRight')
     ed.page.wait_for_timeout(50)
-    row = ed.js("(({ start, len }) => ({ start, len }))(wg.view.leaves[3])")
+    row = ed.js("(({ start, len }) => ({ start, len }))(tpw.view.leaves[3])")
     eq(ed.sel()['head'], row['start'] + row['len'], 'Right is back')
 
 
@@ -275,7 +275,7 @@ def files_say_the_direction_of_lines_that_have_no_letter(ed):
     load(ed, html)
     out = ed.js("""async () => {
       const [{ documentIR }, { irToHtmlDocument }] = await Promise.all([import('/src/export/doc-io.js'), import('/src/export/html.js')]);
-      const page = new DOMParser().parseFromString(irToHtmlDocument(documentIR(wg.view.index)), 'text/html');
+      const page = new DOMParser().parseFromString(irToHtmlDocument(documentIR(tpw.view.index)), 'text/html');
       return [...page.querySelectorAll('body > p')].filter((p) => /^\\d+$/.test(p.textContent)).map((p) => p.dir || 'ltr');
     }""")
     eq(out, want)
@@ -284,12 +284,12 @@ def files_say_the_direction_of_lines_that_have_no_letter(ed):
 @test
 def a_saved_page_is_in_the_language_of_the_editor(ed):
     ed.open()
-    lang = lambda: ed.js("new DOMParser().parseFromString(wgExport.toHtml(), 'text/html').documentElement.getAttribute('lang')")
+    lang = lambda: ed.js("new DOMParser().parseFromString(tpwExport.toHtml(), 'text/html').documentElement.getAttribute('lang')")
     eq(lang(), 'en', 'what the page says')
-    ed.js("wg.view.root.parentNode.lang = 'ja'")
+    ed.js("tpw.view.root.parentNode.lang = 'ja'")
     eq(lang(), 'ja', 'what is said nearer to the text')
     ed.js("""() => {
-      wg.view.root.parentNode.removeAttribute('lang');
+      tpw.view.root.parentNode.removeAttribute('lang');
       document.documentElement.removeAttribute('lang');
     }""")
     eq(lang(), None, 'nothing is known')
@@ -318,7 +318,7 @@ def words_and_numbers_of_a_right_to_left_page_keep_their_order(ed):
     ed.js("document.documentElement.dir = 'rtl'")
     ed.press('Mod+f')
     ed.type('the')
-    ed.page.wait_for_function("/\\d of \\d/.test(document.querySelector('.wg-find-count').textContent)")
+    ed.page.wait_for_function("/\\d of \\d/.test(document.querySelector('.tpw-find-count').textContent)")
     ed.page.wait_for_function("document.querySelector('#wordcount').textContent")
     # Where the first and the last character of the text are drawn.
     ends = """(sel) => {
@@ -331,7 +331,7 @@ def words_and_numbers_of_a_right_to_left_page_keep_their_order(ed):
       };
       return [at(0), at(node.length - 1)];
     }"""
-    for sel in ('.wg-find-count', '#wordcount'):
+    for sel in ('.tpw-find-count', '#wordcount'):
         first, last = ed.js(ends, sel)
         assert first < last, (sel, first, last)
 
@@ -343,9 +343,9 @@ def a_comment_in_hebrew_ends_with_its_full_stop(ed):
     ed.page.click('#comment-btn')
     ed.type('שלום עולם.')
     ed.press('Mod+Enter')
-    ed.page.wait_for_selector('.wg-cc-body')
+    ed.page.wait_for_selector('.tpw-cc-body')
     first, stop = ed.js("""() => {
-      const node = document.querySelector('.wg-cc-body').firstChild;
+      const node = document.querySelector('.tpw-cc-body').firstChild;
       return [0, node.length - 1].map((k) => {
         const r = document.createRange();
         r.setStart(node, k);
@@ -363,25 +363,25 @@ def a_comment_in_hebrew_ends_with_its_full_stop(ed):
 def accents_are_found_however_they_are_written(ed):
     load(ed, '<p>Cafe\u0301 and café and cafe</p>')
     count = lambda q: ed.js("""(q) => {
-      wg.find.open();
-      wg.find.setQuery(q);
-      return new Promise((done) => setTimeout(() => done(document.querySelector('.wg-find-count').textContent), 400));
+      tpw.find.open();
+      tpw.find.setQuery(q);
+      return new Promise((done) => setTimeout(() => done(document.querySelector('.tpw-find-count').textContent), 400));
     }""", q)
     assert '2' in count('café'), count('café')
     assert count('cafe').endswith('1'), count('cafe')
     # Nothing is left behind of what is replaced.
-    ed.js("wg.find.open({ replace: true })")
-    ed.js("wg.find.setQuery('café')")
-    ed.js("wg.find.replaceInput.value = 'tea'")
+    ed.js("tpw.find.open({ replace: true })")
+    ed.js("tpw.find.setQuery('café')")
+    ed.js("tpw.find.replaceInput.value = 'tea'")
     ed.page.wait_for_timeout(400)
-    ed.js("wg.find.replaceAll()")
-    ed.page.wait_for_function("wg.editor.textContent(0, wg.editor.len()).includes('tea')")
+    ed.js("tpw.find.replaceAll()")
+    ed.page.wait_for_function("tpw.editor.textContent(0, tpw.editor.len()).includes('tea')")
     eq(ed.texts(), ['tea and tea and cafe'])
 
 
 @test
 def a_link_ends_at_the_sign_after_it(ed):
-    link = lambda: ed.js("wg.view.leaves[0].spans.flatMap(([, , , a]) => a?.link ?? [])")
+    link = lambda: ed.js("tpw.view.leaves[0].spans.flatMap(([, , , a]) => a?.link ?? [])")
     for typed, want in (('参见 https://example.com/a。 ', 'https://example.com/a'), ('请看https://example.com，谢谢 ', 'https://example.com'), ('انظر https://example.com/a؟ ', 'https://example.com/a')):
         load(ed, '<p></p>')
         ed.type(typed)
@@ -398,11 +398,11 @@ def a_corrected_word_keeps_its_comment(ed):
         ed.page.click('#comment-btn')
         ed.type('hm')
         ed.press('Mod+Enter')
-        ed.page.wait_for_selector('.wg-cc-body')
-        ed.js('(m) => wg.view.setMode(m)', mode)
+        ed.page.wait_for_selector('.tpw-cc-body')
+        ed.js('(m) => tpw.view.setMode(m)', mode)
         ed.js(SPELL, {'word': 'worrd', 'text': 'word'})
         if mode == 'suggest':
-            ed.js("wg.suggestions.acceptAll()")
+            ed.js("tpw.suggestions.acceptAll()")
             ed.page.wait_for_timeout(50)
         eq(look(ed), [['one word two', [[4, 0, []], [4, 1, ['comment']], [4, 0, []]]]], mode)
 
@@ -410,17 +410,17 @@ def a_corrected_word_keeps_its_comment(ed):
 @test
 def two_people_deleting_one_letter_take_away_no_more(ed):
     p = open_collab(ed.page, ed.backend)
-    clients = p.evaluate('[...wgc.clients.keys()]')[:2]
+    clients = p.evaluate('[...tpwc.clients.keys()]')[:2]
     for n, cluster in enumerate(('👨\u200d👩\u200d👧\u200d👦', '👍🏽', '🇮🇳', 'क्षि', 'e\u0301'), 1):
         place(p, clients[0], PARA2, 0)
         p.keyboard.insert_text(f'<{cluster}>')
         wait_converged(p)
-        p.evaluate("(ids) => ids.forEach((id) => wgc.setOffline(id, true))", clients)
+        p.evaluate("(ids) => ids.forEach((id) => tpwc.setOffline(id, true))", clients)
         # One has the caret behind it and the other in front.
         for client, off, key in ((clients[0], 1 + len(cluster.encode('utf-16-le')) // 2, 'Backspace'), (clients[1], 1, 'Delete')):
             place(p, client, PARA2, off)
             p.keyboard.press(key)
-        p.evaluate("(ids) => ids.forEach((id) => wgc.setOffline(id, false))", clients)
+        p.evaluate("(ids) => ids.forEach((id) => tpwc.setOffline(id, false))", clients)
         wait_converged(p)
         line = next(t for t in texts(p, clients[0]) if PARA2 in t)
         assert line.startswith('<>' * n + PARA2), (cluster, line)

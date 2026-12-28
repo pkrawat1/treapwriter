@@ -1,10 +1,10 @@
 /* Notices, and everything print needs. */
 
-.wg-toast[hidden] {
+.tpw-toast[hidden] {
   display: none;
 }
 
-.wg-toast {
+.tpw-toast {
   position: fixed;
   z-index: 60;
   left: 50%;
@@ -13,25 +13,25 @@
   max-width: 80vw;
   padding: 8px 14px;
   border-radius: 6px;
-  background: var(--wg-toast-bg);
+  background: var(--tpw-toast-bg);
   color: #fff;
   font: 13px/1.4 system-ui, sans-serif;
 }
 
-.wg-print-notice {
+.tpw-print-notice {
   display: none;
 }
 
 /* The paper is the choice of the page that is printed, so this is only for an
    app that fills it. */
-@page wg-app {
+@page tpw-app {
   size: A4;
   margin: 20mm 18mm;
 }
 
 @media print {
-  .wg-app {
-    page: wg-app;
+  .tpw-app {
+    page: tpw-app;
     height: auto;
     display: block;
     background: #fff;
@@ -39,38 +39,38 @@
   }
 
   /* Chrome, the controls and every overlay the editor draws over the text. */
-  .wg-toolbar,
-  .wg-statusbar,
-  .wg-popup-menu,
-  .wg-toast,
-  .wg-find,
-  .wg-find-layer,
-  .wg-comments,
-  .wg-table-toolbar,
-  .wg-table-menu,
-  .wg-col-handle,
-  .wg-link-pop,
-  .wg-note-pop,
-  .wg-remote-layer,
-  .wg-remote-caret,
-  .wg-remote-flag,
-  .wg-remote-sel,
-  .wg-peer,
-  .wg-spacer {
+  .tpw-toolbar,
+  .tpw-statusbar,
+  .tpw-popup-menu,
+  .tpw-toast,
+  .tpw-find,
+  .tpw-find-layer,
+  .tpw-comments,
+  .tpw-table-toolbar,
+  .tpw-table-menu,
+  .tpw-col-handle,
+  .tpw-link-pop,
+  .tpw-note-pop,
+  .tpw-remote-layer,
+  .tpw-remote-caret,
+  .tpw-remote-flag,
+  .tpw-remote-sel,
+  .tpw-peer,
+  .tpw-spacer {
     display: none !important;
   }
 
-  .wg-editor {
+  .tpw-editor {
     display: block;
     height: auto;
   }
 
-  .wg-scroller {
+  .tpw-scroller {
     overflow: visible;
     height: auto;
   }
 
-  .wg-page {
+  .tpw-page {
     max-width: none;
     margin: 0;
     padding: 0;
@@ -79,11 +79,11 @@
     background: #fff;
   }
 
-  .wg-page > .wg-dom {
+  .tpw-page > .tpw-dom {
     padding: 0;
   }
 
-  .wg-dom {
+  .tpw-dom {
     caret-color: transparent;
     font-size: 11pt;
     color: #000;
@@ -93,108 +93,108 @@
     print-color-adjust: exact;
   }
 
-  .wg-dom ::selection,
-  .wg-dom::selection {
+  .tpw-dom ::selection,
+  .tpw-dom::selection {
     background: transparent;
   }
 
-  .wg-dom table.wg-table td.wg-cell-selected {
+  .tpw-dom table.tpw-table td.tpw-cell-selected {
     box-shadow: none;
   }
 
-  .wg-dom[aria-readonly='true']:focus-visible,
-  .wg-dom .wg-atom-selected {
+  .tpw-dom[aria-readonly='true']:focus-visible,
+  .tpw-dom .tpw-atom-selected {
     outline: none;
   }
 
   /* The room above a table is for its toolbar. */
-  .wg-dom table.wg-table:not(:first-child) {
+  .tpw-dom table.tpw-table:not(:first-child) {
     margin-top: 12px;
   }
 
-  .wg-dom h1,
-  .wg-dom h2,
-  .wg-dom h3,
-  .wg-dom h4,
-  .wg-dom h5,
-  .wg-dom h6 {
+  .tpw-dom h1,
+  .tpw-dom h2,
+  .tpw-dom h3,
+  .tpw-dom h4,
+  .tpw-dom h5,
+  .tpw-dom h6 {
     break-after: avoid;
     page-break-after: avoid;
   }
 
-  .wg-dom p,
-  .wg-dom li {
+  .tpw-dom p,
+  .tpw-dom li {
     orphans: 2;
     widows: 2;
   }
 
-  .wg-dom table,
-  .wg-dom tr,
-  .wg-dom pre,
-  .wg-dom blockquote,
-  .wg-dom img {
+  .tpw-dom table,
+  .tpw-dom tr,
+  .tpw-dom pre,
+  .tpw-dom blockquote,
+  .tpw-dom img {
     break-inside: avoid;
     page-break-inside: avoid;
   }
 
   /* A picture taller than a page would be cut at its foot. */
-  .wg-dom img {
+  .tpw-dom img {
     max-height: 96vh;
     object-fit: contain;
   }
 
   /* A formula cannot be scrolled to its end here. It goes on in a next line
      instead, though not inside a fraction or a root. */
-  .wg-dom .wg-math {
+  .tpw-dom .tpw-math {
     white-space: normal;
     overflow-wrap: anywhere;
   }
 
-  .wg-dom .wg-math :is(.wg-math-frac, .wg-math-sqrt) {
+  .tpw-dom .tpw-math :is(.tpw-math-frac, .tpw-math-sqrt) {
     white-space: nowrap;
   }
 
   /* All columns share the width of the paper. From so many on, a cell's
      padding would leave its text no room and push the last ones off it. */
-  .wg-dom table.wg-table:has(> colgroup > col:nth-child(16)) td {
+  .tpw-dom table.tpw-table:has(> colgroup > col:nth-child(16)) td {
     padding-inline: 2px;
   }
 
-  .wg-dom table.wg-table:has(> colgroup > col:nth-child(32)) td {
+  .tpw-dom table.tpw-table:has(> colgroup > col:nth-child(32)) td {
     padding-inline: 1px;
     font-size: 6pt;
   }
 
   /* A table taller than a page still has to split, so only its rows are
      protected and a repeated header keeps long tables readable. */
-  .wg-dom table {
+  .tpw-dom table {
     break-inside: auto;
     page-break-inside: auto;
   }
 
   /* A merged cell counts as part of its first row, which would keep all the
      rows it reaches into on one page. */
-  .wg-dom tr:has(> [rowspan]) {
+  .tpw-dom tr:has(> [rowspan]) {
     break-inside: auto;
     page-break-inside: auto;
   }
 
-  .wg-dom tr:has(> [rowspan]) > td:not([rowspan]) {
+  .tpw-dom tr:has(> [rowspan]) > td:not([rowspan]) {
     break-inside: avoid;
   }
 
   /* The editor has no thead, whose place a header row takes here, so that it
      is at the top of every page. One whose cells reach into the rows below
      cannot leave them. */
-  .wg-dom table[data-header-row] > tbody:not(:has(> tr:first-child > [rowspan])) {
+  .tpw-dom table[data-header-row] > tbody:not(:has(> tr:first-child > [rowspan])) {
     display: contents;
   }
 
-  .wg-dom table[data-header-row] > tbody:not(:has(> tr:first-child > [rowspan])) > tr:first-child {
+  .tpw-dom table[data-header-row] > tbody:not(:has(> tr:first-child > [rowspan])) > tr:first-child {
     display: table-header-group;
   }
 
-  .wg-print-notice[data-active] {
+  .tpw-print-notice[data-active] {
     display: block;
     margin: 0 0 12pt;
     padding: 8pt 10pt;

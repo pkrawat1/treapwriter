@@ -6,7 +6,7 @@
 import { expandTabsForMeasure } from './measure.js';
 import { snapOffSurrogate } from '../utf16.js';
 
-// Block kinds (u8) — frozen contract, mirrors crates/wordgard-core/src/block.rs.
+// Block kinds (u8) — frozen contract, mirrors crates/treapwriter-core/src/block.rs.
 // Duplicated (not imported) so the canvas modules stay backend-agnostic, same
 // convention as view.js's own copies.
 export const PARAGRAPH = 0;
@@ -47,7 +47,7 @@ export const DEFAULT_THEME = {
   codeBg: 'rgba(120, 130, 150, 0.14)',
 };
 
-// Same sizes/weights the DOM renderer's .wg-blk-h1..h6 CSS used, but rows now
+// Same sizes/weights the DOM renderer's .tpw-blk-h1..h6 CSS used, but rows now
 // grow with their font instead of being capped at 22px (the DOM renderer's
 // fixed-slot limitation the HeightMap removes).
 const HEADING_SIZES = [20, 18, 17, 16, 15, 14];
@@ -93,7 +93,7 @@ export function blockStyle(kind, theme) {
 }
 
 // Canvas font string for one styled segment. Bold mark = weight 600 (same as
-// the DOM's .wg-b) but never downgrades an already-heavier block weight.
+// the DOM's .tpw-b) but never downgrades an already-heavier block weight.
 export function fontFor(style, marks, theme) {
   let f = '';
   if (style.italic || marks & MARK_ITALIC) f += 'italic ';

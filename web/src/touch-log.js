@@ -1,5 +1,5 @@
 // The mock's Editor::touched_since: what text changed since a caller last
-// asked (crates/wordgard-core/src/touched.rs has the reasoning).
+// asked (crates/treapwriter-core/src/touched.rs has the reasoning).
 const MAX_ENTRIES = 64;
 let nextSeq = 1;
 

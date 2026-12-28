@@ -1,17 +1,17 @@
 // Rich formatting on the JS mock: valued inline marks, block attributes and
 // the strike/sub/superscript bits. The scenarios are shared with the wasm
-// suite (crates/wordgard-wasm/tests-node/formatting.test.mjs), which holds
+// suite (crates/treapwriter-wasm/tests-node/formatting.test.mjs), which holds
 // the real core to the same expectations.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor, WgServer, MARKS, BLOCK_KINDS } from '../src/mock-editor.js';
+import { TpwEditor, TpwServer, MARKS, BLOCK_KINDS } from '../src/mock-editor.js';
 import { scenarios, at, keyRuns } from './formatting-scenarios.mjs';
 import { markAttrValid, blockAttrValid } from '../src/format-attrs.js';
 
 describe('formatting scenarios (mock)', () => {
   for (const s of scenarios) {
     test(s.name, () => {
-      assert.deepEqual(s.run({ WgEditor, WgServer }), s.expected);
+      assert.deepEqual(s.run({ TpwEditor, TpwServer }), s.expected);
     });
   }
 });
@@ -39,9 +39,9 @@ describe('formatting constants and validation (mock)', () => {
   });
 
   test('a peer that set the same key later wins the overlap in both orders of arrival', () => {
-    const server = new WgServer();
+    const server = new TpwServer();
     const [a, b] = [0, 1].map(() => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('abcdef', 0);
       return ed;
     });
@@ -61,9 +61,9 @@ describe('formatting constants and validation (mock)', () => {
   });
 
   test('a peer typing inside a link gets the link only from the sender', () => {
-    const server = new WgServer();
+    const server = new TpwServer();
     const [a, b] = [0, 1].map(() => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('abcdef', 0);
       return ed;
     });
@@ -83,7 +83,7 @@ describe('formatting constants and validation (mock)', () => {
   });
 
   test('a plain document hashes as it did before valued marks existed', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abc\ndef', 3);
     const before = ed.docHash();
     ed.setMarkAttr(at(ed, 0), at(ed, 0, 2), 'color', 'red', 3, 1);

@@ -3,7 +3,7 @@
 // mock (per spec §5's frozen JS API).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor, WgServer, BLOCK_KINDS } from '../src/mock-editor.js';
+import { TpwEditor, TpwServer, BLOCK_KINDS } from '../src/mock-editor.js';
 import { tableModel } from '../src/plugins/table-model.js';
 
 function linesText(ed, from, to) {
@@ -12,14 +12,14 @@ function linesText(ed, from, to) {
 
 describe('load / basic queries', () => {
   test('empty editor has one empty line', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     assert.equal(ed.len(), 0);
     assert.equal(ed.blockCount(), 1);
     assert.deepEqual(ed.blocks(0, 1), [{ kind: 0, text: '', spans: [], depth: 0, pos: 0, attrs: {} }]);
   });
 
   test('load seeds doc, spans, and resets history/collab', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.applyEdit(0, 0, 'stale', 1, 1);
     ed.load('abc\ndef\nghi', 7);
     assert.equal(ed.len(), 11);
@@ -32,7 +32,7 @@ describe('load / basic queries', () => {
   });
 
   test('blockAt maps a content position to its containing block index', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abc\ndef\nghi', 0);
     assert.equal(ed.blockAt(0), 0);
     assert.equal(ed.blockAt(3), 0); // the \n itself belongs to its line
@@ -41,14 +41,14 @@ describe('load / basic queries', () => {
   });
 
   test('textContent() strips block-boundary sentinels (no newlines at all)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abc\ndef\nghi', 0);
     assert.equal(ed.textContent(0, ed.len()), 'abcdefghi');
     assert.equal(ed.textContent(2, 6), 'cde');
   });
 
   test('text() slices with clamping', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello world', 0);
     assert.equal(ed.text(0, 5), 'hello');
     assert.equal(ed.text(6, 999), 'world');
@@ -59,7 +59,7 @@ describe('load / basic queries', () => {
 
 describe('applyEdit + spans', () => {
   test('insert attributes new text to the given author', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello world', 0);
     const newLen = ed.applyEdit(5, 5, ' there', 1, 100);
     assert.equal(newLen, 17);
@@ -75,7 +75,7 @@ describe('applyEdit + spans', () => {
   });
 
   test('replacing a selection deletes old span and inserts the new author run', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('aaaa', 1);
     ed.applyEdit(1, 3, 'XY', 2, 100);
     assert.equal(ed.text(0, ed.len()), 'aXYa');
@@ -87,7 +87,7 @@ describe('applyEdit + spans', () => {
   });
 
   test('adjacent same-author runs coalesce', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     ed.applyEdit(0, 0, 'foo', 1, 1);
     ed.applyEdit(3, 3, 'bar', 1, 2);
@@ -95,7 +95,7 @@ describe('applyEdit + spans', () => {
   });
 
   test('multi-line insert updates line index incrementally', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abc\ndef\nghi', 0);
     // insert "X\nY" inside "def" (between d and e, doc pos 5)
     ed.applyEdit(5, 5, 'X\nY', 3, 1);
@@ -105,7 +105,7 @@ describe('applyEdit + spans', () => {
   });
 
   test('deleting across lines merges them and shrinks the line index', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abc\ndef\nghi', 0);
     ed.applyEdit(3, 8, '', 0, 1); // remove "\ndef\n"
     assert.equal(ed.text(0, ed.len()), 'abcghi');
@@ -114,27 +114,27 @@ describe('applyEdit + spans', () => {
   });
 
   test('trailing newline creates one more empty line, like most editors', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abc\n', 0);
     assert.equal(ed.blockCount(), 2);
     assert.deepEqual(linesText(ed, 0, 2), ['abc', '']);
   });
 
   test('lines(from, to) is exclusive of `to`', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nb\nc\nd', 0);
     assert.deepEqual(linesText(ed, 1, 3), ['b', 'c']);
   });
 
   test('surrogate-pair (emoji) text survives edits and slicing', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     const grin = '\u{1F600}'; // 😀 - one astral char, two UTF-16 units
     ed.load(`a${grin}b`, 0);
     assert.equal(ed.len(), 4); // 'a' + 2 units + 'b'
     ed.applyEdit(3, 3, 'X', 1, 1); // insert right after the emoji, before 'b'
     assert.equal(ed.text(0, ed.len()), `a${grin}Xb`);
     // deleting the emoji as one unit (positions 1..3) removes it cleanly
-    const ed2 = new WgEditor();
+    const ed2 = new TpwEditor();
     ed2.load(`a${grin}b`, 0);
     ed2.applyEdit(1, 3, '', 0, 1);
     assert.equal(ed2.text(0, ed2.len()), 'ab');
@@ -143,7 +143,7 @@ describe('applyEdit + spans', () => {
 
 describe('undo / redo with authorship restore', () => {
   test('undo removes an insertion and returns the caret position', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello', 0);
     ed.applyEdit(5, 5, ' world', 1, 1);
     const caret = ed.undo();
@@ -152,7 +152,7 @@ describe('undo / redo with authorship restore', () => {
   });
 
   test('undo of a replace restores the ORIGINAL per-author spans, not the undoer', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('aaaa', 1); // all authored by 1
     ed.applyEdit(1, 3, 'ZZ', 9, 1); // author 9 overwrites the middle two chars
     assert.deepEqual(ed.blocks(0, 1)[0].spans, [
@@ -167,7 +167,7 @@ describe('undo / redo with authorship restore', () => {
   });
 
   test('undo of a mixed-authorship deletion restores each run to its own author', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     ed.applyEdit(0, 0, 'aaa', 1, 1); // author 1: "aaa"
     ed.applyEdit(3, 3, 'bbb', 2, 2); // author 2: "bbb" -> doc "aaabbb"
@@ -182,7 +182,7 @@ describe('undo / redo with authorship restore', () => {
   });
 
   test('redo re-applies the original edit and can be undone again', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello', 0);
     ed.applyEdit(5, 5, '!', 1, 1);
     ed.undo();
@@ -198,7 +198,7 @@ describe('undo / redo with authorship restore', () => {
   });
 
   test('a new edit clears the redo stack', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello', 0);
     ed.applyEdit(5, 5, '!', 1, 1);
     ed.undo();
@@ -207,7 +207,7 @@ describe('undo / redo with authorship restore', () => {
   });
 
   test('undo on an empty stack returns -1 and is a no-op', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x', 0);
     assert.equal(ed.undo(), -1);
     assert.equal(ed.text(0, ed.len()), 'x');
@@ -216,7 +216,7 @@ describe('undo / redo with authorship restore', () => {
 
 describe('changeLog', () => {
   test('newest first, with author/time/position/counts/preview', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     ed.applyEdit(0, 0, 'hello', 1, 111);
     ed.applyEdit(5, 5, ' world', 2, 222);
@@ -232,14 +232,14 @@ describe('changeLog', () => {
   });
 
   test('respects the max parameter', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     for (let i = 0; i < 5; i++) ed.applyEdit(ed.len(), ed.len(), 'x', 1, i);
     assert.equal(ed.changeLog(2).length, 2);
   });
 
   test('long inserts are truncated and newlines rendered visibly', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     ed.applyEdit(0, 0, `line one\nline two ${'x'.repeat(40)}`, 1, 1);
     const [entry] = ed.changeLog(1);
@@ -250,7 +250,7 @@ describe('changeLog', () => {
 
 describe('deletions (tombstones)', () => {
   test('tombstone keeps the ORIGINAL author of the deleted text, not the deleter', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello world', 7); // all of it authored by 7
     ed.applyEdit(5, 11, '', 1, 1); // author 1 performs the delete of " world"
     const dels = ed.deletions(0, ed.len());
@@ -261,7 +261,7 @@ describe('deletions (tombstones)', () => {
   });
 
   test('window filtering excludes tombstones outside [from, to]', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abcdefghij', 0);
     ed.applyEdit(0, 1, '', 1, 1); // delete 'a' at pos 0 (deleter is author 1, text was author 0's)
     ed.applyEdit(ed.len() - 1, ed.len(), '', 2, 2); // delete last char near doc end
@@ -273,7 +273,7 @@ describe('deletions (tombstones)', () => {
   });
 
   test('a mixed-author deletion produces one tombstone per original author run', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     ed.applyEdit(0, 0, 'aaa', 1, 1);
     ed.applyEdit(3, 3, 'bbb', 2, 2);
@@ -289,25 +289,25 @@ describe('deletions (tombstones)', () => {
 
 describe('docHash', () => {
   test('identical (text, spans) hash identically', () => {
-    const a = new WgEditor();
+    const a = new TpwEditor();
     a.load('same text', 3);
-    const b = new WgEditor();
+    const b = new TpwEditor();
     b.load('same text', 3);
     assert.equal(a.docHash(), b.docHash());
   });
 
   test('differing authorship changes the hash even with identical text', () => {
-    const a = new WgEditor();
+    const a = new TpwEditor();
     a.load('same text', 1);
-    const b = new WgEditor();
+    const b = new TpwEditor();
     b.load('same text', 2);
     assert.notEqual(a.docHash(), b.docHash());
   });
 
   test('differing text changes the hash', () => {
-    const a = new WgEditor();
+    const a = new TpwEditor();
     a.load('abc', 0);
-    const b = new WgEditor();
+    const b = new TpwEditor();
     b.load('abd', 0);
     assert.notEqual(a.docHash(), b.docHash());
   });
@@ -315,7 +315,7 @@ describe('docHash', () => {
 
 describe('collab: server + non-overlapping rebase (simplified OT)', () => {
   test('tryReceive rejects a stale version and accepts a current one', () => {
-    const server = new WgServer();
+    const server = new TpwServer();
     assert.equal(server.version(), 0);
     const bad = server.tryReceive(1, { author: 1, changes: [{ from: 0, delLen: 0, ins: 'x', timeMs: 1 }] });
     assert.equal(bad, -1);
@@ -325,7 +325,7 @@ describe('collab: server + non-overlapping rebase (simplified OT)', () => {
   });
 
   test('changesSince returns whole batches from the requested version onward', () => {
-    const server = new WgServer();
+    const server = new TpwServer();
     server.tryReceive(0, { author: 1, changes: [{ from: 0, delLen: 0, ins: 'a', timeMs: 1 }] });
     server.tryReceive(1, { author: 2, changes: [{ from: 1, delLen: 0, ins: 'bb', timeMs: 2 }] });
     assert.equal(server.changesSince(0).length, 2);
@@ -334,9 +334,9 @@ describe('collab: server + non-overlapping rebase (simplified OT)', () => {
   });
 
   test('two clients editing non-overlapping regions converge to the same doc', () => {
-    const server = new WgServer();
-    const alice = new WgEditor();
-    const bob = new WgEditor();
+    const server = new TpwServer();
+    const alice = new TpwEditor();
+    const bob = new TpwEditor();
     alice.load('0123456789', 0);
     bob.load('0123456789', 0);
 
@@ -374,7 +374,7 @@ describe('collab: server + non-overlapping rebase (simplified OT)', () => {
   });
 
   test('collabReceive with own=true just confirms and leaves positions untouched', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hi', 0);
     ed.applyEdit(2, 2, '!', 1, 1);
     const sendable = ed.collabSendable();
@@ -386,7 +386,7 @@ describe('collab: server + non-overlapping rebase (simplified OT)', () => {
   });
 
   test('collabReceive with own=false maps supplied positions across the remote edit', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello world', 0);
     // caret sitting right after "hello" (pos 5); a remote insert at pos 0 should push it right
     const remoteBatch = { author: 9, changes: [{ from: 0, delLen: 0, ins: 'XXX', timeMs: 1 }] };
@@ -396,11 +396,11 @@ describe('collab: server + non-overlapping rebase (simplified OT)', () => {
   });
 });
 
-// Same contract as wordgard-core's history: remote changes never join a local
+// Same contract as treapwriter-core's history: remote changes never join a local
 // group, but an open group's entries are the top of the undo chain.
 describe('undo groups: remote batches and undo while a group is open', () => {
   test('a remote batch landing inside an open group is rebased under it', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello', 1);
     ed.beginUndoGroup();
     ed.applyEdit(5, 5, '!', 1, 1);
@@ -416,7 +416,7 @@ describe('undo groups: remote batches and undo while a group is open', () => {
   });
 
   test('undo inside an open group undoes the group so far', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 1);
     ed.applyEdit(0, 0, 'x', 1, 1);
     ed.beginUndoGroup();
@@ -435,7 +435,7 @@ describe('undo groups: remote batches and undo while a group is open', () => {
   });
 
   test('end without begin and an empty group record nothing', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('ab', 1);
     ed.endUndoGroup();
     ed.beginUndoGroup();
@@ -448,7 +448,7 @@ describe('undo groups: remote batches and undo while a group is open', () => {
 
 describe('marks: toggleMark / marksAt', () => {
   test('toggleMark sets a bit over a range; spans carry it as a [len, author, marks] triple', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello world', 1);
     ed.toggleMark(0, 5, 1, true, 9, 100); // bold "hello"
     assert.deepEqual(ed.blocks(0, 1)[0].spans, [
@@ -460,7 +460,7 @@ describe('marks: toggleMark / marksAt', () => {
   });
 
   test('toggleMark(on=false) clears only that bit, other bits and authors untouched', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abcdef', 1);
     ed.toggleMark(0, 6, 1, true, 1, 1); // bold everything
     ed.toggleMark(2, 4, 2, true, 1, 2); // italic "cd" too
@@ -478,7 +478,7 @@ describe('marks: toggleMark / marksAt', () => {
   });
 
   test('toggleMark on an empty range is a no-op', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abc', 1);
     ed.toggleMark(1, 1, 1, true, 1, 1);
     assert.deepEqual(ed.blocks(0, 1)[0].spans, [[3, 1, 0]]);
@@ -486,14 +486,14 @@ describe('marks: toggleMark / marksAt', () => {
   });
 
   test('marksAt on an empty document is 0', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     assert.equal(ed.marksAt(0), 0);
   });
 });
 
 describe('marks: applyEdit inherit vs explicit', () => {
   test('applyEdit with no marks arg inherits from the char LEFT of the insertion point', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('ab', 1);
     ed.toggleMark(0, 1, 1, true, 1, 1); // bold "a"
     ed.applyEdit(1, 1, 'X', 1, 2); // inserted between bold "a" and plain "b"
@@ -504,7 +504,7 @@ describe('marks: applyEdit inherit vs explicit', () => {
   });
 
   test('applyEdit at position 0 inherits from the RIGHT (spec §10.5)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('ab', 1);
     ed.toggleMark(0, 2, 4, true, 1, 1); // underline everything
     ed.applyEdit(0, 0, 'X', 1, 2);
@@ -512,7 +512,7 @@ describe('marks: applyEdit inherit vs explicit', () => {
   });
 
   test('marks=-1 is equivalent to omitting the argument (explicit inherit sentinel)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a', 1);
     ed.toggleMark(0, 1, 8, true, 1, 1); // code "a"
     ed.applyEdit(1, 1, 'b', 1, 2, -1);
@@ -520,7 +520,7 @@ describe('marks: applyEdit inherit vs explicit', () => {
   });
 
   test('an explicit marks value overrides inheritance entirely', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a', 1);
     ed.toggleMark(0, 1, 1, true, 1, 1); // bold "a"
     ed.applyEdit(1, 1, 'b', 1, 2, 0); // explicit "no marks" even though the left char is bold
@@ -533,7 +533,7 @@ describe('marks: applyEdit inherit vs explicit', () => {
 
 describe('marks: undo/redo restore mark state', () => {
   test('undo of toggleMark restores the exact prior MIXED per-position bit state', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abcdef', 1);
     ed.toggleMark(2, 4, 1, true, 1, 1); // bold "cd" only -> off,off,on,on,off,off
     ed.toggleMark(0, 6, 1, true, 1, 2); // bold everything
@@ -547,7 +547,7 @@ describe('marks: undo/redo restore mark state', () => {
   });
 
   test('redo of toggleMark re-applies the original uniform toggle', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abcdef', 1);
     ed.toggleMark(0, 6, 2, true, 1, 1);
     ed.undo();
@@ -558,7 +558,7 @@ describe('marks: undo/redo restore mark state', () => {
   });
 
   test('undoing a mark toggle does not touch other bits or authorship', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     ed.applyEdit(0, 0, 'hello', 1, 1);
     ed.toggleMark(0, 5, 4, true, 1, 2); // underline all
@@ -568,7 +568,7 @@ describe('marks: undo/redo restore mark state', () => {
   });
 
   test('a new edit after a mark undo still clears the redo stack', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('abc', 1);
     ed.toggleMark(0, 3, 1, true, 1, 1);
     ed.undo();
@@ -579,9 +579,9 @@ describe('marks: undo/redo restore mark state', () => {
 
 describe('marks: docHash covers marks', () => {
   test('toggling a mark changes docHash even though text/author are identical, and reverts back', () => {
-    const a = new WgEditor();
+    const a = new TpwEditor();
     a.load('same text', 1);
-    const b = new WgEditor();
+    const b = new TpwEditor();
     b.load('same text', 1);
     assert.equal(a.docHash(), b.docHash());
     a.toggleMark(0, 4, 1, true, 1, 1);
@@ -593,7 +593,7 @@ describe('marks: docHash covers marks', () => {
 
 describe('changeLog: kind field distinguishes edit vs mark entries', () => {
   test('edit entries are kind "edit", mark entries are kind "mark" with a +/- preview', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello', 1);
     ed.applyEdit(5, 5, '!', 1, 1);
     ed.toggleMark(0, 5, 1, true, 1, 2);
@@ -608,9 +608,9 @@ describe('changeLog: kind field distinguishes edit vs mark entries', () => {
 
 describe('collab: mark steps (position-shift approximation, documented mock limitation)', () => {
   test('a mark toggle round-trips through collabSendable/collabReceive and both sides converge', () => {
-    const server = new WgServer();
-    const alice = new WgEditor();
-    const bob = new WgEditor();
+    const server = new TpwServer();
+    const alice = new TpwEditor();
+    const bob = new TpwEditor();
     alice.load('hello world', 0);
     bob.load('hello world', 0);
 
@@ -630,9 +630,9 @@ describe('collab: mark steps (position-shift approximation, documented mock limi
   // The core sends one uniform Mark step per prior run; the mock used to
   // restore the runs locally and send nothing, so peers kept the toggle.
   test('undo of a toggle over mixed marks reaches the peer and both sides converge', () => {
-    const server = new WgServer();
-    const alice = new WgEditor();
-    const bob = new WgEditor();
+    const server = new TpwServer();
+    const alice = new TpwEditor();
+    const bob = new TpwEditor();
     alice.load('hello world', 0);
     bob.load('hello world', 0);
     const sync = (from, to) => {
@@ -654,7 +654,7 @@ describe('collab: mark steps (position-shift approximation, documented mock limi
   });
 
   test('a remote mark op is position-shifted through a local unconfirmed insert', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello world', 0);
     ed.applyEdit(0, 0, 'XXX', 1, 1); // local unconfirmed insert at the very start
     // remote author bolds "world" using THEIR pre-insert coordinates [6, 11)
@@ -671,11 +671,11 @@ describe('collab: mark steps (position-shift approximation, documented mock limi
   });
 });
 
-// --- v0.2 blocks (mirrors crates/wordgard-core/src/block.rs) ----------------
+// --- v0.2 blocks (mirrors crates/treapwriter-core/src/block.rs) ----------------
 
 describe('blocks: blockKind / setBlockKind / blocks', () => {
   test('a fresh doc is all paragraphs (kind 0), including the empty-doc single line', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     assert.equal(ed.blockKind(0), 0);
     ed.load('title\nbody\n', 1); // 3 lines: "title", "body", ""
     assert.equal(ed.blockKind(0), 0);
@@ -684,14 +684,14 @@ describe('blocks: blockKind / setBlockKind / blocks', () => {
   });
 
   test('blockKind is clamped-to-paragraph (not clamped-to-nearest-line) out of range', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nb', 0);
     assert.equal(ed.blockKind(-1), 0);
     assert.equal(ed.blockKind(99), 0);
   });
 
   test('setBlockKind sets whole lines touched by [from, to); blocks() reports kind+text+spans', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('title\nbody\n', 1); // "title"=[0,6) "body"=[6,11) ""=[11,11)
     ed.setBlockKind(0, 0, 1, 1, 1.0); // H1, point range inside line 0
     assert.equal(ed.blockKind(0), 1);
@@ -704,14 +704,14 @@ describe('blocks: blockKind / setBlockKind / blocks', () => {
   });
 
   test('setBlockKind spanning multiple lines sets all of them', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('one\ntwo', 1);
     ed.setBlockKind(0, ed.len(), 2, 1, 1.0); // H2, whole doc
     assert.deepEqual(ed.blocks(0, 2).map((b) => b.kind), [2, 2]);
   });
 
   test('blocks(from, to) is viewport-scoped like lines(), exclusive of `to`', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nb\nc\nd', 0);
     ed.setBlockKind(2, 2, 7, 1, 1.0); // quote line 1 ("b"), pos 2 = start of "b\nc\nd"
     const blocks = ed.blocks(1, 3);
@@ -720,7 +720,7 @@ describe('blocks: blockKind / setBlockKind / blocks', () => {
   });
 
   test('a no-selection (point) setBlockKind targets just the caret line, matching the real core', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('aaa\nbbb\nccc', 1);
     ed.setBlockKind(8, 8, 8, 1, 1.0); // pos 8 is inside "ccc" (line 2); CODE
     assert.deepEqual(ed.blocks(0, 3).map((b) => b.kind), [0, 0, 8]);
@@ -729,7 +729,7 @@ describe('blocks: blockKind / setBlockKind / blocks', () => {
 
 describe('blocks: kinds stay in sync across line splits and merges (mirrors editor.rs)', () => {
   test('a newline inserted inside a line splits it in two; the head keeps the kind, the split-off half becomes a paragraph', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('aaa\nbbb\nccc', 1);
     ed.setBlockKind(0, 0, 1, 1, 1.0); // line0 = H1
     ed.setBlockKind(8, 8, 7, 1, 2.0); // line2 = quote
@@ -743,7 +743,7 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
   });
 
   test('deleting the newline merges the two split lines back, keeping the head kind', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('aaa\nbbb\nccc', 1);
     ed.setBlockKind(0, 0, 1, 1, 1.0); // line0 = H1
     ed.setBlockKind(8, 8, 7, 1, 2.0); // line2 = quote
@@ -754,7 +754,7 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
   });
 
   test('a multi-newline insert splits one line into several; only the head keeps the kind', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x', 1);
     ed.setBlockKind(0, 0, 1, 1, 1.0); // H1
     ed.applyEdit(1, 1, '\ny\nz', 1, 2.0); // "x\ny\nz": 3 lines
@@ -763,7 +763,7 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
   });
 
   test('deleting across a multi-line region merges everything into the head kind', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('aaa\nbbb\nccc\nddd', 1);
     ed.setBlockKind(0, 0, 1, 1, 1.0); // line0 ("aaa") = H1
     ed.setBlockKind(4, 4, 2, 1, 2.0); // line1 ("bbb") = H2
@@ -777,7 +777,7 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
   });
 
   test('load() resets every line back to paragraph', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nb', 0);
     ed.setBlockKind(0, ed.len(), 1, 1, 1.0);
     assert.deepEqual(ed.blocks(0, 2).map((b) => b.kind), [1, 1]);
@@ -788,7 +788,7 @@ describe('blocks: kinds stay in sync across line splits and merges (mirrors edit
 
 describe('tables (insertTable)', () => {
   test('insertTable synthesizes a balanced TABLE > ROW > CELL > PARAGRAPH tree', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.insertTable(0, 2, 3, 1, 1.0);
 
     // 1 table + 2 rows + 6 cells (already counted as lines) + 6 duplicate
@@ -810,7 +810,7 @@ describe('tables (insertTable)', () => {
   });
 
   test('typing into one cell does not leak into sibling cells', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.insertTable(0, 2, 2, 1, 1.0);
 
     // Cell (0,0)'s content starts at line 0 -> doc position 0.
@@ -826,7 +826,7 @@ describe('tables (insertTable)', () => {
   });
 
   test('blockAt resolves a position inside a cell to that cell own entry index', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.insertTable(0, 1, 2, 1, 1.0);
     // Flat order: TABLE(0) ROW(1) CELL(2) PARA(3) CELL(4) PARA(5).
     ed.applyEdit(0, 0, 'x', 1, 2.0);
@@ -834,7 +834,7 @@ describe('tables (insertTable)', () => {
   });
 
   test('an unrelated edit before the table shifts its registered startLine', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nb', 1);
     ed.insertTable(ed.len(), 1, 2, 1, 1.0); // table's first cell lands on line 1 ("b")
     assert.equal(ed.tables[0].startLine, 1);
@@ -855,7 +855,7 @@ describe('blockAt monotonicity past a table (Task 6 hand-off: _entryIndexOfLine 
     // content after a table PEAKED at the table's last cell then DROPPED
     // for whatever followed (see widget-caret.test.mjs's case 4, pre-fix).
     // Fixed to `1 + rows + 2*rows*cols`.
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -878,7 +878,7 @@ describe('tables registry: dropped (not ghosted) when fully deleted (Task 6 hand
   // would otherwise "ghost" a wrapper back onto whatever line ends up at
   // its old startLine — see mock-editor.js's file header).
   test('probe: full-table delete drops the registration; blocks() stays clean after a further unrelated edit', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -906,7 +906,7 @@ describe('tables registry: dropped (not ghosted) when fully deleted (Task 6 hand
   });
 
   test('a table entirely BEFORE the edited region is neither dropped nor shifted (containment check does not over-trigger)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.insertTable(0, 1, 2, 1, 0); // table occupies line 0-1
     ed.applyEdit(ed.len(), ed.len(), '\nz\nw', 1, 0); // unrelated content well after it
     assert.deepEqual(ed.tables, [{ startLine: 0, rows: 1, cols: 2 }]);
@@ -921,7 +921,7 @@ describe('tables registry: dropped (not ghosted) when fully deleted (Task 6 hand
     // old table (bridging the leading separator back in, same trick
     // table-ops.js's rebuild() uses — see its doc comment) then insertTable
     // a differently-shaped new one, all in one group.
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -954,7 +954,7 @@ describe('tables registry: dropped (not ghosted) when fully deleted (Task 6 hand
   });
 
   test('deleting a table from its own first character leaves a paragraph, not a lone cell', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('\nafter', 1);
     ed.insertTable(0, 2, 2, 1, 0);
     ed.applyEdit(0, ed.lineStarts[4], '', 1, 0);
@@ -962,7 +962,7 @@ describe('tables registry: dropped (not ghosted) when fully deleted (Task 6 hand
   });
 
   test('undoing a table inserted on an empty line brings the line back as it was, and redo the table', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('Top\n\nafter', 1);
     ed.setBlockKind(4, 4, BLOCK_KINDS.BULLET, 1, 0);
     ed.setBlockAttr(4, 4, 'indent', '2', 1, 0);
@@ -979,8 +979,8 @@ describe('tables registry: dropped (not ghosted) when fully deleted (Task 6 hand
 });
 
 describe('blockModel capability marker (Task 6 review fix wave)', () => {
-  test("WgEditor exposes blockModel === 'newline' (the real wasm editor has no such property)", () => {
-    const ed = new WgEditor();
+  test("TpwEditor exposes blockModel === 'newline' (the real wasm editor has no such property)", () => {
+    const ed = new TpwEditor();
     assert.equal(ed.blockModel, 'newline');
   });
 });
@@ -996,7 +996,7 @@ describe('blockModel capability marker (Task 6 review fix wave)', () => {
 // covers the table's own [start, end].
 describe('tables registry: char-range (not line-index) containment (Task 6 review fix wave, HIGH-2)', () => {
   test('(a) typing into a 1x1 cell (zero-width insert) keeps the registration', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 1, 1, 1, 0);
     const cellPos = ed.lineStarts[ed.tables[0].startLine];
@@ -1008,7 +1008,7 @@ describe('tables registry: char-range (not line-index) containment (Task 6 revie
   });
 
   test('(b) a single-char delete inside a 1x1 cell whose text survives keeps the registration', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 1, 1, 1, 0);
     const cellPos = ed.lineStarts[ed.tables[0].startLine];
@@ -1022,7 +1022,7 @@ describe('tables registry: char-range (not line-index) containment (Task 6 revie
   });
 
   test('(c) deleteRow-style rebuild on a 2x1 with text in the surviving cell yields a working 1x1 (tableModel non-null)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 1, 1, 0);
     ed.applyEdit(ed.lineStarts[ed.tables[0].startLine + 1], ed.lineStarts[ed.tables[0].startLine + 1], 'z', 1, 0);
@@ -1048,7 +1048,7 @@ describe('tables registry: char-range (not line-index) containment (Task 6 revie
   test('(d) a full-range delete of the whole table still drops the registration (no regression)', () => {
     // Same canonical fixture/scenario as the "probe" test above — restated
     // explicitly here as the 4th of the review's 4 required (a)-(d) cases.
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -1060,7 +1060,7 @@ describe('tables registry: char-range (not line-index) containment (Task 6 revie
   });
 });
 
-// Mirrors wordgard-core's opt-in typing coalescing and undo limit, so the
+// Mirrors treapwriter-core's opt-in typing coalescing and undo limit, so the
 // view's undo granularity is the same on either backend.
 describe('undo coalescing and limit (core parity)', () => {
   function typeAt(ed, pos, chars, t0, gapMs, author = 1) {
@@ -1074,7 +1074,7 @@ describe('undo coalescing and limit (core parity)', () => {
   }
 
   test('off by default: every applyEdit is its own undo press', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 1);
     typeAt(ed, 0, 'ab', 0, 10);
     ed.undo();
@@ -1082,7 +1082,7 @@ describe('undo coalescing and limit (core parity)', () => {
   });
 
   test('a burst within the window is one press; a pause starts the next', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 1);
     ed.setUndoCoalesceMs(500);
     const end = typeAt(ed, 0, 'hello', 0, 80);
@@ -1097,7 +1097,7 @@ describe('undo coalescing and limit (core parity)', () => {
   });
 
   test('typing over several lines and on is one press', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('one\ntwo\nthree', 1);
     ed.setUndoCoalesceMs(500);
     const before = ed.text(0, ed.len());
@@ -1110,7 +1110,7 @@ describe('undo coalescing and limit (core parity)', () => {
 
   test('typing goes on from an undo group when told so', () => {
     for (const told of [false, true]) {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('abc', 1);
       ed.setUndoCoalesceMs(500);
       ed.beginUndoGroup();
@@ -1126,7 +1126,7 @@ describe('undo coalescing and limit (core parity)', () => {
 
   test('text put where a group took a selection away joins its undo entry when told so', () => {
     for (const told of [false, true]) {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('abc', 1);
       ed.setUndoCoalesceMs(500);
       ed.beginUndoGroup();
@@ -1140,7 +1140,7 @@ describe('undo coalescing and limit (core parity)', () => {
   });
 
   test('backspacing is one press, and never merges with the typing before it', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 1);
     ed.setUndoCoalesceMs(500);
     typeAt(ed, 0, 'abcd', 0, 10);
@@ -1164,7 +1164,7 @@ describe('undo coalescing and limit (core parity)', () => {
       },
     };
     for (const [name, breakRun] of Object.entries(cases)) {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('', 1);
       ed.setUndoCoalesceMs(500);
       typeAt(ed, 0, 'ab', 0, 10);
@@ -1177,8 +1177,8 @@ describe('undo coalescing and limit (core parity)', () => {
   });
 
   function peers(text) {
-    const a = new WgEditor();
-    const b = new WgEditor();
+    const a = new TpwEditor();
+    const b = new TpwEditor();
     a.load(text, 1);
     b.load(text, 1);
     a.setUndoCoalesceMs(500);
@@ -1186,7 +1186,7 @@ describe('undo coalescing and limit (core parity)', () => {
   }
 
   test('a remote batch outside the run keeps it open', () => {
-    const server = new WgServer();
+    const server = new TpwServer();
     const [a, b] = peers('');
     typeAt(a, 0, 'ab', 0, 10);
     b.applyEdit(0, 0, 'Z', 2, 5);
@@ -1248,7 +1248,7 @@ describe('undo coalescing and limit (core parity)', () => {
   });
 
   test('an explicit group never merges with the typing before it', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 1);
     ed.setUndoCoalesceMs(500);
     typeAt(ed, 0, 'ab', 0, 10);
@@ -1260,7 +1260,7 @@ describe('undo coalescing and limit (core parity)', () => {
   });
 
   test('undo of a range delete restores the kinds of the lines it merged away', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nb\nc', 1);
     ed.setBlockKind(2, 2, BLOCK_KINDS.H1, 1, 0);
     ed.setBlockKind(4, 4, BLOCK_KINDS.BULLET, 1, 0);
@@ -1275,7 +1275,7 @@ describe('undo coalescing and limit (core parity)', () => {
   });
 
   test('setUndoLimit keeps only the newest presses', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 1);
     typeAt(ed, 0, 'abcde', 0, 1000);
     ed.setUndoLimit(2);
@@ -1288,8 +1288,8 @@ describe('the place a piece search stopped at', () => {
   test('is right after any edit, so searching from the top finds the same pieces', () => {
     let seed = 11;
     const rand = (n) => (seed = (seed * 48271) % 0x7fffffff) % n;
-    const kept = new WgEditor();
-    const fresh = new WgEditor();
+    const kept = new TpwEditor();
+    const fresh = new TpwEditor();
     for (const ed of [kept, fresh]) ed.load('abcdefghij'.repeat(6), 0);
     for (let step = 0; step < 3000; step++) {
       const len = kept.len();

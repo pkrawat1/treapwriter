@@ -5,7 +5,7 @@
 // Rule matching is factored out as a pure, DOM-free function (`matchRule`) so it
 // is unit-testable directly against a fake `view` — no EditorView/DOM required,
 // only `{ editor, refresh(), setCaret(), notifyChange() }`, which the real
-// WgEditor mock already satisfies for `.editor`.
+// TpwEditor mock already satisfies for `.editor`.
 import { withUndoGroup } from '../undo-group.js';
 
 // Marks(u8) bitflags — frozen contract, spec §10.5.

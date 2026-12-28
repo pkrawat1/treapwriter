@@ -13,8 +13,8 @@ import { ModelIndex } from '../src/dom/model.js';
 
 const parse = (html) => parseClipboardHtml(html, parseHtml);
 
-const open = (WgEditor, text = '') => {
-  const editor = new WgEditor();
+const open = (TpwEditor, text = '') => {
+  const editor = new TpwEditor();
   editor.load(text, 0);
   const index = new ModelIndex(editor);
   return { editor, index, ctx: { editor, index, author: 1, time: 1, now: () => 1 } };
@@ -33,20 +33,20 @@ const HTML = [
   '<p data-x-id="img"><img src="https://x.test/a.png" alt="a"></p>',
 ].join('');
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   describe(`host attributes in HTML (${name})`, () => {
     test('every block and run keeps its own through import and export', () => {
-      const doc = open(WgEditor);
+      const doc = open(TpwEditor);
       paste(doc, HTML);
       const out = irToHtml(documentIR(doc.index));
       assert.equal(out, HTML);
-      const again = open(WgEditor);
+      const again = open(TpwEditor);
       paste(again, irToHtmlDocument(documentIR(doc.index)));
       assert.equal(irToHtml(documentIR(again.index)), HTML, 'and through a saved file');
     });
 
     test('they reach the model', () => {
-      const doc = open(WgEditor);
+      const doc = open(TpwEditor);
       paste(doc, HTML);
       const [h, p] = doc.editor.blocks(0, 2);
       assert.deepEqual({ ...h.attrs }, { 'x-id': 'h' });
@@ -55,7 +55,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('tables and cells, merged ones too', () => {
-      const doc = open(WgEditor, 'end');
+      const doc = open(TpwEditor, 'end');
       const td = (attrs, text) => `<td ${attrs}><p>${text}</p></td>`;
       paste(doc, `<table data-x-id="t"><tr>${td('colspan="2" data-x-id="wide"', 'a')}</tr><tr>${td('', 'b')}${td('data-x-id="c"', 'c')}</tr></table>`);
       const { table } = documentIR(doc.index).find((b) => b.table);
@@ -63,25 +63,25 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(table.rows.map((r) => r.map((c) => c.attrs?.['x-id'] ?? null)), [['wide', null], [null, 'c']]);
       assert.equal(table.rows[0][0].attrs.colspan, '2');
       const html = irToHtml(documentIR(doc.index));
-      const again = open(WgEditor);
+      const again = open(TpwEditor);
       paste(again, html);
       assert.equal(irToHtml(documentIR(again.index)), html);
     });
 
     test('bad names and values are left out', () => {
-      const doc = open(WgEditor);
+      const doc = open(TpwEditor);
       paste(doc, `<p data-x-="a" data-x-a_b="b" data-y-c="c" data-x-long="${'é'.repeat(129)}" data-x-ok="1">t</p>`);
       assert.deepEqual({ ...doc.editor.blocks(0, 1)[0].attrs }, { 'x-ok': '1' });
     });
 
     test('a wrapper keeps its attributes off the paragraphs in it', () => {
-      const doc = open(WgEditor);
+      const doc = open(TpwEditor);
       paste(doc, '<div data-x-id="card"><p>a</p><p data-x-id="b">b</p></div>');
       assert.deepEqual(doc.editor.blocks(0, 2).map((b) => b.attrs?.['x-id'] ?? null), [null, 'b']);
     });
 
     test('lines pasted into a marked block do not copy its mark', () => {
-      const doc = open(WgEditor, 'host');
+      const doc = open(TpwEditor, 'host');
       const at = doc.index.firstLeaf().start;
       doc.editor.setBlockAttr(at, at, 'x-id', 'h', 1, 0);
       pasteIR(doc.ctx, at + 4, at + 4, [{ kind: undefined, inlines: [{ text: '1' }] }, { kind: undefined, inlines: [{ text: '2' }] }]);

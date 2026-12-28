@@ -1,7 +1,7 @@
-// Network transport to wordgard-server (crates/wordgard-server), standing in
+// Network transport to treapwriter-server (crates/treapwriter-server), standing in
 // for the in-page Hub: the page calls `submit()` after local edits and gets
 // `onRemote(mapped, own, batch)` for every batch, exactly as with Hub. The
-// protocol is documented in crates/wordgard-server/src/protocol.rs.
+// protocol is documented in crates/treapwriter-server/src/protocol.rs.
 //
 // Ordering: the server pushes every accepted batch to every peer over the one
 // socket, in log order. So the client never needs Hub's `deliveredThrough`
@@ -71,11 +71,11 @@ function soon(fn) {
   port2.postMessage(null);
 }
 
-// --- position mapping over wordgard-core's ChangeSet wire format ------------
+// --- position mapping over treapwriter-core's ChangeSet wire format ------------
 // {"sections":[{"retain":n} | {"replace":{"insert":s,"deleted":s,...}}]}
 // JS string length is UTF-16 code units, the core's position unit.
 
-// Port of `ChangeSet::map_pos` (crates/wordgard-core/src/change.rs).
+// Port of `ChangeSet::map_pos` (crates/treapwriter-core/src/change.rs).
 export function mapPos(changeSet, pos, assoc = 'after') {
   const before = assoc === 'before';
   let old = 0;

@@ -9,19 +9,19 @@ from test_embed import mount, open_page as embed
 from test_collab import open_collab, place, wait_converged
 
 
-def shown(ed, root='wg.view'):
+def shown(ed, root='tpw.view'):
     """Each drawn line as it reads, a note's with its number in front."""
     return ed.js("""(() => { const v = %s; return v.leaves.map((r) => {
       const n = r.el.dataset.noteNumber;
       const text = r.el.innerText.replace(/\\n$/, '').replace(/\\n/g, '/');
-      return r.el.classList.contains('wg-note') ? `${n ?? ' '}> ${text}` : text;
+      return r.el.classList.contains('tpw-note') ? `${n ?? ' '}> ${text}` : text;
     }); })()""" % root)
 
 
 def at(ed):
     return ed.js("""(() => {
-      const { anchor, head } = wg.view.getSelection();
-      const r = wg.view.index.leafAt(head);
+      const { anchor, head } = tpw.view.getSelection();
+      const r = tpw.view.index.leafAt(head);
       return [r.text.replaceAll('\\u2020', '#'), anchor - r.start, head - r.start];
     })()""")
 
@@ -37,7 +37,7 @@ def add(ed, text, off, says):
 
 
 def popup(ed):
-    return ed.js("""(() => { const p = document.querySelector('.wg-note-pop'); return p.hidden ? null : p.innerText.trim(); })()""")
+    return ed.js("""(() => { const p = document.querySelector('.tpw-note-pop'); return p.hidden ? null : p.innerText.trim(); })()""")
 
 
 @test
@@ -67,7 +67,7 @@ def a_note_that_begins_with_a_list_item_has_its_number(ed):
     add(ed, 'three', None, 'first of three')
     ed.press('Enter')
     ed.type('second of three')
-    look = """(() => wg.view.leaves.filter((r) => r.el.classList.contains('wg-note')).map((r) => {
+    look = """(() => tpw.view.leaves.filter((r) => r.el.classList.contains('tpw-note')).map((r) => {
       const [box, before, marker] = [r.el.getBoundingClientRect(), getComputedStyle(r.el, '::before'), getComputedStyle(r.el, '::marker')];
       const text = document.createRange();
       text.selectNodeContents(r.el);
@@ -75,7 +75,7 @@ def a_note_that_begins_with_a_list_item_has_its_number(ed):
       // Firefox tells the parts of it apart.
       const said = (style) => (style.content.startsWith('"') ? style.content.replace(/"\s*"/g, '').replaceAll('"', '').trim() : '');
       const at = said(before) ? box.left + parseFloat(before.left) + parseFloat(before.width) : box.left;
-      return [r.el.nodeName, said(before) || said(marker), Math.round(text.getBoundingClientRect().left - at) > 0, at > wg.view.root.getBoundingClientRect().left];
+      return [r.el.nodeName, said(before) || said(marker), Math.round(text.getBoundingClientRect().left - at) > 0, at > tpw.view.root.getBoundingClientRect().left];
     }))()"""
     eq(ed.js(look), [['P', '1.', True, True], ['P', '2.', True, True], ['P', '', True, True]])
     for keys, tag in (('Mod+Shift+8', 'LI'), ('Mod+Shift+7', 'LI'), ('Mod+Shift+9', 'LI')):
@@ -84,12 +84,12 @@ def a_note_that_begins_with_a_list_item_has_its_number(ed):
         eq(ed.js(look), [['P', '1.', True, True], [tag, '2.', True, True], ['P', '', True, True]], keys)
     eq(ed.leaf('first of three')['kind'], 14)
     # The box of a checklist item is still one to tick, and its number leads back.
-    box = ed.js("(() => { const b = wg.view.leaves.find((r) => r.text === 'first of three').el.getBoundingClientRect(); return [b.left, b.top + b.height / 2]; })()")
+    box = ed.js("(() => { const b = tpw.view.leaves.find((r) => r.text === 'first of three').el.getBoundingClientRect(); return [b.left, b.top + b.height / 2]; })()")
     ed.page.mouse.click(box[0] + 10, box[1])
-    eq(ed.js("wg.view.leaves.find((r) => r.text === 'first of three').el.dataset.checked"), 'true')
+    eq(ed.js("tpw.view.leaves.find((r) => r.text === 'first of three').el.dataset.checked"), 'true')
     ed.press('Mod+Shift+8')
     eq(ed.leaf('first of three')['kind'], 9)
-    box = ed.js("(() => { const b = wg.view.leaves.find((r) => r.text === 'first of three').el.getBoundingClientRect(); return [b.left, b.top + b.height / 2]; })()")
+    box = ed.js("(() => { const b = tpw.view.leaves.find((r) => r.text === 'first of three').el.getBoundingClientRect(); return [b.left, b.top + b.height / 2]; })()")
     ed.page.mouse.click(box[0] - 44, box[1])
     eq(at(ed), ['three#', 6, 6], 'back by a click on the number')
     # A list that goes on from the text into the notes has it only from the note on.
@@ -97,7 +97,7 @@ def a_note_that_begins_with_a_list_item_has_its_number(ed):
     ed.press('Mod+Shift+8')
     ed.caret('second of three', 0)
     ed.press('Mod+Shift+8')
-    shifts = ed.js("wg.view.leaves.filter((r) => r.el.nodeName === 'LI').map((r) => [r.el.classList.contains('wg-note'), parseFloat(getComputedStyle(r.el).marginInlineStart) > 0])")
+    shifts = ed.js("tpw.view.leaves.filter((r) => r.el.nodeName === 'LI').map((r) => [r.el.classList.contains('tpw-note'), parseFloat(getComputedStyle(r.el).marginInlineStart) > 0])")
     eq(shifts, [[False, False], [True, True], [True, True]])
 
 
@@ -118,16 +118,16 @@ def by_the_menu_and_one_undo_step(ed):
 def by_the_mouse(ed):
     doc(ed, ['one two', 'three'])
     add(ed, 'one', 3, 'about one')
-    ref = ed.page.locator('.wg-noteref').first
+    ref = ed.page.locator('.tpw-noteref').first
     ed.caret('three', 2)
     box = ref.bounding_box()
     ed.page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
-    ed.page.wait_for_function("!document.querySelector('.wg-note-pop').hidden")
+    ed.page.wait_for_function("!document.querySelector('.tpw-note-pop').hidden")
     eq(popup(ed), 'about one')
     eq(at(ed), ['three', 2, 2], 'the caret stayed')
     ref.click()
     eq(at(ed), ['about one', 9, 9])
-    note = ed.page.locator('.wg-note').first.bounding_box()
+    note = ed.page.locator('.tpw-note').first.bounding_box()
     ed.page.mouse.click(note['x'] + 18, note['y'] + note['height'] / 2)
     eq(at(ed), ['one# two', 4, 4])
 
@@ -154,7 +154,7 @@ def deleted_with_its_text_and_told(ed):
     ed.press('Mod+Alt+f')
     ed.press('Backspace')
     eq(shown(ed), ['one two'])
-    ed.page.wait_for_function("[...document.querySelectorAll('.wg-toast')].some((t) => !t.hidden && /Undo/.test(t.textContent))")
+    ed.page.wait_for_function("[...document.querySelectorAll('.tpw-toast')].some((t) => !t.hidden && /Undo/.test(t.textContent))")
     ed.press('Mod+z')
     eq(shown(ed), ['one1 two', '1> said'])
     ed.press('Mod+Shift+z')
@@ -206,7 +206,7 @@ def dragged_to_another_place(ed):
     ed.select(start, start + 4)
     ed.js("""() => {
       const root = document.getElementById('editor');
-      const [from, to] = [wg.view.leaves[0].el, wg.view.leaves[1].el].map((el) => {
+      const [from, to] = [tpw.view.leaves[0].el, tpw.view.leaves[1].el].map((el) => {
         const range = document.createRange();
         range.selectNodeContents(el);
         return range.getBoundingClientRect();
@@ -227,41 +227,41 @@ def dragged_to_another_place(ed):
 def in_a_locked_text(ed):
     doc(ed, ['one two', 'three'])
     add(ed, 'one', 3, 'said')
-    ed.js('wg.view.setReadOnly(true)')
-    ed.js("document.querySelector('.wg-noteref').focus()")
+    ed.js('tpw.view.setReadOnly(true)')
+    ed.js("document.querySelector('.tpw-noteref').focus()")
     eq(popup(ed), 'said')
-    eq(ed.js("""(() => { const r = document.querySelector('.wg-noteref');
+    eq(ed.js("""(() => { const r = document.querySelector('.tpw-noteref');
       return [r.getAttribute('role'), r.getAttribute('aria-label'), document.getElementById(r.getAttribute('aria-describedby')).textContent]; })()"""),
        ['doc-noteref', 'Footnote 1', 'said'])
     ed.press('Enter')
     eq(at(ed), ['said', 4, 4])
     ed.press('Alt+Enter')
     eq(at(ed), ['one# two', 4, 4])
-    eq(ed.js("document.activeElement.className"), 'wg-noteref')
+    eq(ed.js("document.activeElement.className"), 'tpw-noteref')
     ed.press('Mod+Alt+f')
     eq(shown(ed), ['one1 two', 'three', '1> said'], 'nothing is added')
-    ed.js('wg.view.setReadOnly(false)')
-    eq(ed.js("document.querySelector('.wg-noteref').hasAttribute('tabindex')"), False)
+    ed.js('tpw.view.setReadOnly(false)')
+    eq(ed.js("document.querySelector('.tpw-noteref').hasAttribute('tabindex')"), False)
 
 
 @test
 def suggested(ed):
     doc(ed, ['one two'])
-    ed.js("wg.view.setMode('suggest')")
+    ed.js("tpw.view.setMode('suggest')")
     add(ed, 'one', 3, 'said')
     eq(shown(ed), ['one1 two', '1> said'])
-    eq(ed.js("Boolean(document.querySelector('ins .wg-noteref'))"), True)
-    ed.js("wg.suggestions.rejectAll()")
+    eq(ed.js("Boolean(document.querySelector('ins .tpw-noteref'))"), True)
+    ed.js("tpw.suggestions.rejectAll()")
     eq(shown(ed), ['one two'])
     ed.press('Mod+z')
     eq(shown(ed), ['one1 two', '1> said'])
-    ed.js("wg.suggestions.acceptAll()")
+    ed.js("tpw.suggestions.acceptAll()")
     eq(shown(ed), ['one1 two', '1> said'])
-    eq(ed.js("document.querySelectorAll('ins, .wg-sug-block').length"), 0)
+    eq(ed.js("document.querySelectorAll('ins, .tpw-sug-block').length"), 0)
     ed.caret('one', 4)
     ed.press('Backspace')
-    eq(ed.js("document.querySelector('.wg-note').classList.contains('wg-note-struck')"), True)
-    ed.js("wg.suggestions.acceptAll()")
+    eq(ed.js("document.querySelector('.tpw-note').classList.contains('tpw-note-struck')"), True)
+    ed.js("tpw.suggestions.acceptAll()")
     eq(shown(ed), ['one two'])
 
 
@@ -269,7 +269,7 @@ def suggested(ed):
 def read_from_the_right(ed):
     doc(ed, ['\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd'])
     add(ed, '\u05e9', 4, '\u05d4\u05e2\u05e8\u05d4')
-    note = ed.page.locator('.wg-note').first.bounding_box()
+    note = ed.page.locator('.tpw-note').first.bounding_box()
     ed.page.mouse.click(note['x'] + note['width'] - 18, note['y'] + note['height'] / 2)
     eq(at(ed)[1:], [5, 5], 'the number is at the right')
     ed.press('ArrowRight')
@@ -284,13 +284,13 @@ def read_from_the_right(ed):
 def a_long_text_drawn_in_part(ed):
     ed.open()
     ed.js("""(() => {
-      const e = wg.editor;
+      const e = tpw.editor;
       e.load(Array.from({ length: 3000 }, (_, i) => `line ${i}`).join('\\n'), 0);
-      wg.view.refresh();
-      wg.view.focus();
+      tpw.view.refresh();
+      tpw.view.focus();
     })()""")
     for n in (2500, 10):
-        ed.js("""(n) => { const e = wg.editor; const r = wg.view.index.rowAt(n); wg.view.setCaret(r.start + r.len); }""", n)
+        ed.js("""(n) => { const e = tpw.editor; const r = tpw.view.index.rowAt(n); tpw.view.setCaret(r.start + r.len); }""", n)
         ed.press('Mod+Alt+f')
         ed.type(f'note {n}')
     ed.press('Mod+Alt+f')
@@ -302,18 +302,18 @@ def a_long_text_drawn_in_part(ed):
     eq(at(ed)[0], 'note 2500')
     ed.press('Alt+Enter')
     eq(at(ed)[0], 'line 2500#')
-    eq(ed.js("document.querySelector('.wg-noteref').textContent"), '2')
+    eq(ed.js("document.querySelector('.tpw-noteref').textContent"), '2')
 
 
 @test
 def a_note_whose_text_a_peer_took(ed):
     doc(ed, ['one two'])
     add(ed, 'one', 3, '')
-    ed.js("""(() => { const v = wg.view; const r = v.leaves.at(-1);
+    ed.js("""(() => { const v = tpw.view; const r = v.leaves.at(-1);
       v.applyUntracked((e) => (v.editor.blockModel === 'newline' ? e.applyEdit(r.start - 1, r.start, '', 9, Date.now(), 0) : e.applyEdit(r.start - 1, r.start + 1, '', 9, Date.now(), 0))); })()""")
     eq(shown(ed), ['one1 two'])
-    eq(ed.js("document.querySelector('.wg-noteref').getAttribute('aria-label')"), 'Note 1, whose text is gone')
-    ed.page.locator('.wg-noteref').first.click()
+    eq(ed.js("document.querySelector('.tpw-noteref').getAttribute('aria-label')"), 'Note 1, whose text is gone')
+    ed.page.locator('.tpw-noteref').first.click()
     ed.type('again')
     eq(shown(ed), ['one1 two', '1> again'])
 
@@ -321,13 +321,13 @@ def a_note_whose_text_a_peer_took(ed):
 @test
 def two_who_add_notes_at_the_same_moment_have_them_in_order(ed):
     p = open_collab(ed.page, ed.backend, 'latency=0')
-    notes = """(who) => wgc.clients.get(who).view.leaves.filter((r) => r.el.classList.contains('wg-note')).map((r) => `${r.el.dataset.noteNumber}> ${r.text}`)"""
-    place(p, 'carol' if p.evaluate("wgc.clients.has('carol')") else 'bob', 'Move the', None)
+    notes = """(who) => tpwc.clients.get(who).view.leaves.filter((r) => r.el.classList.contains('tpw-note')).map((r) => `${r.el.dataset.noteNumber}> ${r.text}`)"""
+    place(p, 'carol' if p.evaluate("tpwc.clients.has('carol')") else 'bob', 'Move the', None)
     p.keyboard.press(f'{MOD}+Alt+f')
     p.keyboard.type('the last')
     wait_converged(p)
     for who in ('alice', 'bob'):
-        p.evaluate('(who) => wgc.setLatency(who, 300)', who)
+        p.evaluate('(who) => tpwc.setLatency(who, 300)', who)
     # Bob's is the first the server hears of, and Alice's reference the first in the text.
     place(p, 'bob', 'Each ', 4)
     p.keyboard.press(f'{MOD}+Alt+f')
@@ -339,12 +339,12 @@ def two_who_add_notes_at_the_same_moment_have_them_in_order(ed):
     p.keyboard.type('hers')
     wait_converged(p)
     eq(p.evaluate(notes, 'bob'), ['1> hers', '2> ', '3> the last'])
-    while p.evaluate("wgc.clients.get('alice').view.editor.canUndo() && wgc.clients.get('alice').view.leaves.some((r) => r.text === 'hers')"):
+    while p.evaluate("tpwc.clients.get('alice').view.editor.canUndo() && tpwc.clients.get('alice').view.leaves.some((r) => r.text === 'hers')"):
         p.keyboard.press(f'{MOD}+z')
     p.keyboard.press(f'{MOD}+z')
     wait_converged(p)
     eq(p.evaluate(notes, 'bob'), ['1> ', '2> the last'])
-    eq(p.evaluate("wgc.clients.get('alice').view.leaves[0].text.includes('\u2020')"), False)
+    eq(p.evaluate("tpwc.clients.get('alice').view.leaves[0].text.includes('\u2020')"), False)
 
 
 @test
@@ -354,7 +354,7 @@ def what_a_note_says_is_only_text(ed):
     ed.press('Mod+Alt+f')
     settle(ed)
     eq(popup(ed), '<img src=x onerror=alert(1)>')
-    eq(ed.js("document.querySelectorAll('.wg-note-pop img').length"), 0)
+    eq(ed.js("document.querySelectorAll('.tpw-note-pop img').length"), 0)
 
 
 @test
@@ -362,9 +362,9 @@ def on_paper_the_notes_are_at_the_end_with_links_both_ways(ed):
     ed.open()
     # More than is drawn at a time, so the notes are not on the screen.
     ed.js("""() => {
-      wg.editor.load(['first', ...Array.from({ length: 1500 }, (_, i) => `words ${i}`), 'last'].join('\\n'), 0);
-      wg.view.refresh();
-      wg.view.focus();
+      tpw.editor.load(['first', ...Array.from({ length: 1500 }, (_, i) => `words ${i}`), 'last'].join('\\n'), 0);
+      tpw.view.refresh();
+      tpw.view.focus();
     }""")
     add(ed, 'first', None, 'about the first')
     ed.press('Enter')
@@ -394,7 +394,7 @@ def a_table_cell_is_copied_with_its_notes(ed):
     ed.press('Mod+Alt+f')
     ed.type('of a cell')
     ed.press('Mod+Alt+f')
-    ed.js("([a, b]) => wg.view.setSelection(a, b)", [cell('Name'), cell('Role') + 2])
+    ed.js("([a, b]) => tpw.view.setSelection(a, b)", [cell('Name'), cell('Role') + 2])
     ed.press('Mod+c')
     ed.caret('Notes', None)
     ed.press('Mod+v')
@@ -408,17 +408,17 @@ def found_and_commented_on_like_other_text(ed):
     doc(ed, ['one two', 'three'])
     add(ed, 'one', 3, 'said below')
     ed.press('Mod+f')
-    ed.page.locator('.wg-find-input').fill('below')
-    ed.page.wait_for_function("document.querySelector('.wg-find-count').textContent.includes('1')")
+    ed.page.locator('.tpw-find-input').fill('below')
+    ed.page.wait_for_function("document.querySelector('.tpw-find-count').textContent.includes('1')")
     ed.press('Escape')
-    eq(ed.js("(() => { const { anchor, head } = wg.view.getSelection(); return wg.editor.textContent(Math.min(anchor, head), Math.max(anchor, head)); })()"), 'below')
+    eq(ed.js("(() => { const { anchor, head } = tpw.view.getSelection(); return tpw.editor.textContent(Math.min(anchor, head), Math.max(anchor, head)); })()"), 'below')
     ed.press('Mod+Alt+m')
-    ed.page.wait_for_selector('.wg-comments textarea')
+    ed.page.wait_for_selector('.tpw-comments textarea')
     ed.type('really?')
     ed.press('Mod+Enter')
-    eq(ed.js("document.querySelector('.wg-comment-card[data-thread] .wg-cc-quote').textContent"), 'below')
+    eq(ed.js("document.querySelector('.tpw-comment-card[data-thread] .tpw-cc-quote').textContent"), 'below')
     ed.caret('one', 0)
-    eq(ed.js("document.querySelectorAll('#editor .wg-note [data-comment], #editor .wg-note .wg-comment').length > 0"), True)
+    eq(ed.js("document.querySelectorAll('#editor .tpw-note [data-comment], #editor .tpw-note .tpw-comment').length > 0"), True)
 
 
 @test
@@ -434,23 +434,23 @@ def a_note_holds_no_page_break_contents_or_table(ed):
     eq(ed.js("[...document.querySelectorAll('[data-choice]')].filter((b) => !b.disabled && /break|contents/.test(b.dataset.choice)).length"), 0)
     ed.press('Escape')
     eq([t for t in shown(ed) if t.startswith('1')], before[-1:])
-    eq(ed.js("wg.view.leaves.filter((r) => r.atom && r.el.classList.contains('wg-note')).length"), 0)
+    eq(ed.js("tpw.view.leaves.filter((r) => r.atom && r.el.classList.contains('tpw-note')).length"), 0)
 
 
 @test
 def without_a_toolbar(ed):
     embed(ed)
     mount(ed, "doc: '<p>Hello world</p>', toolbar: false")
-    ed.js('wg.focus()')
-    ed.js('wg.view.setCaret(wg.view.leaves[0].start + 5)')
-    eq(ed.js('wordgard.insertFootnote(wg.view)'), True)
+    ed.js('tpw.focus()')
+    ed.js('tpw.view.setCaret(tpw.view.leaves[0].start + 5)')
+    eq(ed.js('treapwriter.insertFootnote(tpw.view)'), True)
     ed.type('said')
     eq(shown(ed), ['Hello1 world', '1> said'])
-    eq(ed.js('wordgard.followNote(wg.view)'), True)
-    ed.page.wait_for_function("(() => { const p = document.querySelector('.wg-note-pop'); return p && !p.hidden && p.innerText.trim() === 'said'; })()")
-    html = ed.js('wg.getHTML()')
-    ed.js("wg.destroy()")
-    eq(ed.js("document.querySelectorAll('.wg-note-pop').length"), 0)
+    eq(ed.js('treapwriter.followNote(tpw.view)'), True)
+    ed.page.wait_for_function("(() => { const p = document.querySelector('.tpw-note-pop'); return p && !p.hidden && p.innerText.trim() === 'said'; })()")
+    html = ed.js('tpw.getHTML()')
+    ed.js("tpw.destroy()")
+    eq(ed.js("document.querySelectorAll('.tpw-note-pop').length"), 0)
     mount(ed, f'doc: {json.dumps(html)}, readOnly: true')
     eq(shown(ed), ['Hello1 world', '1> said'])
 
@@ -459,7 +459,7 @@ def without_a_toolbar(ed):
 def words_are_counted_with_those_of_the_notes(ed):
     doc(ed, ['one two', 'three'])
     add(ed, 'one', 3, 'four five')
-    ed.page.wait_for_function("document.querySelector('.wg-statusbar').textContent.includes('5 words')")
+    ed.page.wait_for_function("document.querySelector('.tpw-statusbar').textContent.includes('5 words')")
 
 
 if __name__ == '__main__':

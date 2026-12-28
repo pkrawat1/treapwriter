@@ -27,19 +27,19 @@ export class OutlinePanel {
     };
     // Without a height, so that it takes no room from the page, and stays where
     // the page scrolls by.
-    this.dock = make('div', 'wg-outline-dock');
+    this.dock = make('div', 'tpw-outline-dock');
     this.dock.hidden = true;
-    this.el = make('nav', 'wg-outline', this.dock);
+    this.el = make('nav', 'tpw-outline', this.dock);
     this.el.setAttribute('aria-label', t('outline.label'));
-    const head = make('div', 'wg-outline-head', this.el);
+    const head = make('div', 'tpw-outline-head', this.el);
     make('span', '', head).textContent = t('outline.label');
-    this.closeBtn = make('button', 'wg-outline-close', head);
+    this.closeBtn = make('button', 'tpw-outline-close', head);
     this.closeBtn.type = 'button';
     this.closeBtn.textContent = '\u00d7';
     this.closeBtn.title = t('outline.close');
     this.closeBtn.setAttribute('aria-label', t('outline.close'));
-    this.note = make('p', 'wg-outline-empty', this.el);
-    this.tree = make('div', 'wg-outline-list', this.el);
+    this.note = make('p', 'tpw-outline-empty', this.el);
+    this.tree = make('div', 'tpw-outline-list', this.el);
     // Firefox has Tab stop at what scrolls.
     this.tree.tabIndex = -1;
     this.tree.setAttribute('role', 'tree');
@@ -72,7 +72,7 @@ export class OutlinePanel {
       this.isOpen = true;
       if (!this.dock.isConnected) this.scroller.prepend(this.dock);
       this.dock.hidden = false;
-      this.scroller.classList.add('wg-has-outline');
+      this.scroller.classList.add('tpw-has-outline');
       const soon = () => this._soon();
       const win = view.doc.defaultView;
       // Capture, as a scroll does not bubble.
@@ -99,7 +99,7 @@ export class OutlinePanel {
     const inside = this._hasFocus();
     this.isOpen = false;
     this.dock.hidden = true;
-    this.scroller.classList.remove('wg-has-outline');
+    this.scroller.classList.remove('tpw-has-outline');
     this.view.doc.defaultView.cancelAnimationFrame(this._frame);
     this._frame = 0;
     for (const undo of this._undo.splice(0)) undo();
@@ -148,7 +148,7 @@ export class OutlinePanel {
     item.firstChild.textContent = text;
     item.title = text;
     item.setAttribute('aria-level', String(level));
-    item.style.setProperty('--wg-depth', String(level - 1));
+    item.style.setProperty('--tpw-depth', String(level - 1));
     return item;
   }
 
@@ -222,7 +222,7 @@ export class OutlinePanel {
   }
 
   _covers() {
-    return this.view.doc.defaultView.getComputedStyle(this.el).getPropertyValue('--wg-outline-over').trim() === '1';
+    return this.view.doc.defaultView.getComputedStyle(this.el).getPropertyValue('--tpw-outline-over').trim() === '1';
   }
 
   _onKeyDown(e) {

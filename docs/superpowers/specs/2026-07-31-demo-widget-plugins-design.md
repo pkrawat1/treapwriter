@@ -35,7 +35,7 @@ deferred 2D-grid table lane.
    (chosen). Islands are real DOM inside the scroller — tables become a real
    `<table>`, math/images real elements; canvas keeps painting flowing text.
    Zero core/wasm changes; everything lands in `web/`.
-2. Core-native first: add MATH/IMAGE kinds and row/col ops to wordgard-core,
+2. Core-native first: add MATH/IMAGE kinds and row/col ops to treapwriter-core,
    then render them. Cleaner document model, but doubles scope, forces OT +
    undo + collab work in the table code that currently has a known proptest
    flake, and none of it is needed to prove the plugin surface. Deferred as a
@@ -70,7 +70,7 @@ widgets: {
 
 View-side mechanics:
 
-- **New DOM layer** `wg-editor-widgets`, a child of the scroller, so islands
+- **New DOM layer** `tpw-editor-widgets`, a child of the scroller, so islands
   scroll natively with content. Islands are positioned at
   `top: heightMap.yOfBlock(firstIdx)` in scroll coordinates, `left: 0`,
   `width: 100%` minus text padding.
@@ -105,7 +105,7 @@ View-side mechanics:
   and docRev stable — typing inside a cell never remounts its table. Plugins
   running their own structural ops (row/col rebuild) re-focus explicitly.
 - **Events:** the view's `mousedown`/`dblclick` handlers on the scroller
-  ignore events whose target is inside `wg-editor-widgets` (islands own their
+  ignore events whose target is inside `tpw-editor-widgets` (islands own their
   interactions). While focus is inside an island, the canvas caret is not
   painted and the hidden textarea does not reclaim focus; `Escape` inside an
   island returns focus to the editor with the caret placed after the island.
@@ -215,7 +215,7 @@ node-tested; DOM shells thin:
   remount policy — tested against the mock editor like existing view logic.
 - Existing suites stay green (`node --test web/test/*.test.mjs`,
   `cargo test --workspace` untouched by design — no Rust changes).
-- Browser verification on the demo (launch config `wordgard-demo`): insert
+- Browser verification on the demo (launch config `treapwriter-demo`): insert
   each widget, edit cells, resize a column, structural ops + single undo,
   math/image editing, code highlighting, 10 MB doc + monkey unaffected
   (verified controller-run, post-plan: 10,678,298-char doc, monkey clean,

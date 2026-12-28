@@ -19,15 +19,15 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { WgServer, WgEditor } = require('../crates/wordgard-wasm/pkg-node/wordgard_wasm.js');
+const { TpwServer, TpwEditor } = require('../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js');
 
 const PORT = Number(process.argv[2]) || 8747;
-const SEED = 'Networked wordgard-rust document.\nEdits from every connected client merge here.\n';
+const SEED = 'Networked treapwriter document.\nEdits from every connected client merge here.\n';
 
-const server = new WgServer();
+const server = new TpwServer();
 // Shadow editor: lets /doc serve the CURRENT text to late joiners without
 // replaying the whole log client-side.
-const shadow = new WgEditor();
+const shadow = new TpwEditor();
 shadow.load(SEED, 0);
 
 const waiters = new Set(); // pending long-polls: { since, res, timer }
@@ -110,6 +110,6 @@ createServer(async (req, res) => {
 
   json(res, 404, { error: 'not found' });
 }).listen(PORT, () => {
-  console.log(`wordgard-rust collab authority on http://localhost:${PORT}`);
+  console.log(`treapwriter collab authority on http://localhost:${PORT}`);
   console.log(`seed doc: ${SEED.length} chars, version ${server.version()}`);
 });

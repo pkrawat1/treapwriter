@@ -30,7 +30,7 @@ const KINDS = new Set(['auto', 'named', 'file', 'restore']);
 export class VersionError extends Error {
   // `why` is 'damaged', or 'newer' for one that a later release wrote.
   constructor(why, cause) {
-    super(`wordgard: version is ${why}`, { cause });
+    super(`treapwriter: version is ${why}`, { cause });
     this.why = why;
   }
 }
@@ -98,8 +98,8 @@ export function readVersion(content) {
 }
 
 // An editor of its own with the document of a version in it.
-export function openVersion(WgEditor, { doc }) {
-  const editor = new WgEditor();
+export function openVersion(TpwEditor, { doc }) {
+  const editor = new TpwEditor();
   try {
     editor.fromJSON(doc);
   } catch (err) {
@@ -142,7 +142,7 @@ export class MemoryVersions {
 
   async load(id) {
     const found = this._all.find((v) => v.id === id);
-    if (!found) throw new Error('wordgard: no such version');
+    if (!found) throw new Error('treapwriter: no such version');
     return found.content;
   }
 
@@ -162,7 +162,7 @@ export class MemoryVersions {
 
   async rename(id, name) {
     const found = this._all.find((v) => v.id === id);
-    if (!found) throw new Error('wordgard: no such version');
+    if (!found) throw new Error('treapwriter: no such version');
     found.name = name;
   }
 }
@@ -291,7 +291,7 @@ export class VersionKeeper {
   // same, and returns its id. The copy is taken before this returns.
   keep({ kind = 'auto', name = '' } = {}) {
     const copy = this._copy();
-    if (!copy) return Promise.reject(new Error('wordgard: the document is not whole at the moment'));
+    if (!copy) return Promise.reject(new Error('treapwriter: the document is not whole at the moment'));
     // What it was when it was opened is older.
     if (this._start) {
       clearTimeout(this._first);
@@ -360,7 +360,7 @@ export class VersionKeeper {
     let timer;
     try {
       const late = new Promise((_, fail) => {
-        timer = setTimeout(() => fail(new Error(`wordgard: the version store did not answer ${what}()`)), this.times.limit);
+        timer = setTimeout(() => fail(new Error(`treapwriter: the version store did not answer ${what}()`)), this.times.limit);
       });
       const said = await Promise.race([Promise.resolve(this.store[what](...args)), late]);
       if (this._failed.delete(what)) this._tell();
@@ -368,7 +368,7 @@ export class VersionKeeper {
     } catch (err) {
       // `load` has somebody waiting who is told.
       if (what !== 'load') {
-        console.warn('wordgard: versions:', err);
+        console.warn('treapwriter: versions:', err);
         this._failed.add(what);
         this._tell();
       }

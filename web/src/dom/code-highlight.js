@@ -11,10 +11,10 @@ const LANGS = new Set(['javascript', 'js', 'mjs', 'cjs', 'jsx', 'typescript', 't
 const LINES_ABOVE = 400;
 
 const NAMES = {
-  'wg-code-kw': 'code-keyword',
-  'wg-code-str': 'code-string',
-  'wg-code-num': 'code-number',
-  'wg-code-com': 'code-comment',
+  'tpw-code-kw': 'code-keyword',
+  'tpw-code-str': 'code-string',
+  'tpw-code-num': 'code-number',
+  'tpw-code-com': 'code-comment',
 };
 
 const inListing = (row) => row.kind === CODE && LANGS.has(row.attrs.lang?.toLowerCase());
@@ -25,10 +25,10 @@ export function codeHighlight() {
   return {
     name: 'code-highlight',
     highlights: {
-      'code-keyword': 'color:var(--wg-code-keyword,#cf222e)',
-      'code-string': 'color:var(--wg-code-string,#0a3069)',
-      'code-number': 'color:var(--wg-code-number,#0550ae)',
-      'code-comment': 'color:var(--wg-code-comment,#59636e)',
+      'code-keyword': 'color:var(--tpw-code-keyword,#cf222e)',
+      'code-string': 'color:var(--tpw-code-string,#0a3069)',
+      'code-number': 'color:var(--tpw-code-number,#0550ae)',
+      'code-comment': 'color:var(--tpw-code-comment,#59636e)',
     },
     decorate(view, { from, to }) {
       const blocks = view.textBlocks(from, to);

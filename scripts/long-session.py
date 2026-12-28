@@ -5,14 +5,14 @@
     python3 scripts/long-session.py people [--keys 20000] [--pages 40]
 
 `solo` is one person at dom.html. `people` is three at dom-collab.html over
-wordgard-server, with dropped connections, a client that sleeps, a tab in the
+treapwriter-server, with dropped connections, a client that sleeps, a tab in the
 background and a server restart. Both print one line of numbers per stretch of
 the day. A document that grows takes more by itself, so at the end the same
 typing is timed again in a new page that opened the finished document: what
 the day-old page takes beyond that is what the session left behind.
 
 Needs the wasm build (./scripts/build-wasm.sh), Python Playwright with Chrome
-and, for `people`, cargo build --release -p wordgard-server.
+and, for `people`, cargo build --release -p treapwriter-server.
 Exits non-zero when copies differ or something written is missing.
 """
 import argparse
@@ -32,7 +32,7 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 
 from workday import Desk, Worker, kept, report_html  # noqa: E402
 
-BIN = os.path.join(ROOT, 'target', 'release', 'wordgard-server')
+BIN = os.path.join(ROOT, 'target', 'release', 'treapwriter-server')
 
 
 def show(name, row):
@@ -102,11 +102,11 @@ def probe(worker):
 
 
 def solo(browser, base, opts):
-    ready = 'window.wg && window.wg.ready'
+    ready = 'window.tpw && window.tpw.ready'
     page, cdp = open_page(browser, f'{base}/dom.html', ready)
     desk = Desk()
     w = Worker(page, desk, opts.seed)
-    w.js("""(html) => { wg.view.selectAll(); wd.pasteHtml(html); wg.editor.clearHistory(); }""", report_html(opts.pages, random.Random(opts.seed)))
+    w.js("""(html) => { tpw.view.selectAll(); wd.pasteHtml(html); tpw.editor.clearHistory(); }""", report_html(opts.pages, random.Random(opts.seed)))
     page.wait_for_timeout(1500)
     w.times()
     show('start', kept(page, cdp))
@@ -117,14 +117,14 @@ def solo(browser, base, opts):
             w.task()
             if w.rng.random() < 0.02:
                 w.review()
-        show(f'{w.keys} keys', {**w.times(), **kept(page, cdp), 'blocks': w.js('() => wg.editor.blockCount()'), 's': round(time.time() - t0)})
+        show(f'{w.keys} keys', {**w.times(), **kept(page, cdp), 'blocks': w.js('() => tpw.editor.blockCount()'), 's': round(time.time() - t0)})
     print('tasks', w.tasks, 'words', len(desk.words))
     wrong = desk.check(lambda words: w.js('(x) => wd.count(x)', words))
     old = {**probe(w), **kept(page, cdp)}
-    json_doc = w.js('() => JSON.stringify(wg.editor.toJSON())')
+    json_doc = w.js('() => JSON.stringify(tpw.editor.toJSON())')
     page2, cdp2 = open_page(browser, f'{base}/dom.html', ready)
     w2 = Worker(page2, desk, 0)
-    w2.js('(j) => { wg.view.applyUntracked((e) => e.fromJSON(JSON.parse(j))); wg.view.refresh(); wg.editor.clearHistory(); }', json_doc)
+    w2.js('(j) => { tpw.view.applyUntracked((e) => e.fromJSON(JSON.parse(j))); tpw.view.refresh(); tpw.editor.clearHistory(); }', json_doc)
     del json_doc
     new = {**probe(w2), **kept(page2, cdp2)}
     show('day-old', old)
@@ -161,12 +161,12 @@ BACKGROUND = """() => {
 JOIN = """async ({ url, doc }) => {
   const { WsTransport } = await import('/src/ws-transport.js');
   const { loadBackend } = await import('/src/backend.js');
-  const { WgEditor } = await loadBackend();
+  const { TpwEditor } = await loadBackend();
   let bytes = 0;
   class Counting extends WebSocket {
     constructor(u) { super(u); this.addEventListener('message', (e) => { bytes += e.data.length; }); }
   }
-  const editor = new WgEditor(), t0 = performance.now();
+  const editor = new TpwEditor(), t0 = performance.now();
   const t = new WsTransport({ url, doc, editor, author: 900, WebSocketImpl: Counting });
   t.connect();
   await t.ready();
@@ -177,13 +177,13 @@ JOIN = """async ({ url, doc }) => {
 }"""
 
 STATE = """() => {
-  const c = [...wgc.clients.values()][0], t = c.transport;
+  const c = [...tpwc.clients.values()][0], t = c.transport;
   return { quiet: t.isQuiescent(), version: c.editor.collabVersion(), hash: c.editor.docHash(), status: t.status };
 }"""
 
 
 def people(browser, server, opts):
-    doc, ready = 'day', 'window.wgc && window.wgc.ready'
+    doc, ready = 'day', 'window.tpwc && window.tpwc.ready'
     ws = f'ws://127.0.0.1:{server.port}/ws'
     desk, team, errors = Desk(), [], []
 
@@ -217,7 +217,7 @@ def people(browser, server, opts):
         w.times()
 
     def drop(w):
-        w.js('() => { [...wgc.clients.values()][0].transport.ws?.close(); }')
+        w.js('() => { [...tpwc.clients.values()][0].transport.ws?.close(); }')
 
     def sleep(w, on):
         # Halts the page altogether, as a closed lid does; its socket stays.
@@ -227,18 +227,18 @@ def people(browser, server, opts):
             time.sleep(0.5)  # it takes hold at the next statement that runs
 
     def offline(w, on):
-        w.js("(on) => wgc.setOffline([...wgc.clients.keys()][0], on)", on)
+        w.js("(on) => tpwc.setOffline([...tpwc.clients.keys()][0], on)", on)
 
     def row():
         out = {f'{w.name}': w.times() for w in team}
         for k in ('keys', 'median', 'p99', 'pause', 'by'):
             show(f'  {k}', {n: v[k] for n, v in out.items()})
         for w in team:
-            show(f'  {w.name}', {**kept(w.page, w.cdp), 'open': w.js("() => document.querySelectorAll('.wg-comment-card, .wg-sug-card').length")})
+            show(f'  {w.name}', {**kept(w.page, w.cdp), 'open': w.js("() => document.querySelectorAll('.tpw-comment-card, .tpw-sug-card').length")})
         show('  server', {'rssMB': server.rss(), **server.disk(), **door.evaluate(JOIN, {'url': ws, 'doc': doc})})
 
     # In a page of its own, or a join would show as a pause of someone's.
-    door, _ = open_page(browser, f'{server.base}/dom.html', 'window.wg && window.wg.ready')
+    door, _ = open_page(browser, f'{server.base}/dom.html', 'window.tpw && window.tpw.ready')
     t0 = time.time()
     print(f'stretch 0: {opts.pages} pages', flush=True)
     row()

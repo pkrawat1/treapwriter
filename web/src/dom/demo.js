@@ -14,7 +14,7 @@ setAuthorName(1, 'Alice');
 setAuthorName(2, 'Bob');
 
 async function main() {
-  const { WgEditor } = backend === 'mock' ? await import('../mock-editor.js') : await loadCore();
+  const { TpwEditor } = backend === 'mock' ? await import('../mock-editor.js') : await loadCore();
   $('backend-badge').textContent = `backend: ${backend}`;
   $('backend-badge').classList.add(backend);
 
@@ -50,10 +50,10 @@ async function main() {
     // The ids the tests address.
     for (const [part, id] of [[ui.scroller, 'scroller'], [ui.page, 'page'], [ui.root, 'editor'], [formatBar.styleSelect, 'block-select']]) part.id = id;
     for (const [cmd, id] of [['bold', 'mark-b'], ['italic', 'mark-i'], ['underline', 'mark-u'], ['code', 'mark-code']]) formatBar.buttons[cmd].id = id;
-    window.wg = { ed, offCode, formatBar, linkUi, view, editor, backend, ready: true, find, wordCount, comments, suggestions };
+    window.tpw = { ed, offCode, formatBar, linkUi, view, editor, backend, ready: true, find, wordCount, comments, suggestions };
     syncPage();
   };
-  await mount(seed(new WgEditor()));
+  await mount(seed(new TpwEditor()));
   const files = attachExport(() => ed.view, $('file-btn'), $('file-input'));
 
   const keepFocus = (id, fn) => {
@@ -71,11 +71,11 @@ async function main() {
   $('find-btn').addEventListener('click', () => ed.ui.find.open());
   $('big-btn').addEventListener('click', async () => {
     const t0 = performance.now();
-    const editor = new WgEditor();
+    const editor = new TpwEditor();
     editor.load(generate(10), 0);
     const loadMs = performance.now() - t0;
     await mount(editor);
-    window.wg.bigLoadMs = { load: loadMs, total: performance.now() - t0 };
+    window.tpw.bigLoadMs = { load: loadMs, total: performance.now() - t0 };
     ed.focus();
   });
 }

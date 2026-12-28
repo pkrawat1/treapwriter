@@ -8,7 +8,7 @@ export class Announcer {
   constructor(root) {
     this.root = root;
     const el = root.ownerDocument.createElement('div');
-    el.className = 'wg-announce';
+    el.className = 'tpw-announce';
     el.setAttribute('role', 'status');
     // Each message is an element of its own, so the same one twice is read
     // twice, and one that comes soon after another does not repeat it.

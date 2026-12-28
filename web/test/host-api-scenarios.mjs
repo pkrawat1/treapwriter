@@ -1,14 +1,14 @@
 // Host API scenarios shared by the mock suite (web/test/host-api.test.mjs)
-// and the wasm suite (crates/wordgard-wasm/tests-node/host-api.test.mjs):
+// and the wasm suite (crates/treapwriter-wasm/tests-node/host-api.test.mjs):
 // the change feed (lastChanges, mapPositions, mapCarets), untracked edits and
 // the setters that say whether they applied. Each runs against one backend's
-// { WgEditor } and returns what a host would read, with positions relative
+// { TpwEditor } and returns what a host would read, with positions relative
 // to a block's content start, so the core's sentinel tokens and the mock's
 // newlines cannot show through and both are held to one `expected`.
 import { at } from './formatting-scenarios.mjs';
 
-const editor = (WgEditor, text) => {
-  const e = new WgEditor();
+const editor = (TpwEditor, text) => {
+  const e = new TpwEditor();
   e.load(text, 0);
   return e;
 };
@@ -26,10 +26,10 @@ const send = (from, to) => {
 // when `order` says it is their turn: a letter types it at their caret, '<' is
 // Backspace, 'u' undo, 'r' redo, '.' hears what the server has and '>' sends
 // after that. Returns everybody's text once all have heard of everything.
-function typeTogether(WgEditor, scripts, order) {
+function typeTogether(TpwEditor, scripts, order) {
   const log = [];
   const people = scripts.map((script, i) => {
-    const e = editor(WgEditor, 'x');
+    const e = editor(TpwEditor, 'x');
     return { e, script: [...script], author: i + 1, caret: at(e, 0, 1), heard: 0 };
   });
   const act = (p, what) => {
@@ -67,10 +67,10 @@ function* orders(left, so = []) {
 
 // The orders in which `scripts` do not leave each of `words` in one piece, or
 // not everybody with one text, with the texts.
-function broken(WgEditor, scripts, words) {
+function broken(TpwEditor, scripts, words) {
   const out = [];
   for (const order of orders(scripts.map((s) => s.length))) {
-    const texts = typeTogether(WgEditor, scripts, order);
+    const texts = typeTogether(TpwEditor, scripts, order);
     const whole = words.every((w) => texts[0].includes(w)) && texts[0].length === 1 + words.join('').length;
     if (!whole || texts.some((t) => t !== texts[0])) out.push([order.join(''), ...texts]);
   }
@@ -80,8 +80,8 @@ function broken(WgEditor, scripts, words) {
 export const scenarios = [
   {
     name: "typing 'ab' at 3 is reported as one change",
-    run({ WgEditor }) {
-      const e = editor(WgEditor, 'hello world');
+    run({ TpwEditor }) {
+      const e = editor(TpwEditor, 'hello world');
       const seq = e.changeSeq();
       const fresh = e.lastChanges();
       e.applyEdit(at(e, 0, 3), at(e, 0, 3), 'ab', 1, 0);
@@ -109,8 +109,8 @@ export const scenarios = [
   },
   {
     name: 'mapPositions carries a range over an insert, a delete, an undo and a redo',
-    run({ WgEditor }) {
-      const e = editor(WgEditor, 'hello brave world');
+    run({ TpwEditor }) {
+      const e = editor(TpwEditor, 'hello brave world');
       const seq = e.changeSeq();
       const range = [at(e, 0, 7), at(e, 0, 12)];
       const map = (since = seq, assoc) => {
@@ -153,8 +153,8 @@ export const scenarios = [
   },
   {
     name: 'changesSince lists every change of several applications, in order',
-    run({ WgEditor }) {
-      const e = editor(WgEditor, 'hello world');
+    run({ TpwEditor }) {
+      const e = editor(TpwEditor, 'hello world');
       const seq = e.changeSeq();
       const none = e.changesSince(seq);
       e.applyEdit(at(e, 0, 5), at(e, 0, 5), ' \u{1F600}', 1, 0);
@@ -180,9 +180,9 @@ export const scenarios = [
   },
   {
     name: 'a remote batch is one application marked remote',
-    run({ WgEditor }) {
-      const a = editor(WgEditor, 'one\ntwo');
-      const b = editor(WgEditor, 'one\ntwo');
+    run({ TpwEditor }) {
+      const a = editor(TpwEditor, 'one\ntwo');
+      const b = editor(TpwEditor, 'one\ntwo');
       b.applyEdit(at(b, 0), at(b, 0), 'X', 2, 0);
       b.applyEdit(at(b, 1), at(b, 1, 1), '\u{1F600}', 2, 1);
       const seq = a.changeSeq();
@@ -206,8 +206,8 @@ export const scenarios = [
   },
   {
     name: 'an undo group, an undo and a redo are one application each, closed once read',
-    run({ WgEditor }) {
-      const e = editor(WgEditor, 'abcdef');
+    run({ TpwEditor }) {
+      const e = editor(TpwEditor, 'abcdef');
       const seq = e.changeSeq();
       e.beginUndoGroup();
       e.applyEdit(at(e, 0, 1), at(e, 0, 1), 'X', 1, 0);
@@ -243,8 +243,8 @@ export const scenarios = [
   },
   {
     name: 'a seq from before a load, or older than the window, maps to null',
-    run({ WgEditor }) {
-      const e = editor(WgEditor, 'hello');
+    run({ TpwEditor }) {
+      const e = editor(TpwEditor, 'hello');
       e.applyEdit(at(e, 0, 1), at(e, 0, 1), 'a', 1, 0);
       const before = e.changeSeq();
       e.load('other', 0);
@@ -262,8 +262,8 @@ export const scenarios = [
   },
   {
     name: 'undo skips an untracked edit and takes the user\'s edit before it',
-    run({ WgEditor }) {
-      const e = editor(WgEditor, 'hello world');
+    run({ TpwEditor }) {
+      const e = editor(TpwEditor, 'hello world');
       e.applyEdit(at(e, 0, 11), at(e, 0, 11), ' again', 1, 0);
       const step = e.undoStep();
       e.beginUntracked();
@@ -288,9 +288,9 @@ export const scenarios = [
   },
   {
     name: 'an untracked edit keeps redo, reaches peers and takes typed text out of its entry',
-    run({ WgEditor }) {
-      const a = editor(WgEditor, 'hello world');
-      const b = editor(WgEditor, 'hello world');
+    run({ TpwEditor }) {
+      const a = editor(TpwEditor, 'hello world');
+      const b = editor(TpwEditor, 'hello world');
       a.applyEdit(at(a, 0, 11), at(a, 0, 11), '!', 1, 0);
       a.undo();
       a.beginUntracked();
@@ -323,8 +323,8 @@ export const scenarios = [
   },
   {
     name: 'an untracked edit inside what the user put in goes with it on undo and comes back on redo',
-    run({ WgEditor }) {
-      const e = editor(WgEditor, 'one');
+    run({ TpwEditor }) {
+      const e = editor(TpwEditor, 'one');
       e.applyEdit(at(e, 0, 3), at(e, 0, 3), ' ![\u{1F600}](wait) two', 1, 0);
       e.applyEdit(at(e, 0), at(e, 0), 'zero ', 1, 1);
       const p = at(e, 0, text(e).indexOf('wait'));
@@ -348,8 +348,8 @@ export const scenarios = [
   },
   {
     name: 'setters say whether they applied, and applyEdit clamps instead of refusing',
-    run({ WgEditor }) {
-      const e = editor(WgEditor, 'hello');
+    run({ TpwEditor }) {
+      const e = editor(TpwEditor, 'hello');
       const [from, to] = [at(e, 0), at(e, 0, 5)];
       const steps = () => e.collabSendable()?.batch.changes.length ?? 0;
       const refused = [
@@ -392,8 +392,8 @@ export const scenarios = [
   },
   {
     name: 'an undo takes a change that was never sent off the list, and sends one of its own otherwise',
-    run({ WgEditor }) {
-      const e = editor(WgEditor, 'hello big world');
+    run({ TpwEditor }) {
+      const e = editor(TpwEditor, 'hello big world');
       const count = () => e.collabPending()?.batch.changes.length ?? 0;
       const seen = [];
       const big = at(e, 0) + 6;
@@ -417,28 +417,28 @@ export const scenarios = [
   },
   {
     name: 'words typed at one spot stay whole, whoever is heard when',
-    run: ({ WgEditor }) => [
-      ...broken(WgEditor, ['1>2>3>', 'a>b>'], ['123', 'ab']),
-      ...broken(WgEditor, ['1>.2>', 'a>.b'], ['12', 'ab']),
-      ...broken(WgEditor, ['1>2', 'a>b', 'A>B'], ['12', 'ab', 'AB']),
+    run: ({ TpwEditor }) => [
+      ...broken(TpwEditor, ['1>2>3>', 'a>b>'], ['123', 'ab']),
+      ...broken(TpwEditor, ['1>.2>', 'a>.b'], ['12', 'ab']),
+      ...broken(TpwEditor, ['1>2', 'a>b', 'A>B'], ['12', 'ab', 'AB']),
     ],
     expected: [],
   },
   {
     name: 'a word corrected, undone and redone at a spot where another person types stays whole',
-    run: ({ WgEditor }) => [
-      ...broken(WgEditor, ['1>2><>3>', 'a>b>'], ['13', 'ab']),
-      ...broken(WgEditor, ['1>2>u>r>3', 'a>b>'], ['123', 'ab']),
-      ...broken(WgEditor, ['12>u.r>', 'a>.b>'], ['12', 'ab']),
+    run: ({ TpwEditor }) => [
+      ...broken(TpwEditor, ['1>2><>3>', 'a>b>'], ['13', 'ab']),
+      ...broken(TpwEditor, ['1>2>u>r>3', 'a>b>'], ['123', 'ab']),
+      ...broken(TpwEditor, ['12>u.r>', 'a>.b>'], ['12', 'ab']),
     ],
     expected: [],
   },
   {
     name: 'mapCarets keeps a caret behind its own text and no other',
-    run({ WgEditor }) {
-      const e = editor(WgEditor, 'ab');
+    run({ TpwEditor }) {
+      const e = editor(TpwEditor, 'ab');
       e.applyEdit(at(e, 0, 1), at(e, 0, 1), '1', 1, 0);
-      const peer = editor(WgEditor, 'ab');
+      const peer = editor(TpwEditor, 'ab');
       send(e, peer);
       const seq = e.changeSeq();
       // 'a1b' with an 'X' after each letter.

@@ -9,15 +9,15 @@ SETUP = r"""() => {
   const paste = (text) => {
     const dt = new DataTransfer();
     dt.setData('text/html', text);
-    wg.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    tpw.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   };
   const reset = (mode) => {
-    wg.editor.load('one\ntwo', 0);
-    wg.view.refresh();
-    wg.view.setMode(mode);
-    wg.view.focus();
-    const { start, len } = wg.view.index.firstLeaf();
-    wg.view.setSelection(start + len);
+    tpw.editor.load('one\ntwo', 0);
+    tpw.view.refresh();
+    tpw.view.setMode(mode);
+    tpw.view.focus();
+    const { start, len } = tpw.view.index.firstLeaf();
+    tpw.view.setSelection(start + len);
   };
   const time = (fn) => {
     const t = performance.now();
@@ -40,26 +40,26 @@ def a_long_table_takes_as_long_for_each_row_as_a_short_one(ed):
     out = ed.js(r"""() => {
       const steps = {};
       const measure = (rows, mode) => {
-        const v = wg.view;
+        const v = tpw.view;
         const best = {};
         const note = (what, fn) => { best[what] = Math.min(best[what] ?? Infinity, Big.time(fn)); };
         for (let i = 0; i < 3; i++) {
           Big.reset(mode);
-          const plain = wg.editor.docHash();
+          const plain = tpw.editor.docHash();
           const html = Big.html(rows);
           note('paste', () => Big.paste(html));
-          const pasted = wg.editor.docHash();
+          const pasted = tpw.editor.docHash();
           note('undo', () => v.undo());
-          if (wg.editor.docHash() !== plain) throw new Error('undo');
+          if (tpw.editor.docHash() !== plain) throw new Error('undo');
           note('redo', () => v.redo());
-          if (wg.editor.docHash() !== pasted) throw new Error('redo');
+          if (tpw.editor.docHash() !== pasted) throw new Error('redo');
           if (mode === 'suggest') {
-            note('accept', () => wg.suggestions.acceptAll());
+            note('accept', () => tpw.suggestions.acceptAll());
             v.undo();
-            note('reject', () => wg.suggestions.rejectAll());
+            note('reject', () => tpw.suggestions.rejectAll());
             v.undo();
           }
-          const { batch } = wg.editor.collabSendable();
+          const { batch } = tpw.editor.collabSendable();
           Big.reset('edit');
           note('receive', () => v.applyRemote(batch, false));
         }
@@ -84,8 +84,8 @@ RICH = r"""() => {
   Big.reset('edit');
   Big.paste(Array.from({ length: 100 }, (_, i) =>
     `<p>${i} ${words}<i>${words}</i>${words}<span style="color:red">red</span> ${words}<a href="https://a.example/">link <i>${i}</i></a> end</p>`).join(''));
-  wg.view.setMode('suggest');
-  wg.view.setSelection(0, wg.editor.len());
+  tpw.view.setMode('suggest');
+  tpw.view.setSelection(0, tpw.editor.len());
 }"""
 
 
@@ -96,16 +96,16 @@ def a_format_suggested_over_a_line_is_drawn_as_one_piece(ed):
     text = ed.texts()
     ed.press('Mod+b')
     eq(ed.texts(), text)
-    drawn = "[...wg.view.leaves[5].el.querySelectorAll('.wg-sug-format')].map((n) => [n.parentNode.tagName, n.querySelectorAll('strong').length])"
+    drawn = "[...tpw.view.leaves[5].el.querySelectorAll('.tpw-sug-format')].map((n) => [n.parentNode.tagName, n.querySelectorAll('strong').length])"
     # The text before the link, the link, and the text after it.
     eq(ed.js(drawn), [['P', 5], ['A', 2], ['P', 1]])
-    eq(ed.js("wg.view.leaves[5].el.textContent === wg.view.leaves[5].text"), True)
+    eq(ed.js("tpw.view.leaves[5].el.textContent === tpw.view.leaves[5].text"), True)
     # A place inside it is found from the page and from the model.
     row = ed.leaf(text[5])
     ed.select(row['start'] + 60, row['start'] + 70)
     eq(ed.dom_sel(), {'anchor': row['start'] + 60, 'head': row['start'] + 70})
-    ed.js('wg.suggestions.rejectAll()')
-    eq(ed.js("document.querySelectorAll('#editor .wg-sug-format, #editor strong').length"), 0)
+    ed.js('tpw.suggestions.rejectAll()')
+    eq(ed.js("document.querySelectorAll('#editor .tpw-sug-format, #editor strong').length"), 0)
 
 
 # The block has the colour of the first one, for all its runs to share.
@@ -113,15 +113,15 @@ def a_format_suggested_over_a_line_is_drawn_as_one_piece(ed):
 def suggestions_of_two_people_in_a_line_have_their_own_colours(ed):
     ready(ed)
     out = ed.js(r"""() => {
-      const v = wg.view;
+      const v = tpw.view;
       Big.reset('edit');
       const { start } = v.index.firstLeaf();
-      wg.editor.setMarkAttr(start, start + 1, 'ins', 'sa:1:a', 1, 0);
-      wg.editor.setMarkAttr(start + 1, start + 2, 'ins', 'sb:2:a', 2, 0);
+      tpw.editor.setMarkAttr(start, start + 1, 'ins', 'sa:1:a', 1, 0);
+      tpw.editor.setMarkAttr(start + 1, start + 2, 'ins', 'sb:2:a', 2, 0);
       v.refresh();
-      const read = () => [...v.root.querySelectorAll('ins')].map((n) => getComputedStyle(n).getPropertyValue('--wg-sug-color').trim());
+      const read = () => [...v.root.querySelectorAll('ins')].map((n) => getComputedStyle(n).getPropertyValue('--tpw-sug-color').trim());
       const both = read();
-      wg.editor.setMarkAttr(start, start + 1, 'ins', null, 1, 0);
+      tpw.editor.setMarkAttr(start, start + 1, 'ins', null, 1, 0);
       v.refresh();
       return [both, read()];
     }""")
@@ -138,7 +138,7 @@ def a_document_is_read_from_the_core_once_for_each_change_to_it(ed):
     ready(ed)
     ed.js(RICH)
     ed.js(r"""() => {
-      const type = Object.getPrototypeOf(wg.editor);
+      const type = Object.getPrototypeOf(tpw.editor);
       const { blocks } = type;
       window.reads = [];
       type.blocks = function (from, to) {

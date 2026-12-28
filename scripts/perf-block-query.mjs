@@ -1,7 +1,7 @@
 // First block query after an edit on the demo's "Load 10 MB" document, where
 // profiling showed a keystroke paying a whole-document rescan in blockAt.
 // Build first: ./scripts/build-wasm.sh
-// Run: node scripts/perf-block-query.mjs [path/to/wordgard_wasm.js]
+// Run: node scripts/perf-block-query.mjs [path/to/treapwriter_wasm.js]
 // The default pkg-node build is a dev build; pass a `--release` nodejs build
 // to compare against the browser numbers.
 import { createRequire } from 'node:module';
@@ -11,14 +11,14 @@ import { generate } from '../web/src/bigdoc.js';
 const require = createRequire(import.meta.url);
 const pkg = process.argv[2]
   ? path.resolve(process.argv[2])
-  : new URL('../crates/wordgard-wasm/pkg-node/wordgard_wasm.js', import.meta.url).pathname;
-const { WgEditor } = require(pkg);
+  : new URL('../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js', import.meta.url).pathname;
+const { TpwEditor } = require(pkg);
 
 const OPEN = '﷐';
 const CLOSE = '﷑';
 const ms = (t0) => (performance.now() - t0).toFixed(3);
 
-const ed = new WgEditor();
+const ed = new TpwEditor();
 let t = performance.now();
 ed.load(generate(10), 0);
 console.log(`doc: ${(ed.len() / 1e6).toFixed(2)}M units, ${ed.blockCount()} blocks, load ${ms(t)} ms`);

@@ -41,7 +41,7 @@ describe('source detection', () => {
     assert.equal(detectSource(fixture('gdocs-mixed.html')), 'gdocs');
     assert.equal(detectSource(fixture('libreoffice.html')), 'libreoffice');
     assert.equal(detectSource(fixture('web-page.html')), 'web');
-    assert.equal(detectSource(irToClipboardHtml([{ kind: P, inlines: [] }])), 'wordgard');
+    assert.equal(detectSource(irToClipboardHtml([{ kind: P, inlines: [] }])), 'treapwriter');
   });
 });
 
@@ -94,7 +94,7 @@ describe('Microsoft Word clipboard HTML', () => {
   const s = shape(ir);
   const place = s[9][2].at(-2)[2].link.slice(1);
   test('heading, marks, colour and highlight; default black dropped', () => {
-    assert.deepEqual(s[0], [H1, { [`x-wg-at-${place}`]: '_Toc1' }, [['Quarterly report', 0, null]]]);
+    assert.deepEqual(s[0], [H1, { [`x-tpw-at-${place}`]: '_Toc1' }, [['Quarterly report', 0, null]]]);
     assert.deepEqual(s[1][2], [
       ['Sales were ', 0, null], ['up', BOLD, null], [' and costs were ', 0, null], ['down', ITALIC, null],
       [', ', 0, null], ['mostly', UNDERLINE, null], [' thanks to ', 0, null], ['the new', 0, { color: '#c00000' }],
@@ -553,11 +553,11 @@ function at(editor, i, off = 0) {
   return editor.blocks(i, i + 1)[0].pos + off;
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   const isCore = name === 'wasm';
   describe(`pasteIR [${name}]`, () => {
     test('kinds, attrs and marks land on the right blocks', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('first\nlast', 0);
       const ir = parse(fixture('word-mixed.html')).filter((b) => !b.table);
       const sel = pasteIR(ctxFor(ed), at(ed, 0, 5), at(ed, 0, 5), ir);
@@ -583,7 +583,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('one undo removes the whole paste', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('host', 0);
       const before = JSON.stringify(leaves(ed));
       pasteIR(ctxFor(ed), at(ed, 0, 2), at(ed, 0, 2), RICH.filter((b) => !b.table && !b.image));
@@ -594,7 +594,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('plain text lines take the kind of the block they land in', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('item\nafter', 0);
       ed.setBlockKind(at(ed, 0), at(ed, 0), BULLET, 0, 0);
       ed.setBlockAttr(at(ed, 0), at(ed, 0), 'indent', '1', 0, 0);
@@ -605,7 +605,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('plain text in a code block stays code', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       ed.setBlockKind(at(ed, 0), at(ed, 0), CODE, 0, 0);
       pasteIR(ctxFor(ed), at(ed, 0, 1), at(ed, 0, 1), plainTextToIR('  a\n<b>'));
@@ -614,7 +614,7 @@ for (const { name, WgEditor } of backends) {
 
     test('plain text looks like the text it is pasted into, and formatted text as it did', () => {
       const runs = (from, to, ir, prepare = () => {}, armed = null) => {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('one two six', 0);
         ed.toggleMark(at(ed, 0, 4), at(ed, 0, 7), BOLD, true, 0, 0);
         ed.setMarkAttr(at(ed, 0, 4), at(ed, 0, 7), 'color', 'red', 0, 0);
@@ -638,7 +638,7 @@ for (const { name, WgEditor } of backends) {
 
     test('what is pasted inside a commented text belongs to it', { skip: !isCore && 'the mock has no comments' }, () => {
       for (const ir of [plainTextToIR('X\nY'), parse('<p><b>X</b></p><p>Y</p>')]) {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('one two six', 0);
         ed.setMarkAttr(at(ed, 0, 4), at(ed, 0, 7), 'comment', 'c1', 0, 0);
         pasteIR(ctxFor(ed), at(ed, 0, 5), at(ed, 0, 5), ir);
@@ -653,7 +653,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a rich block pasted into an empty paragraph takes its kind', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('a\n\nb', 0);
       pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1), [{ kind: H2, inlines: [{ text: 'Head', marks: 0 }] }]);
       assert.deepEqual(leaves(ed), [[P, 'a', null], [H2, 'Head', null], [P, 'b', null]]);
@@ -662,7 +662,7 @@ for (const { name, WgEditor } of backends) {
     test('the first of several paragraphs pasted into an empty bullet, heading or quote stays in it', () => {
       const para = (text) => ({ kind: P, inlines: [{ text, marks: 0 }], attrs: { align: 'center' } });
       for (const [kind, attrs] of [[BULLET, { indent: '1' }], [ORDERED, null], [TASK, { checked: 'true' }], [2, null], [QUOTE, null]]) {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('a\n\nb', 0);
         ed.setBlockKind(at(ed, 1), at(ed, 1), kind, 1, 0);
         for (const [key, value] of Object.entries(attrs ?? {})) ed.setBlockAttr(at(ed, 1), at(ed, 1), key, value, 1, 0);
@@ -671,7 +671,7 @@ for (const { name, WgEditor } of backends) {
         assert.deepEqual(leaves(ed), [[P, 'a', null], [kind, 'one', attrs], [P, 'two', { align: 'center' }], [P, 'three', { align: 'center' }], [P, 'b', null]]);
         if (kind === ORDERED) assert.deepEqual(ed.blocks(0, 4).map((b) => b.attrs?.start), [undefined, '4', undefined, undefined]);
         // What has a kind of its own still brings it.
-        const own = new WgEditor();
+        const own = new TpwEditor();
         own.load('', 0);
         own.setBlockKind(at(own, 0), at(own, 0), kind, 1, 0);
         pasteIR(ctxFor(own), at(own, 0), at(own, 0), [{ kind: 1, inlines: [{ text: 'title', marks: 0 }] }, para('two')]);
@@ -680,7 +680,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a fragment pasted mid-line keeps the line\'s kind', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('Heading', 0);
       ed.setBlockKind(at(ed, 0), at(ed, 0), H1, 0, 0);
       pasteIR(ctxFor(ed), at(ed, 0, 4), at(ed, 0, 4), [{ kind: P, inlines: [{ text: 'XY', marks: BOLD }] }]);
@@ -688,7 +688,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('an image lands as its own paragraph, even mid-line', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('abcd', 0);
       const img = { kind: P, inlines: [], image: { src: 'data:image/png;base64,iVBORw0KGgo=', alt: 'shot' } };
       pasteIR(ctxFor(ed), at(ed, 0, 2), at(ed, 0, 2), [img]);
@@ -698,7 +698,7 @@ for (const { name, WgEditor } of backends) {
     test('text pasted at either edge of an image goes beside it, not into its pattern', () => {
       const img = '![x](https://i.example/p.png)';
       for (const [off, want] of [[img.length, [img, 'T']], [0, ['T', img]]]) {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load(`a\n${img}\nb`, 0);
         pasteIR(ctxFor(ed), at(ed, 1, off), at(ed, 1, off), plainTextToIR('T'));
         assert.deepEqual(leaves(ed).map((l) => l[1]), ['a', ...want, 'b']);
@@ -706,7 +706,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a table pasted into an empty paragraph inserts a table, cells filled', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('top\n\nbottom', 0);
       const ir = parse(fixture('gdocs-mixed.html')).filter((b) => b.table);
       const sel = pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1), ir);
@@ -728,7 +728,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a table pasted mid-line splits the line around it', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('leftright', 0);
       ed.setBlockKind(at(ed, 0), at(ed, 0), H1, 0, 0);
       pasteIR(ctxFor(ed), at(ed, 0, 4), at(ed, 0, 4), parse('<table><tr><td>a</td><td>b</td></tr></table>'));
@@ -739,7 +739,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     const oneCell = () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('', 0);
       ed.insertTable(0, 1, 2, 0, 0);
       const cellIdx = ed.blocks(0, ed.blockCount()).findIndex((b) => b.kind === CELL);
@@ -795,7 +795,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     const listDoc = (indent) => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('p\nhost\nafter', 0);
       ed.setBlockKind(at(ed, 1), at(ed, 1), BULLET, 0, 0);
       if (indent) ed.setBlockAttr(at(ed, 1), at(ed, 1), 'indent', String(indent), 0, 0);
@@ -818,7 +818,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('copied list items start at level 0 and keep their nesting', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('a\nb\nc', 0);
       ed.setBlockKind(at(ed, 0), at(ed, 2), BULLET, 0, 0);
       ed.setBlockAttr(at(ed, 1), at(ed, 1), 'indent', '1', 0, 0);
@@ -836,14 +836,14 @@ for (const { name, WgEditor } of backends) {
         [P, he, { align: 'left' }], [P, he, { align: 'left', dir: 'rtl' }], [P, he, null], [H1, he, { align: 'center' }],
         [BULLET, he, { align: 'left' }], [P, 'abc', { align: 'left', dir: 'rtl' }], [P, 'abc', { align: 'right' }],
       ];
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load(doc.map((d) => d[1]).join('\n'), 0);
       doc.forEach(([kind, , attrs], i) => {
         if (kind) ed.setBlockKind(at(ed, i), at(ed, i), kind, 0, 0);
         for (const key of Object.keys(attrs ?? {})) ed.setBlockAttr(at(ed, i), at(ed, i), key, attrs[key], 0, 0);
       });
       const html = irToClipboardHtml(rangeToClipIR(new ModelIndex(ed), 0, ed.len(), { keepIndent: true }));
-      const back = new WgEditor();
+      const back = new TpwEditor();
       back.load('', 0);
       pasteIR(ctxFor(back), at(back, 0), at(back, 0), parse(html));
       const formats = back.blocks(0, back.blockCount()).map((b) => {
@@ -860,7 +860,7 @@ for (const { name, WgEditor } of backends) {
 
     test('a line copied with its line break stays a line of its own', () => {
       const make = () => {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('aaa\nbbb\nccc\nddd', 0);
         ed.setBlockKind(at(ed, 1), at(ed, 1), H1, 0, 0);
         ed.setBlockAttr(at(ed, 1), at(ed, 1), 'align', 'center', 0, 0);
@@ -882,7 +882,7 @@ for (const { name, WgEditor } of backends) {
         const inside = make();
         pasteIR(ctxFor(inside), at(inside, 2, 1), at(inside, 2, 1), content);
         assert.deepEqual(leaves(inside).slice(2), [[P, 'cbbb', null], [P, 'cc', null], D]);
-        const none = new WgEditor();
+        const none = new TpwEditor();
         none.load('aaa\n\nccc', 0);
         pasteIR(ctxFor(none), at(none, 1), at(none, 1), content);
         assert.deepEqual(leaves(none), [[P, 'aaa', null], B, [P, '', null], [P, 'ccc', null]]);
@@ -896,7 +896,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a header row survives paste and copy; its body rows alone carry none', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('', 0);
       pasteIR(ctxFor(ed), at(ed, 0), at(ed, 0), parse('<table><thead><tr><th>h1</th><th>h2</th></tr></thead><tbody><tr><td>a</td><td>b</td></tr></tbody></table>'));
       const t = ed.blocks(0, ed.blockCount()).findIndex((b) => b.kind === TABLE);
@@ -913,7 +913,7 @@ for (const { name, WgEditor } of backends) {
     // A 3x2 table r0c0..r2c1 between 'top' and 'below', rows `from`..from+1
     // merged into one cell.
     const mergedRows = (from) => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('top\n\nbelow', 0);
       const rows = [0, 1, 2].map((r) => `<tr><td>r${r}c0</td><td>r${r}c1</td></tr>`).join('');
       pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1), parse(`<table>${rows}</table>`));
@@ -934,7 +934,7 @@ for (const { name, WgEditor } of backends) {
         const [rect] = tableRectToClipIR(idx, 1, { top: 0, left: 0, bottom: 2, right: 1 });
         assert.equal(rect.table.rows.length, 3);
         for (const ir of [[table], parse(irToClipboardHtml([table])), [rect]]) {
-          const to = new WgEditor();
+          const to = new TpwEditor();
           to.load('x\n\ny', 0);
           pasteIR(ctxFor(to), at(to, 1), at(to, 1), ir);
           assert.deepEqual(tableShape(to), want);
@@ -972,7 +972,7 @@ for (const { name, WgEditor } of backends) {
 
     // 'top', a 2x2 table, 'mid', an image, a formula, 'end'.
     const mixed = () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load(`top\nmid\n${IMG}\n${MATH}\nend`, 0);
       const ctx = ctxFor(ed);
       insertTableAt(ctx, at(ed, 0, 3), 2, 2);
@@ -985,7 +985,7 @@ for (const { name, WgEditor } of backends) {
       const probe = mixed();
       const snap = probe.ed.toJSON();
       const copy = () => {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.fromJSON(snap);
         return { ed, ctx: ctxFor(ed) };
       };
@@ -1009,7 +1009,7 @@ for (const { name, WgEditor } of backends) {
     test('a formula lands as its own paragraph beside other text, like an image', () => {
       const math = parse(irToClipboardHtml([{ kind: P, inlines: [{ text: MATH, marks: 0 }] }]));
       const paste = (off, ir, kind = P) => {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('host\nafter', 0);
         if (kind !== P) ed.setBlockKind(at(ed, 0), at(ed, 0), kind, 0, 0);
         pasteIR(ctxFor(ed), at(ed, 0, off), at(ed, 0, off), ir);
@@ -1025,7 +1025,7 @@ for (const { name, WgEditor } of backends) {
     test('pasting over an image or formula leaves no blank paragraph', () => {
       for (const atom of [IMG, MATH]) {
         const over = (ir) => {
-          const ed = new WgEditor();
+          const ed = new TpwEditor();
           ed.load(`one\n${atom}\ntwo`, 0);
           pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1, atom.length), ir);
           return leaves(ed).map((l) => l[1]);
@@ -1038,7 +1038,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('black text, a white highlight, a #section link and an aligned image survive a copy from this editor', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load(`dark lit jump\n${IMG}\nend`, 0);
       ed.setMarkAttr(at(ed, 0, 0), at(ed, 0, 4), 'color', '#000000', 0, 0);
       ed.setMarkAttr(at(ed, 0, 5), at(ed, 0, 8), 'highlight', '#FFFFFF', 0, 0);
@@ -1050,7 +1050,7 @@ for (const { name, WgEditor } of backends) {
       };
       const shape = (e, a, b) => fetchRows(e, 0, e.blockCount()).slice(a, b).map((r) => [r.attrs, runs(r)]);
       const html = irToClipboardHtml(rangeToClipIR(new ModelIndex(ed), 0, at(ed, 2)));
-      const into = new WgEditor();
+      const into = new TpwEditor();
       into.load('', 0);
       pasteIR(ctxFor(into), at(into, 0), at(into, 0), parse(html));
       assert.deepEqual(shape(into, 0, 2), shape(ed, 0, 2));
@@ -1064,7 +1064,7 @@ for (const { name, WgEditor } of backends) {
     test('paragraphs between pasted tables keep their own kind, the split line keeps its', () => {
       const t = '<table><tr><td>t</td></tr></table>';
       const paste = (text, off, kind, attrs, html) => {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load(`${text}\ntail`, 0);
         ed.setBlockKind(at(ed, 0), at(ed, 0), kind, 0, 0);
         for (const [k, v] of Object.entries(attrs)) ed.setBlockAttr(at(ed, 0), at(ed, 0), k, v, 0, 0);
@@ -1088,7 +1088,7 @@ for (const { name, WgEditor } of backends) {
     test('blank paragraphs around pasted tables stay', () => {
       const t = (x) => `<table><tr><td>${x}</td></tr></table>`;
       const top = (html) => {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('top\n\nbottom', 0);
         pasteIR(ctxFor(ed), at(ed, 1), at(ed, 1), parse(html));
         return ed.blocks(0, ed.blockCount()).filter((b) => b.depth === 0).map((b) => (b.kind === TABLE ? 'T' : b.text));
@@ -1099,7 +1099,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a URL is a link only over plain text of one block', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('see here\nhttps://old.example\nx', 0);
       const idx = new ModelIndex(ed);
       const ask = (a, b, text) => urlToLink(idx, a, b, plainTextToIR(text));
@@ -1112,7 +1112,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('the whole Docs fixture pastes and copies back the same', { skip: !isCore && 'the mock keeps one line per cell' }, () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('', 0);
       const ir = parse(fixture('gdocs-mixed.html'));
       pasteIR(ctxFor(ed), at(ed, 0), at(ed, 0), ir);
@@ -1122,7 +1122,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('the rich IR survives paste then copy', { skip: !isCore && 'the mock keeps one line per cell' }, () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('', 0);
       pasteIR(ctxFor(ed), at(ed, 0), at(ed, 0), RICH);
       const copied = rangeToClipIR(new ModelIndex(ed), at(ed, 0), ed.len());
@@ -1130,7 +1130,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('copy inside one cell is that text, across cells the touched rows', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('', 0);
       pasteIR(ctxFor(ed), at(ed, 0), at(ed, 0), parse('<p>before</p><table><tr><td>a1</td><td>b1</td></tr><tr><td>a2</td><td>b2</td></tr><tr><td>a3</td><td>b3</td></tr></table>'));
       const idx = new ModelIndex(ed);
@@ -1144,7 +1144,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('legacy applyIR puts kinds and marks on the right blocks', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       applyIR(ed, at(ed, 0), at(ed, 0, 1), [
         { kind: H1, inlines: [{ text: 'one', marks: 0 }] },
@@ -1175,14 +1175,14 @@ describe('flattenToBlock', () => {
 // --- collab: a rich paste is ordinary steps, so peers converge
 
 const require = createRequire(import.meta.url);
-const pkgPath = fileURLToPath(new URL('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js', import.meta.url));
+const pkgPath = fileURLToPath(new URL('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js', import.meta.url));
 
 describe('collab convergence of a rich paste [wasm]', { skip: !existsSync(pkgPath) && 'wasm build missing' }, () => {
-  const { WgEditor, WgServer } = existsSync(pkgPath) ? require(pkgPath) : {};
+  const { TpwEditor, TpwServer } = existsSync(pkgPath) ? require(pkgPath) : {};
   class Client {
     constructor(author, seed) {
       this.author = author;
-      this.editor = new WgEditor();
+      this.editor = new TpwEditor();
       this.editor.load(seed, 0);
       this.inbox = [];
     }
@@ -1211,7 +1211,7 @@ describe('collab convergence of a rich paste [wasm]', { skip: !existsSync(pkgPat
     const sources = [parse(fixture('gdocs-mixed.html')), parse(fixture('word-mixed.html')), RICH, plainTextToIR('p\nq')];
     for (let seed = 1; seed <= 12; seed++) {
       const rand = rng(seed);
-      const server = new WgServer();
+      const server = new TpwServer();
       const a = new Client(1, 'alpha beta\ngamma\ndelta');
       const b = new Client(2, 'alpha beta\ngamma\ndelta');
       const cs = [a, b];

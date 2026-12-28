@@ -13,7 +13,7 @@ const read = (p) => readFileSync(path(p), 'utf8');
 test('a host written in TypeScript compiles', (t) => {
   const tsc = process.env.TSC ?? 'tsc';
   if (spawnSync(tsc, ['--version']).status !== 0) return t.skip('no tsc: set TSC to one');
-  if (!existsSync(path('pkg/wordgard_wasm.d.ts'))) return t.skip('web/pkg is not built');
+  if (!existsSync(path('pkg/treapwriter_wasm.d.ts'))) return t.skip('web/pkg is not built');
   const out = spawnSync(tsc, [
     '--noEmit', '--strict', '--target', 'es2022', '--module', 'es2022', '--moduleResolution', 'node',
     '--lib', 'es2022,dom,dom.iterable', path('test/types-consumer.ts'),
@@ -39,7 +39,7 @@ test('the package lists the files its exports name', () => {
     assert.ok(file === 'package.json' || pkg.files.some((f) => file === f || file.startsWith(`${f}/`)), `${file} is not published`);
     if (!file.startsWith('pkg/')) assert.ok(existsSync(path(file)), `${file} does not exist`);
   }
-  for (const [, url] of read('wordgard.css').matchAll(/url\('([^']+)'\)/g)) {
+  for (const [, url] of read('treapwriter.css').matchAll(/url\('([^']+)'\)/g)) {
     assert.ok(pkg.files.some((f) => url === f || url.startsWith(`${f}/`)), `${url} is not published`);
   }
 });

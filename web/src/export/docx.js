@@ -37,7 +37,7 @@ const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/mai
 // For what is Word's own only in later versions and what is ours in a tracked
 // change (see revision). A Word that does not know them is told to pass over.
 const CHANGE_NS = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
-  + 'xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du" xmlns:wg="urn:wordgard:docx" mc:Ignorable="w16du wg"';
+  + 'xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du" xmlns:tpw="urn:treapwriter:docx" mc:Ignorable="w16du tpw"';
 const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 
 // A4 with 1 inch margins: 9026 twips of text width.
@@ -294,7 +294,7 @@ function revision(pkg, value) {
   const [id, author, time] = value.split(':');
   const when = new Date(parseInt(time, 36));
   const date = Number.isNaN(when.getTime()) ? '' : ` w:date="${onTheClock(when.getTime())}" w16du:dateUtc="${utc(when.getTime())}"`;
-  return `w:id="${pkg.revisions++}" w:author="${xmlEscape(pkg.authorName(Number(author)))}"${date} wg:sug="${id}"`;
+  return `w:id="${pkg.revisions++}" w:author="${xmlEscape(pkg.authorName(Number(author)))}"${date} tpw:sug="${id}"`;
 }
 
 // The attributes of the tracked change for the last of `changes` (see
@@ -371,7 +371,7 @@ function movedXml(xml, op, value, move, pkg) {
   const tag = MOVE_TAGS[op];
   let start = '';
   if (!move.id) {
-    const [id, ...rest] = revision(pkg, value).replace(/ (?:w16du:|wg:sug=).*$/, '').split(' ');
+    const [id, ...rest] = revision(pkg, value).replace(/ (?:w16du:|tpw:sug=).*$/, '').split(' ');
     move.id = id;
     start = `<${tag}RangeStart ${id} w:name="${move.name}" ${rest.join(' ')}/>`;
   }
@@ -1140,7 +1140,7 @@ export function irToDocx(ir, opts = {}) {
   const commentParts = pkg.comments.parts(NS);
   for (const [name] of commentParts) pkg.rel(name, `${name}.xml`);
   const stamp = (opts.now ?? new Date()).toISOString().replace(/\.\d+Z$/, 'Z');
-  const core = `${XML_DECL}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${xmlEscape(title)}</dc:title><dc:creator>Wordgard</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${stamp}</dcterms:created></cp:coreProperties>`;
+  const core = `${XML_DECL}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${xmlEscape(title)}</dc:title><dc:creator>Treapwriter</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${stamp}</dcterms:created></cp:coreProperties>`;
   const entries = [
     { name: '[Content_Types].xml', data: contentTypes(pkg, [...commentParts, ...noted], pageParts) },
     { name: '_rels/.rels', data: `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>` },

@@ -140,9 +140,9 @@ const STRIP_ACTIONS = [
 ];
 
 // One mounted island. `el` IS the `<table>` (brief: `create(view)` island:
-// `<table class="wg-table-island">`) -- its resize grips and floating
+// `<table class="tpw-table-island">`) -- its resize grips and floating
 // control strip are appended as its own DOM children rather than a
-// separate wrapper: `.wg-editor-widgets > *` (style.css) already forces
+// separate wrapper: `.tpw-editor-widgets > *` (style.css) already forces
 // `position: absolute` on whatever `el` is, which is enough of a containing
 // block for grip/strip children positioned absolutely in turn, so no extra
 // wrapper element is needed to host them.
@@ -150,7 +150,7 @@ class TableIsland {
   constructor(view) {
     this.view = view;
     this.el = document.createElement('table');
-    this.el.className = 'wg-table-island';
+    this.el.className = 'tpw-table-island';
     this._plaintextMode = supportsPlaintextOnly() ? 'plaintext-only' : 'true';
     this.colgroup = document.createElement('colgroup');
     this.tbody = document.createElement('tbody');
@@ -250,7 +250,7 @@ class TableIsland {
       for (let c = 0; c < model.cols; c++) {
         const td = document.createElement('td');
         td.contentEditable = this._plaintextMode;
-        td._wgText = '';
+        td._tpwText = '';
         td.addEventListener('input', () => this._onCellInput(td));
         td.addEventListener('keydown', (e) => this._onCellKeydown(e, r, c));
         tr.appendChild(td);
@@ -262,7 +262,7 @@ class TableIsland {
 
     for (let c = 0; c < model.cols - 1; c++) {
       const grip = document.createElement('div');
-      grip.className = 'wg-col-grip';
+      grip.className = 'tpw-col-grip';
       // The drag helper cancels pointerdown, which also suppresses the compat
       // mousedown, so the focused cell keeps focus.
       grip.addEventListener('pointerdown', (e) => this._startColResize(e, c, grip));
@@ -275,7 +275,7 @@ class TableIsland {
   // focused cell so a concurrent structural edit elsewhere in the doc keeps
   // the NEXT commit's position math correct) and its DOM text, EXCEPT never
   // for whatever cell currently holds focus, and never touching a cell's
-  // `_wgText` bookkeeping for that same reason: update() runs every paint
+  // `_tpwText` bookkeeping for that same reason: update() runs every paint
   // and must never clobber live, uncommitted keystrokes/IME composition.
   _refreshCellText(model) {
     for (let r = 0; r < model.rows; r++) {
@@ -283,11 +283,11 @@ class TableIsland {
         const cell = model.grid[r]?.[c];
         const td = this._tds[r]?.[c];
         if (!cell || !td) continue;
-        td._wgAbsIdx = this._firstIdx + cell.entryIdx;
+        td._tpwAbsIdx = this._firstIdx + cell.entryIdx;
         if (td === document.activeElement) continue;
-        if (td._wgText !== cell.text) {
+        if (td._tpwText !== cell.text) {
           td.textContent = cell.text;
-          td._wgText = cell.text;
+          td._tpwText = cell.text;
         }
       }
     }
@@ -367,10 +367,10 @@ class TableIsland {
   // --- cell input / keyboard -----------------------------------------------
 
   _onCellInput(td) {
-    const oldText = td._wgText ?? '';
+    const oldText = td._tpwText ?? '';
     const newText = td.textContent;
-    commitCellInput(this.view, td._wgAbsIdx, oldText, newText);
-    td._wgText = newText;
+    commitCellInput(this.view, td._tpwAbsIdx, oldText, newText);
+    td._tpwText = newText;
   }
 
   _onCellKeydown(e, r, c) {
@@ -404,9 +404,9 @@ class TableIsland {
     const coords = td ? this._findCellCoords(td) : null;
     if (!coords) return;
     const cell = this._model.grid[coords.r]?.[coords.c];
-    if (!cell || td._wgText === cell.text) return;
+    if (!cell || td._tpwText === cell.text) return;
     td.textContent = cell.text;
-    td._wgText = cell.text;
+    td._tpwText = cell.text;
     this._setCaretOffset(td, cell.text.length);
   }
 
@@ -419,7 +419,7 @@ class TableIsland {
 
   _buildStrip() {
     const strip = document.createElement('div');
-    strip.className = 'wg-table-strip';
+    strip.className = 'tpw-table-strip';
     strip.style.display = 'none';
     // Buttons must never steal focus from the cell that's currently
     // driving the strip's visibility -- mousedown (not click) is where
@@ -428,7 +428,7 @@ class TableIsland {
     for (const action of STRIP_ACTIONS) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'wg-table-strip-btn';
+      btn.className = 'tpw-table-strip-btn';
       btn.textContent = action.label;
       btn.title = action.title;
       btn.addEventListener('click', () => this._runStripAction(action.id));

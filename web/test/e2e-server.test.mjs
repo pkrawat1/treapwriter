@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 const web = fileURLToPath(new URL('..', import.meta.url));
 
 async function serve(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'wg-serve-'));
+  const dir = await mkdtemp(join(tmpdir(), 'tpw-serve-'));
   const server = spawn('python3', [join(web, 'e2e/serve.py'), '8850-8899', web, join(dir, 'port')], { stdio: 'ignore' });
   t.after(async () => {
     server.kill();

@@ -1,5 +1,5 @@
 // Several people at notes at once, against the real core and its server.
-// WG_NOTES_SEEDS chooses more runs.
+// TPW_NOTES_SEEDS chooses more runs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -13,13 +13,13 @@ import { NOTE_KEY, refsIn } from '../src/notes.js';
 
 const real = backends.find((b) => b.name === 'wasm');
 const skip = real ? false : 'needs the wasm node build';
-const lib = real && createRequire(import.meta.url)('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js');
+const lib = real && createRequire(import.meta.url)('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js');
 
 function room(text, n) {
-  const server = new lib.WgServer();
+  const server = new lib.TpwServer();
   let time = 1e6;
   const people = Array.from({ length: n }, (_, i) => {
-    const editor = new lib.WgEditor();
+    const editor = new lib.TpwEditor();
     editor.load('', 0);
     const p = { editor, index: new ModelIndex(editor), author: i + 1, suggest: false };
     p.do = (fn, ...args) => {
@@ -132,7 +132,7 @@ function mulberry(seed) {
 }
 
 test('anything at once', { skip }, () => {
-  for (let seed = 1; seed <= Number(process.env.WG_NOTES_SEEDS ?? 12); seed++) {
+  for (let seed = 1; seed <= Number(process.env.TPW_NOTES_SEEDS ?? 12); seed++) {
     const rand = mulberry(seed);
     const int = (n) => Math.floor(rand() * n);
     const { people, sync } = room('one two three', 3);

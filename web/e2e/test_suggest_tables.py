@@ -10,13 +10,13 @@ SRC = ('<p>Above</p><table>' + ''.join(
 
 # Each row as [what its suggestions are, the text of its cells].
 ROWS = """(sel) => [...document.querySelector(sel + ' table').rows].map((tr) => [
-  ['ins', 'del'].filter((op) => tr.classList.contains('wg-sug-' + op)).join(),
+  ['ins', 'del'].filter((op) => tr.classList.contains('tpw-sug-' + op)).join(),
   [...tr.cells].map((td) => td.innerText.trim()).join(' ').trim()])"""
 
 
 def table(ed, mode='suggest', query='', src=SRC):
     ed.open(query)
-    ed.js("(a) => { wg.ed.setHTML(a.src); wg.view.setMode(a.mode); wg.view.focus(); }", {'src': src, 'mode': mode})
+    ed.js("(a) => { tpw.ed.setHTML(a.src); tpw.view.setMode(a.mode); tpw.view.focus(); }", {'src': src, 'mode': mode})
     return ed
 
 
@@ -25,13 +25,13 @@ def rows(ed):
 
 
 def tool(ed, name):
-    ed.page.click(f'.wg-table-toolbar [data-action="{name}"]')
+    ed.page.click(f'.tpw-table-toolbar [data-action="{name}"]')
 
 
 def click_card(ed, what, button):
-    ed.js('wg.suggestions.refresh()')
-    ed.js("""(a) => [...document.querySelectorAll('.wg-suggestions .wg-sug-card')]
-      .find((c) => c.querySelector('.wg-sug-what').textContent === a.what)
+    ed.js('tpw.suggestions.refresh()')
+    ed.js("""(a) => [...document.querySelectorAll('.tpw-suggestions .tpw-sug-card')]
+      .find((c) => c.querySelector('.tpw-sug-what').textContent === a.what)
       .querySelectorAll('button').forEach((b) => { if (b.textContent === a.button) b.click(); })""", {'what': what, 'button': button})
 
 
@@ -103,32 +103,32 @@ def tab_in_the_last_cell_suggests_a_row(ed):
 @test
 def a_card_selects_its_rows_and_a_caret_in_a_row_lights_its_card(ed):
     table(ed)
-    ed.js("([a, b]) => wg.view.cells.select(a, b)", [ed.leaf('b1')['start'], ed.leaf('c1')['start']])
+    ed.js("([a, b]) => tpw.view.cells.select(a, b)", [ed.leaf('b1')['start'], ed.leaf('c1')['start']])
     tool(ed, 'delete-row')
     eq(cards(ed), [['Alice', 'Remove 2 rows']])
     eq(selected(ed), ['b1', 'c1'], 'the selection stays')
     ed.caret('a1')
-    lit = "document.querySelectorAll('#editor tr.wg-sug-active').length"
+    lit = "document.querySelectorAll('#editor tr.tpw-sug-active').length"
     eq(ed.js(lit), 0)
     ed.caret('c3')
     eq(ed.js(lit), 2, 'a caret in one of its rows')
     ed.caret('a1')
-    ed.page.click('.wg-sug-card .wg-sug-what')
+    ed.page.click('.tpw-sug-card .tpw-sug-what')
     eq(selected(ed), ['b1', 'b2', 'b3', 'c1', 'c2', 'c3'])
     eq(ed.js(lit), 2)
 
 
 COLUMNS = """() => [...document.querySelector('#editor table').rows].map((tr) => [...tr.cells].map((td) =>
-  ['ins', 'del'].filter((op) => td.classList.contains('wg-sug-' + op)).map((op) => op + ':').join('') + td.innerText.trim()).join(' '))"""
+  ['ins', 'del'].filter((op) => td.classList.contains('tpw-sug-' + op)).map((op) => op + ':').join('') + td.innerText.trim()).join(' '))"""
 
 
 @test
 def columns_from_the_toolbar_are_suggestions(ed):
     table(ed)
-    ed.js("wg.view.setMode('edit')")
+    ed.js("tpw.view.setMode('edit')")
     ed.caret('a1')
     tool(ed, 'header')
-    ed.js("wg.view.setMode('suggest')")
+    ed.js("tpw.view.setMode('suggest')")
     before = ed.js(COLUMNS)
     ed.caret('b2')
     tool(ed, 'col-left')
@@ -149,11 +149,11 @@ def columns_from_the_toolbar_are_suggestions(ed):
     eq(look, [[True, 'none', False], [True, 'line-through', True], [False, 'none', False]])
     # A caret in the column lights it, and its card selects it.
     ed.caret('a1')
-    eq(ed.js("document.querySelectorAll('#editor td.wg-sug-active').length"), 0)
+    eq(ed.js("document.querySelectorAll('#editor td.tpw-sug-active').length"), 0)
     ed.caret('d3')
-    eq(ed.js("document.querySelectorAll('#editor td.wg-sug-active').length"), 4)
+    eq(ed.js("document.querySelectorAll('#editor td.tpw-sug-active').length"), 4)
     ed.caret('a1')
-    ed.page.locator('.wg-sug-card .wg-sug-what', has_text='Remove column').click()
+    ed.page.locator('.tpw-sug-card .tpw-sug-what', has_text='Remove column').click()
     eq(selected(ed), ['a3', 'b3', 'c3', 'd3'])
     click_card(ed, 'Remove column', 'Accept')
     click_card(ed, 'Add column\nAdd “new”', 'Reject')
@@ -168,16 +168,16 @@ def columns_from_the_toolbar_are_suggestions(ed):
 
 @test
 def an_added_line_is_tinted_more_while_its_card_is_in_use(ed):
-    tint = """() => [...document.querySelectorAll('#editor td.wg-sug-ins, #editor tr.wg-sug-ins > td')]
+    tint = """() => [...document.querySelectorAll('#editor td.tpw-sug-ins, #editor tr.tpw-sug-ins > td')]
       .map((td) => getComputedStyle(td).backgroundImage)"""
     for button, cells in [('row-below', 3), ('col-right', 4)]:
         table(ed)
         ed.caret('b2')
         tool(ed, button)
-        ed.page.wait_for_selector('.wg-sug-card.wg-active')
+        ed.page.wait_for_selector('.tpw-sug-card.tpw-active')
         on = ed.js(tint)
         ed.caret('Above')
-        ed.page.wait_for_selector('.wg-sug-card:not(.wg-active)')
+        ed.page.wait_for_selector('.tpw-sug-card:not(.tpw-active)')
         off = ed.js(tint)
         eq([len(on), len(set(on)), len(off), len(set(off))], [cells, 1, cells, 1], button)
         assert 'none' not in on + off and on[0] != off[0], f'{button}: {on[0]} and {off[0]}'
@@ -204,10 +204,10 @@ def struck_rows_and_columns_are_not_counted_found_or_copied(ed):
     tool(ed, 'delete-col')
     # Two words of the text around, and two in each of three rows.
     words(8)
-    ed.js("wg.view.setSelection(0, wg.editor.len())")
+    ed.js("tpw.view.setSelection(0, tpw.editor.len())")
     text = copy(ed)
     eq([line.split() for line in text['text'].split('\n') if line.strip()], [['Above'], ['a1', 'a2'], ['c1', 'c2'], ['d1', 'd2'], ['Below']])
-    eq('data-wg-del' in text['html'], False)
+    eq('data-tpw-del' in text['html'], False)
 
 
 @test
@@ -215,7 +215,7 @@ def deleting_the_table_is_a_suggestion_too(ed):
     table(ed)
     ed.caret('b2')
     tool(ed, 'delete-table')
-    eq(ed.js("document.querySelector('#editor table').classList.contains('wg-sug-del')"), True)
+    eq(ed.js("document.querySelector('#editor table').classList.contains('tpw-sug-del')"), True)
     eq(cards(ed), [['Alice', 'Remove table']])
     click_card(ed, 'Remove table', 'Accept')
     eq(ed.js("document.querySelectorAll('#editor table').length"), 0)
@@ -223,7 +223,7 @@ def deleting_the_table_is_a_suggestion_too(ed):
     eq([len(rows(ed)), cards(ed)], [4, [['Alice', 'Remove table']]])
 
 
-TOASTS = "[...document.querySelectorAll('.wg-toast:not([hidden])')].map((el) => el.textContent)"
+TOASTS = "[...document.querySelectorAll('.tpw-toast:not([hidden])')].map((el) => el.textContent)"
 
 
 @test
@@ -235,7 +235,7 @@ def a_table_change_without_a_card_says_so(ed):
     })()""")
     m = ed.page.mouse
     m.move(edge[0] - 1, edge[1])
-    ed.page.wait_for_selector('.wg-col-handle:not([hidden])')
+    ed.page.wait_for_selector('.tpw-col-handle:not([hidden])')
     m.down()
     m.move(edge[0] + 40, edge[1], steps=3)
     m.up()
@@ -256,10 +256,10 @@ def a_table_change_without_a_card_says_so(ed):
             ed.caret('b3', None)
             tool(ed, 'col-right')
             eq(cards(ed), [['Alice', 'Add column']])
-            ed.js(f"wg.view.setMode('{mode}')")
+            ed.js(f"tpw.view.setMode('{mode}')")
             ed.js("""(() => {
-              const { cells } = wg.editor.tableAt(wg.view.getSelection().head);
-              wg.view.cells.select(cells.find((c) => c.col === 2).pos, cells.at(-1).pos);
+              const { cells } = tpw.editor.tableAt(tpw.view.getSelection().head);
+              tpw.view.cells.select(cells.find((c) => c.col === 2).pos, cells.at(-1).pos);
             })()""")
             tool(ed, 'merge')
             eq(ed.js(TOASTS), ['Cells merged. The suggested column has no cell of its own left, so it stays. Undo brings the suggestion back.'])
@@ -286,7 +286,7 @@ def cells_pasted_past_the_end_come_as_suggested_rows(ed):
     eq([kind for kind, _ in rows(ed)], ['', '', '', '', 'ins', 'ins'])
     eq(rows(ed)[5][1], '5 6')
     assert any('Add 2 rows' in what for _, what in cards(ed)), cards(ed)
-    ed.js('wg.suggestions.rejectAll()')
+    ed.js('tpw.suggestions.rejectAll()')
     eq(rows(ed), before)
 
 
@@ -307,7 +307,7 @@ def a_wide_table_shows_its_suggested_lines_wherever_it_is_scrolled(ed):
       const at = (left) => {
         box.scrollLeft = left;
         const view = box.getBoundingClientRect();
-        return ['tr.wg-sug-del > td', 'td.wg-sug-ins'].map((sel) => [...t.querySelectorAll(sel)].filter((td) => {
+        return ['tr.tpw-sug-del > td', 'td.tpw-sug-ins'].map((sel) => [...t.querySelectorAll(sel)].filter((td) => {
           const r = td.getBoundingClientRect();
           return r.left >= view.left - 1 && r.right <= view.right + 1 && getComputedStyle(td).backgroundImage !== 'none';
         }).length);
@@ -318,7 +318,7 @@ def a_wide_table_shows_its_suggested_lines_wherever_it_is_scrolled(ed):
     assert row_start > 0 and row_end > 0, (row_start, row_end)
     eq([col_start, col_end], [0, 3])
     eq([what for _, what in cards(ed)], ['Add column', 'Remove row'])
-    ed.js('wg.suggestions.rejectAll()')
+    ed.js('tpw.suggestions.rejectAll()')
     eq([len(text.split()) for _, text in rows(ed)], [30, 30, 30])
 
 
@@ -327,10 +327,10 @@ def a_wide_table_shows_its_suggested_lines_wherever_it_is_scrolled(ed):
 def two_people_suggest_and_answer_at_once(ed):
     p = ed.page
     p.goto(f'{BASE}/dom-collab.html?latency=50')
-    p.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
-    p.wait_for_function('wgc.converged()', timeout=10000)
+    p.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
+    p.wait_for_function('tpwc.converged()', timeout=10000)
     p.evaluate("""(() => {
-      const c = wgc.clients.get('alice'), v = c.view, e = c.editor, first = v.leaves[0];
+      const c = tpwc.clients.get('alice'), v = c.view, e = c.editor, first = v.leaves[0];
       v.focus();
       v.setSelection(first.start + first.len);
       v.insertTable(3, 3);
@@ -341,7 +341,7 @@ def two_people_suggest_and_answer_at_once(ed):
       v.refresh();
       c.onLocalChange();
     })()""")
-    p.wait_for_function("wgc.converged() && wgc.clients.get('bob').view.leaves.some((r) => r.text === 'c3')")
+    p.wait_for_function("tpwc.converged() && tpwc.clients.get('bob').view.leaves.some((r) => r.text === 'c3')")
     before = p.evaluate(ROWS, '#bob-editor')
     eq(before, [['', 'a1 a2 a3'], ['', 'b1 b2 b3'], ['', 'c1 c2 c3']])
 
@@ -349,23 +349,23 @@ def two_people_suggest_and_answer_at_once(ed):
     p.evaluate("""async () => {
       const { tableActions } = await import('/src/dom/table-actions.js');
       for (const [who, text, id] of [['alice', 'a1', 'row-below'], ['bob', 'c3', 'delete-row']]) {
-        const v = wgc.clients.get(who).view;
+        const v = tpwc.clients.get(who).view;
         v.setMode('suggest');
         v.setSelection(v.leaves.find((r) => r.text === text).start);
         tableActions(v).find((a) => a.id === id).run();
       }
     }""")
-    p.wait_for_function('wgc.converged()')
+    p.wait_for_function('tpwc.converged()')
     marked = [['', 'a1 a2 a3'], ['ins', ''], ['', 'b1 b2 b3'], ['del', 'c1 c2 c3']]
     for who in ('alice', 'bob'):
         eq(p.evaluate(ROWS, f'#{who}-editor'), marked, who)
 
     # Opposite answers at the same moment leave both with the same table.
     p.evaluate("""() => {
-      wgc.clients.get('alice').suggestions.acceptAll();
-      wgc.clients.get('bob').suggestions.rejectAll();
+      tpwc.clients.get('alice').suggestions.acceptAll();
+      tpwc.clients.get('bob').suggestions.rejectAll();
     }""")
-    p.wait_for_function('wgc.converged()')
+    p.wait_for_function('tpwc.converged()')
     ends = [p.evaluate(ROWS, f'#{who}-editor') for who in ('alice', 'bob')]
     eq(ends[0], ends[1])
     assert ends[0] in (before, [marked[0], ['', ''], marked[2]]), ends[0]
@@ -373,11 +373,11 @@ def two_people_suggest_and_answer_at_once(ed):
 
 def collab(p):
     p.goto(f'{BASE}/dom-collab.html?latency=50')
-    p.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
-    p.wait_for_function('wgc.converged()', timeout=10000)
+    p.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
+    p.wait_for_function('tpwc.converged()', timeout=10000)
 
 
-CARDS = """(who) => [...wgc.clients.get(who).suggestions.list()].map((s) => [s.ins, s.del, s.added, s.removed])"""
+CARDS = """(who) => [...tpwc.clients.get(who).suggestions.list()].map((s) => [s.ins, s.del, s.added, s.removed])"""
 
 
 @test(backends=['wasm'])
@@ -385,7 +385,7 @@ def a_row_a_peer_wrote_in_outlives_the_table_as_suggested_text(ed):
     p = ed.page
     collab(p)
     p.evaluate("""() => {
-      const c = wgc.clients.get('alice'), v = c.view;
+      const c = tpwc.clients.get('alice'), v = c.view;
       v.focus();
       v.setSelection(v.leaves[0].start + v.leaves[0].len);
       v.insertTable(2, 2);
@@ -394,24 +394,24 @@ def a_row_a_peer_wrote_in_outlives_the_table_as_suggested_text(ed):
       v.refresh();
       c.onLocalChange();
     }""")
-    p.wait_for_function("wgc.converged() && wgc.clients.get('bob').view.leaves.some((r) => r.text === 'corner')")
+    p.wait_for_function("tpwc.converged() && tpwc.clients.get('bob').view.leaves.some((r) => r.text === 'corner')")
     p.evaluate("""async () => {
       const { tableActions } = await import('/src/dom/table-actions.js');
       window.act = (who, id) => {
-        const v = wgc.clients.get(who).view;
+        const v = tpwc.clients.get(who).view;
         v.setSelection(v.leaves.find((r) => r.text === 'corner').start);
         tableActions(v).find((a) => a.id === id).run();
       };
-      wgc.setOffline('bob', true);
-      const v = wgc.clients.get('bob').view;
+      tpwc.setOffline('bob', true);
+      const v = tpwc.clients.get('bob').view;
       v.setMode('suggest');
       act('bob', 'row-below');
       v.focus();
     }""")
     p.keyboard.type('mine')
     eq(p.evaluate(CARDS, 'bob'), [['mine', '', ['row'], []]])
-    p.evaluate("act('alice', 'delete-table'); wgc.setOffline('bob', false)")
-    p.wait_for_function("wgc.converged() && wgc.clients.get('alice').view.leaves.some((r) => r.text === 'mine')")
+    p.evaluate("act('alice', 'delete-table'); tpwc.setOffline('bob', false)")
+    p.wait_for_function("tpwc.converged() && tpwc.clients.get('alice').view.leaves.some((r) => r.text === 'mine')")
     for who in ('alice', 'bob'):
         eq(p.evaluate(CARDS, who), [['mine', '', [], []]], who)
 
@@ -432,18 +432,18 @@ def a_peer_sees_what_a_word_file_suggests_about_rows(ed):
       const nested = `<w:tbl>${tr(words('kept'))}${tr(words('struck'), by('del', 'Bo'))}</w:tbl>${line('')}`;
       const data = `<w:document xmlns:w="w"><w:body><w:tbl>${tr(nested)}${tr(line(said('ins', 'Ada', 'mine')), by('ins', 'Ada'))}</w:tbl>${words('end')}</w:body></w:document>`;
       const { ir } = await docxToIR(zipStore([{ name: 'word/document.xml', data }]));
-      const c = wgc.clients.get('alice');
+      const c = tpwc.clients.get('alice');
       io.importIR(c.view, ir, { replace: true });
       c.view.refresh();
       c.onLocalChange();
     }""")
-    p.wait_for_function("wgc.converged() && wgc.clients.get('bob').view.leaves.some((r) => r.text === 'mine')")
+    p.wait_for_function("tpwc.converged() && tpwc.clients.get('bob').view.leaves.some((r) => r.text === 'mine')")
     for who in ('alice', 'bob'):
         eq(p.evaluate(CARDS, who), [['', 'struck', [], []], ['mine', '', ['row'], []]], who)
-    p.evaluate("wgc.clients.get('bob').suggestions.acceptAll()")
-    p.wait_for_function('wgc.converged()')
+    p.evaluate("tpwc.clients.get('bob').suggestions.acceptAll()")
+    p.wait_for_function('tpwc.converged()')
     for who in ('alice', 'bob'):
-        eq(p.evaluate("(who) => wgc.clients.get(who).view.leaves.map((r) => r.text)", who), ['kept', 'mine', 'end'], who)
+        eq(p.evaluate("(who) => tpwc.clients.get(who).view.leaves.map((r) => r.text)", who), ['kept', 'mine', 'end'], who)
 
 
 run()

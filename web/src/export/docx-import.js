@@ -2178,7 +2178,7 @@ async function readDocx(bytes, { uploadImage, authorId, comments: wanted }) {
   const styles = new Styles(await readSparePart(zip, targetOf(rels, 'styles') ?? `${folder}styles.xml`, damaged));
   const numbering = new Numbering(await readSparePart(zip, targetOf(rels, 'numbering') ?? `${folder}numbering.xml`, damaged), styles);
   const core = await readPart(zip, targetOf(packageRels, 'core-properties') ?? 'docProps/core.xml').catch(() => null);
-  const own = descendants(core, 'creator')[0]?.kids.join('') === 'Wordgard';
+  const own = descendants(core, 'creator')[0]?.kids.join('') === 'Treapwriter';
 
   const meta = await readPart(zip, 'docProps/meta.xml').catch(() => null);
   const byMac = /^CocoaOOXMLWriter/.test(descendants(meta, 'generator')[0]?.kids.join('') ?? '');

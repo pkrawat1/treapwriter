@@ -5,8 +5,8 @@ import { countText, countGen, formatCounts } from '../src/dom/wordcount.js';
 import { Pacer, runSliced, drain } from '../src/dom/sliced.js';
 import { SAMPLE_IMAGE_LINE } from '../src/plugins/image-widget.js';
 
-const load = (WgEditor, text) => {
-  const e = new WgEditor();
+const load = (TpwEditor, text) => {
+  const e = new TpwEditor();
   e.load(text, 0);
   return e;
 };
@@ -79,9 +79,9 @@ test('formatCounts shows the selection against the document', () => {
   assert.equal(formatCounts({ words: 1, chars: 1, charsNoSpace: 1 }, null), '1 word \u00b7 1 character');
 });
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`${name}: the document count matches the leaves' own text`, () => {
-    const e = load(WgEditor, 'Title here\nsome plain words\n\nlast one, two-three');
+    const e = load(TpwEditor, 'Title here\nsome plain words\n\nlast one, two-three');
     const leaves = [];
     for (const b of e.blocks(0, e.blockCount())) leaves.push(b.text);
     const expected = leaves.join(' ').split(/\s+/).filter((t) => /[\p{L}\p{N}]/u.test(t)).length;
@@ -92,7 +92,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a selection counts only its own text`, () => {
-    const e = load(WgEditor, 'alpha beta gamma\ndelta epsilon');
+    const e = load(TpwEditor, 'alpha beta gamma\ndelta epsilon');
     const raw = e.text(0, e.len());
     const from = raw.indexOf('beta');
     const to = raw.indexOf('delta') + 5;
@@ -102,7 +102,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: counting follows edits and a table's cells`, () => {
-    const e = load(WgEditor, 'one two');
+    const e = load(TpwEditor, 'one two');
     assert.equal(countDoc(e).words, 2);
     const end = e.len();
     e.applyEdit(end, end, ' three', 0, 0);

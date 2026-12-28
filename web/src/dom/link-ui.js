@@ -37,19 +37,19 @@ export class LinkUi {
       for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
       return n;
     };
-    this.el = el('div', 'wg-link-pop', { contenteditable: 'false', role: 'dialog', 'aria-label': t('link.label') });
+    this.el = el('div', 'tpw-link-pop', { contenteditable: 'false', role: 'dialog', 'aria-label': t('link.label') });
     this.el.hidden = true;
 
-    this.form = el('form', 'wg-link-form');
-    this.textInput = el('input', 'wg-link-text', { type: 'text', placeholder: t('link.text'), 'aria-label': t('link.textLabel') });
-    this.urlInput = el('input', 'wg-link-url', {
+    this.form = el('form', 'tpw-link-form');
+    this.textInput = el('input', 'tpw-link-text', { type: 'text', placeholder: t('link.text'), 'aria-label': t('link.textLabel') });
+    this.urlInput = el('input', 'tpw-link-url', {
       type: 'text', inputmode: 'url', placeholder: t('link.url'), 'aria-label': t('link.urlLabel'), spellcheck: 'false',
       autocomplete: 'off', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false',
     });
-    const apply = el('button', 'wg-link-apply', { type: 'submit' });
+    const apply = el('button', 'tpw-link-apply', { type: 'submit' });
     apply.textContent = t('link.apply');
     this.applyButton = apply;
-    this.list = el('div', 'wg-link-list', { role: 'listbox', id: `wg-link-list-${++made}`, 'aria-label': t('link.headings') });
+    this.list = el('div', 'tpw-link-list', { role: 'listbox', id: `tpw-link-list-${++made}`, 'aria-label': t('link.headings') });
     this.list.hidden = true;
     this.urlInput.setAttribute('aria-controls', this.list.id);
     this.form.append(this.textInput, this.urlInput, apply, this.list);
@@ -57,13 +57,13 @@ export class LinkUi {
     this.found = [];
     this.active = -1;
 
-    this.chip = el('div', 'wg-link-chip');
-    this.chipLink = el('a', 'wg-link-open', { target: '_blank', rel: 'noopener noreferrer' });
+    this.chip = el('div', 'tpw-link-chip');
+    this.chipLink = el('a', 'tpw-link-open', { target: '_blank', rel: 'noopener noreferrer' });
     // What changes the document; a read-only view hides it.
     this.editButtons = [];
-    const edit = el('button', 'wg-link-edit', { type: 'button' });
+    const edit = el('button', 'tpw-link-edit', { type: 'button' });
     edit.textContent = t('link.edit');
-    const remove = el('button', 'wg-link-remove', { type: 'button' });
+    const remove = el('button', 'tpw-link-remove', { type: 'button' });
     remove.textContent = t('link.remove');
     this.editButtons.push(edit, remove);
     this.chip.append(this.chipLink, edit, remove);
@@ -125,7 +125,7 @@ export class LinkUi {
     // covered by the chip.
     const away = new AbortController();
     const { signal } = away;
-    const undefine = view.highlights.define({ 'link-pending': 'background:var(--wg-comment-pending,rgba(26,86,219,.22))' }, { screen: true });
+    const undefine = view.highlights.define({ 'link-pending': 'background:var(--tpw-comment-pending,rgba(26,86,219,.22))' }, { screen: true });
     view.root.addEventListener('focusin', () => this.update(), { signal });
     view.root.addEventListener('focusout', ({ relatedTarget: to }) => {
       if (to && this.mode === 'chip' && !this.el.contains(to)) this.close();
@@ -229,7 +229,7 @@ export class LinkUi {
       option.id = `${this.list.id}-${k}`;
       option.setAttribute('role', 'option');
       option.setAttribute('aria-label', t('link.heading', h.text, h.level));
-      option.style.setProperty('--wg-depth', String(h.level - top));
+      option.style.setProperty('--tpw-depth', String(h.level - top));
       option.dir = 'auto';
       option.textContent = h.text;
       return option;
@@ -406,7 +406,7 @@ export class LinkUi {
     for (const b of this.editButtons) b.hidden = this.view.readOnly;
     const place = placeOf(this.view, link.href);
     this.chipLink.textContent = place === null ? t('place.gone') : place?.text || link.href;
-    this.chipLink.classList.toggle('wg-link-gone', place === null);
+    this.chipLink.classList.toggle('tpw-link-gone', place === null);
     if (href && place !== null) this.chipLink.href = href;
     else this.chipLink.removeAttribute('href');
     this._place(link.from, link.to);
@@ -425,7 +425,7 @@ export class LinkUi {
     if (!box) return;
     let { top, bottom } = box;
     // The controls of a selected picture are beside it already.
-    const tools = view.index.leafAt(from)?.atom && this.host.querySelector('.wg-image-tools:not([hidden])')?.getBoundingClientRect();
+    const tools = view.index.leafAt(from)?.atom && this.host.querySelector('.tpw-image-tools:not([hidden])')?.getBoundingClientRect();
     if (tools) [top, bottom] = [Math.min(top, tools.top), Math.max(bottom, tools.bottom)];
     placeBy(this.el, { ...box, top, bottom }, { within: this.host });
   }

@@ -4,7 +4,7 @@
 // a peer typed on a large document.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { EditorView } from '../src/view.js';
 import { HeightMap } from '../src/canvas/heightmap.js';
 
@@ -14,7 +14,7 @@ const DOC = LINES.join('\n');
 const startOf = (i) => LINES.slice(0, i).join('\n').length + (i ? 1 : 0);
 
 function editor() {
-  const e = new WgEditor();
+  const e = new TpwEditor();
   e.load(DOC, 0);
   return e;
 }
@@ -147,10 +147,10 @@ test('mock lastBlockSplice matches the core on keystrokes, Enter, joins and own 
 // where `blockAt` in "lo" names the last cell; the mock splits the line
 // instead, so this pins that the flat shape stays on the targeted path.
 function splitByTable() {
-  const local = new WgEditor();
+  const local = new TpwEditor();
   local.load('hello', 1);
   local.insertTable(3, 1, 2, 1, 0);
-  const peer = new WgEditor();
+  const peer = new TpwEditor();
   peer.load('hello', 1);
   const mine = local.collabSendable().batch;
   peer.collabReceive(mine, false, []);

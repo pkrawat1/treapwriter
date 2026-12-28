@@ -8,9 +8,9 @@ const sel = (a, h = a) => ({ anchor: a, head: h });
 // Drives a real backend and the history side by side with the same edits,
 // then checks every undo lands where the history says it should: if the
 // history's merging drifted from the core's, the undo counts would differ.
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`${name}: history merges typing exactly where the core does`, () => {
-    const e = new WgEditor();
+    const e = new TpwEditor();
     e.load('', 0);
     e.setUndoCoalesceMs(500);
     const h = new SelectionHistory(e);
@@ -64,9 +64,9 @@ for (const { name, WgEditor } of backends) {
   });
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   const setup = () => {
-    const e = new WgEditor();
+    const e = new TpwEditor();
     e.load('hello', 0);
     e.setUndoCoalesceMs(500);
     const h = new SelectionHistory(e);
@@ -114,10 +114,10 @@ for (const { name, WgEditor } of backends) {
   });
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`${name}: an entry whose text a peer deleted is skipped, and the entry before it keeps its selection`, () => {
     const [a, b] = [1, 2].map(() => {
-      const e = new WgEditor();
+      const e = new TpwEditor();
       e.load('one\ntwo', 0);
       return e;
     });

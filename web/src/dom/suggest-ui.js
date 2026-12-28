@@ -113,7 +113,7 @@ export class Suggestions {
     this.doc = doc;
     this.page = view.root.parentElement;
     this.scroller = view.scroller;
-    this.panel = el(doc, 'aside', 'wg-suggestions');
+    this.panel = el(doc, 'aside', 'tpw-suggestions');
     this.panel.setAttribute('contenteditable', 'false');
     this.panel.setAttribute('aria-label', t('suggest.label'));
     this.panel.hidden = true;
@@ -197,9 +197,9 @@ export class Suggestions {
     for (const off of this._unhooks.splice(0)) off();
     this.panel?.remove();
     this.cards.clear();
-    for (const id of this._colored) this.view?.root.style.removeProperty(`--wg-sug-author-${id}`);
+    for (const id of this._colored) this.view?.root.style.removeProperty(`--tpw-sug-author-${id}`);
     this._colored.clear();
-    this.scroller?.classList.remove('wg-has-suggestions');
+    this.scroller?.classList.remove('tpw-has-suggestions');
     if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
     // A scan still under way must not go on reading an editor the host may
@@ -229,8 +229,8 @@ export class Suggestions {
     const host = this.modeHost;
     if (!host) return;
     const doc = this.doc;
-    const box = el(doc, 'span', 'wg-mode');
-    const select = el(doc, 'select', 'wg-mode-select');
+    const box = el(doc, 'span', 'tpw-mode');
+    const select = el(doc, 'select', 'tpw-mode-select');
     select.dataset.cmd = 'mode';
     select.setAttribute('aria-label', t('suggest.mode'));
     select.title = `${t('suggest.mode')} (${/Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '\u2325\u21e7\u2318X' : 'Ctrl+Alt+Shift+X'})`;
@@ -245,7 +245,7 @@ export class Suggestions {
     });
     this._modeSelect = select;
 
-    const button = el(doc, 'button', 'wg-sug-menu-btn');
+    const button = el(doc, 'button', 'tpw-sug-menu-btn');
     button.type = 'button';
     button.innerHTML = MENU_ICON;
     button.title = t('suggest.menu');
@@ -440,7 +440,7 @@ export class Suggestions {
     if (this.active === id) return;
     this.active = id;
     this._paintActive();
-    for (const [key, card] of this.cards) card.el.classList.toggle('wg-active', key === id);
+    for (const [key, card] of this.cards) card.el.classList.toggle('tpw-active', key === id);
     this._schedule();
   }
 
@@ -514,7 +514,7 @@ export class Suggestions {
   }
 
   _over() {
-    return this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-suggestions-over').trim() === '1';
+    return this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--tpw-suggestions-over').trim() === '1';
   }
 
   // The host's own colours, for what suggest-render.js draws.
@@ -526,18 +526,18 @@ export class Suggestions {
       const id = Number(dataset.sugAuthor);
       if (this._colored.has(id)) continue;
       this._colored.add(id);
-      root.style.setProperty(`--wg-sug-author-${id}`, this.authorColor(id) ?? '');
+      root.style.setProperty(`--tpw-sug-author-${id}`, this.authorColor(id) ?? '');
     }
   }
 
   _paintActive() {
     if (!this.view) return;
-    for (const node of this.view.root.querySelectorAll('.wg-sug-active')) {
-      if (node.dataset.sug !== this.active) node.classList.remove('wg-sug-active');
+    for (const node of this.view.root.querySelectorAll('.tpw-sug-active')) {
+      if (node.dataset.sug !== this.active) node.classList.remove('tpw-sug-active');
     }
     if (!this.active) return;
     for (const node of this.view.root.querySelectorAll('[data-sug]')) {
-      if (node.dataset.sug === this.active) node.classList.add('wg-sug-active');
+      if (node.dataset.sug === this.active) node.classList.add('tpw-sug-active');
     }
   }
 
@@ -570,7 +570,7 @@ export class Suggestions {
     this._paintActive();
     this._syncMode();
     this.panel.hidden = all.size === 0;
-    this.scroller?.classList.toggle('wg-has-suggestions', !this.panel.hidden);
+    this.scroller?.classList.toggle('tpw-has-suggestions', !this.panel.hidden);
     if (this.panel.hidden) {
       for (const c of this.cards.values()) c.el.remove();
       this.cards.clear();
@@ -620,7 +620,7 @@ export class Suggestions {
         const card = this._card(it.s);
         if (card.el.parentNode !== this.panel) this.panel.appendChild(card.el);
         card.el.style.top = `${Math.round(top)}px`;
-        card.el.classList.toggle('wg-active', it.id === this.active);
+        card.el.classList.toggle('tpw-active', it.id === this.active);
         const measured = card.el.offsetHeight;
         if (measured && measured !== this.heights.get(it.id)) {
           this.heights.set(it.id, measured);
@@ -662,17 +662,17 @@ export class Suggestions {
     let card = this.cards.get(s.id);
     if (card && card.sig === sig) return card;
     const doc = this.doc;
-    const root = el(doc, 'div', 'wg-sug-card');
+    const root = el(doc, 'div', 'tpw-sug-card');
     root.dataset.sug = s.id;
     root.setAttribute('role', 'group');
     root.setAttribute('aria-label', `${t('suggest.by', name)}: ${what}`);
     root.tabIndex = -1;
-    if (color) root.style.setProperty('--wg-sug-color', color);
-    const head = el(doc, 'div', 'wg-sug-head');
-    head.append(el(doc, 'span', 'wg-sug-author', name), el(doc, 'time', 'wg-sug-time', fmtTime(s.time)));
-    root.append(head, el(doc, 'div', 'wg-sug-what', what));
+    if (color) root.style.setProperty('--tpw-sug-color', color);
+    const head = el(doc, 'div', 'tpw-sug-head');
+    head.append(el(doc, 'span', 'tpw-sug-author', name), el(doc, 'time', 'tpw-sug-time', fmtTime(s.time)));
+    root.append(head, el(doc, 'div', 'tpw-sug-what', what));
     if (!view.readOnly) {
-      const actions = el(doc, 'div', 'wg-sug-actions');
+      const actions = el(doc, 'div', 'tpw-sug-actions');
       const act = (cls, key, fn) => {
         const b = el(doc, 'button', cls, t(key));
         b.type = 'button';
@@ -683,8 +683,8 @@ export class Suggestions {
         });
         actions.appendChild(b);
       };
-      act('wg-sug-accept', 'suggest.accept', this.accept);
-      act('wg-sug-reject', 'suggest.reject', this.reject);
+      act('tpw-sug-accept', 'suggest.accept', this.accept);
+      act('tpw-sug-reject', 'suggest.reject', this.reject);
       root.append(actions);
     }
     root.addEventListener('keydown', (e) => {

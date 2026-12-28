@@ -47,7 +47,7 @@ travels.** Wherever the code reads/writes/coalesces/tombstones/drains `marks`, d
 the identical thing for `kind`. This guarantees kind inherits marks' proven
 convergence and undo/tombstone behavior.
 
-### `crates/wordgard-core/src/authorship.rs`
+### `crates/treapwriter-core/src/authorship.rs`
 
 1. `Node`: add `kind: u8` beside `marks`.
 2. `Node::live` / `Node::tomb`: **inserted/loaded text is always `kind: 0`.** Keep
@@ -82,7 +82,7 @@ convergence and undo/tombstone behavior.
    `kind_at` still finds it on the same char; delete it → gone; set back to 0 →
    piece re-coalesces (`piece_count` drops).
 
-### `crates/wordgard-core/src/step.rs`
+### `crates/treapwriter-core/src/step.rs`
 
 Reshape `Step::Block` from a content range to a single-boundary op:
 
@@ -110,14 +110,14 @@ with `pub enum BlockAt { Line0, Newline(usize) }` (Serialize/Deserialize).
 Delete `map_block_over_replace` (the range mapper) and the old `from/to/prev-vec`
 Block arms.
 
-### `crates/wordgard-core/src/block.rs`
+### `crates/treapwriter-core/src/block.rs`
 
 Remove `BlockKinds` and all its methods (`from_len`, `set_range`, `runs`,
 `apply_runs`, `set_all`, `get`, `iter`, its unit tests). Keep the kind constants
 (`PARAGRAPH`…`ORDERED`, `MAX_KIND`), `BlockKind` alias, and `block_name`. Update the
 module doc. (Kind ≤ 15 fits; note the 15-kind ceiling for future container kinds.)
 
-### `crates/wordgard-core/src/editor.rs`
+### `crates/treapwriter-core/src/editor.rs`
 
 Keep the PUBLIC API signatures identical (`set_block_kind(from,to,kind,author,
 time_ms)`, `block_kind(line)->u8`, `blocks(from_line,to_line)->Vec<BlockData>`) so
@@ -148,11 +148,11 @@ wasm/web don't break. Internally:
 
 ### Tests — the acceptance oracle
 
-- `crates/wordgard-core/tests/property.rs`: keep `block_kinds_match_reference` but
+- `crates/treapwriter-core/tests/property.rs`: keep `block_kinds_match_reference` but
   update its independent oracle to opening-newline semantics (line L's kind = kind
   assigned to its opening newline; line 0 = scalar; split inserts a paragraph
   break; merge drops the opening newline).
-- `crates/wordgard-core/tests/collab_convergence.rs`: **RE-ENABLE block ops in the
+- `crates/treapwriter-core/tests/collab_convergence.rs`: **RE-ENABLE block ops in the
   random `clients_converge` fuzz** — replace the "text+authorship+marks only"
   restriction with an action that also does `set_block_kind` on a random line range
   (a fraction of events, e.g. another ~15%). Keep the existing directed tests. This
@@ -166,6 +166,6 @@ wasm/web don't break. Internally:
 Green-commits-only (never commit red). Plain commit messages, single author
 `pkrawat1`, **no Claude attribution anywhere**. Run `cargo test --workspace` and
 `cargo clippy --workspace --all-targets` (0 warnings) before committing. Do NOT
-touch `crates/wordgard-wasm/**` or `web/**` (a separate lane owns web; wasm is
+touch `crates/treapwriter-wasm/**` or `web/**` (a separate lane owns web; wasm is
 rebuilt after). If the fuzz will not converge after a genuine effort, STOP and
 report the failing seed + your analysis rather than weakening the test.

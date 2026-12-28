@@ -19,12 +19,12 @@ WORDS = ('the report shows that our schools need more time for reading and every
 # How much of the typing is timed.
 TIMED = 0.15
 
-# Both pages the workers use: dom.html has one editor in `wg`, and
+# Both pages the workers use: dom.html has one editor in `tpw`, and
 # dom-collab.html a list of clients, whose view changes when it reloads.
 SETUP = """() => {
   window.me = () => {
-    if (window.wg) return { view: wg.view, comments: wg.comments, suggestions: wg.suggestions, find: wg.find };
-    const c = [...wgc.clients.values()][window.wdClient ?? 0];
+    if (window.tpw) return { view: tpw.view, comments: tpw.comments, suggestions: tpw.suggestions, find: tpw.find };
+    const c = [...tpwc.clients.values()][window.wdClient ?? 0];
     return { view: c.view, comments: c.comments, suggestions: c.suggestions, find: c.find };
   };
   const at = (word) => { const e = me().view.editor; return e.text(0, e.len()).indexOf(word); };
@@ -257,7 +257,7 @@ class Worker:
     def find(self):
         self.go()
         self.press('Mod+f')
-        self.page.wait_for_function("() => document.activeElement?.closest('.wg-find')")
+        self.page.wait_for_function("() => document.activeElement?.closest('.tpw-find')")
         self.type(self.rng.choice(['school', 'teacher', 'spring']))
         self.press('Enter', 3)
         self.press('Escape')
@@ -266,7 +266,7 @@ class Worker:
         word = self.pick()
         if word and self.js('(w) => wd.select(w)', word):
             self.page.keyboard.press(f'{MOD}+Alt+KeyM')
-            self.page.wait_for_function("() => document.activeElement?.closest('.wg-comments')")
+            self.page.wait_for_function("() => document.activeElement?.closest('.tpw-comments')")
             self.type(self.prose(6))
             self.press('Mod+Enter')
         if self.rng.random() < 0.6:
@@ -340,6 +340,6 @@ def kept(page, cdp):
         'heapMB': round(m['JSHeapUsedSize'] / 1e6, 2),
         'nodes': int(m['Nodes']),
         'listeners': int(m['JSEventListeners']),
-        'wasmMB': round(page.evaluate("async () => (await (await import('/pkg/wordgard_wasm.js')).default()).memory.buffer.byteLength") / 1e6, 2),
+        'wasmMB': round(page.evaluate("async () => (await (await import('/pkg/treapwriter_wasm.js')).default()).memory.buffer.byteLength") / 1e6, 2),
         'elements': page.evaluate("() => document.querySelectorAll('*').length"),
     }

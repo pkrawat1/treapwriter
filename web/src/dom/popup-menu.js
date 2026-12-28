@@ -12,7 +12,7 @@ export function popupMenu(button, items, { label, className = '', done = () => {
   const abort = new AbortController();
   const { signal } = abort;
   const menu = doc.createElement('div');
-  menu.className = `wg-popup-menu ${className}`.trim();
+  menu.className = `tpw-popup-menu ${className}`.trim();
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', label);
   menu.hidden = true;
@@ -20,7 +20,7 @@ export function popupMenu(button, items, { label, className = '', done = () => {
   for (const item of items) {
     if (!item) {
       const sep = doc.createElement('div');
-      sep.className = 'wg-popup-sep';
+      sep.className = 'tpw-popup-sep';
       sep.setAttribute('role', 'separator');
       menu.appendChild(sep);
       continue;

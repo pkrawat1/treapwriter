@@ -65,7 +65,7 @@ export function renderToolbarItems(container, view, plugins) {
 //
 // Four non-degenerate placements all fall out of that one rule with no
 // special-casing (pinned in test/toolbar-items.test.mjs against the mock,
-// and in crates/wordgard-wasm/tests-node/toolbar-items.test.mjs against the
+// and in crates/treapwriter-wasm/tests-node/toolbar-items.test.mjs against the
 // real wasm build):
 //   - doc start: head === the first block's own content start -- leading
 //     omitted (nothing precedes); trailing added unless that block is

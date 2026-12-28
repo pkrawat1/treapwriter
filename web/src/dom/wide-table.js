@@ -8,7 +8,7 @@ import { columnPercents, storedWidths, MIN_COLUMN } from './table-grid.js';
 // Columns that would be narrower than LEAST, a few letters, are READABLE.
 const LEAST = 48;
 const READABLE = 80;
-// The text column of a full page (.wg-page).
+// The text column of a full page (.tpw-page).
 const PAGE = 672;
 // The stylesheet's fade, which nothing should be scrolled to and left under.
 const FADE = 20;
@@ -51,17 +51,17 @@ export function fitTables(tables, root) {
   const room = root.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
   if (!(room > 0)) return;
   for (const table of tables) {
-    if (table.wgRoom === room) continue;
-    table.wgRoom = room;
-    const cols = [...table.wgColgroup.children];
-    const px = cols.length ? columnPixels(table.wgRow?.attrs?.colwidths, cols.length, room) : null;
-    table.classList.toggle('wg-table-wide', Boolean(px));
+    if (table.tpwRoom === room) continue;
+    table.tpwRoom = room;
+    const cols = [...table.tpwColgroup.children];
+    const px = cols.length ? columnPixels(table.tpwRow?.attrs?.colwidths, cols.length, room) : null;
+    table.classList.toggle('tpw-table-wide', Boolean(px));
     // Half of each outer border lies outside the columns, which would make a
     // table that just fits scroll by a pixel.
     const give = px && px.reduce((a, b) => a + b, 0) <= room + 0.5 ? 1 / cols.length : 0;
     cols.forEach((c, i) => {
-      if (px) c.style.setProperty('--wg-col', `${(px[i] - give).toFixed(2)}px`);
-      else c.style.removeProperty('--wg-col');
+      if (px) c.style.setProperty('--tpw-col', `${(px[i] - give).toFixed(2)}px`);
+      else c.style.removeProperty('--tpw-col');
     });
     markMore(table);
   }
@@ -69,7 +69,7 @@ export function fitTables(tables, root) {
 
 // Names the ends that have columns past them, which the stylesheet fades.
 export function markMore(table) {
-  if (!table.classList.contains('wg-table-wide')) {
+  if (!table.classList.contains('tpw-table-wide')) {
     delete table.dataset.more;
     return;
   }
@@ -83,14 +83,14 @@ export function markMore(table) {
 // typing goes nowhere. A tabindex rules that out, but would also take the
 // focus from the text on a click, so it is there only while the key moves it.
 export function keepFocusOff(tables) {
-  const wide = tables.filter((t) => t.classList.contains('wg-table-wide'));
+  const wide = tables.filter((t) => t.classList.contains('tpw-table-wide'));
   for (const t of wide) t.tabIndex = -1;
   if (wide.length) setTimeout(() => wide.forEach((t) => t.removeAttribute('tabindex')));
 }
 
 function wideAround(node) {
   const el = node.nodeType === 1 ? node : node.parentElement;
-  return el?.closest('table.wg-table-wide') ?? null;
+  return el?.closest('table.tpw-table-wide') ?? null;
 }
 
 // The part of `box`, the place of something at `node`, that a table scrolled

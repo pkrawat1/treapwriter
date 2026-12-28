@@ -31,8 +31,8 @@ const [PARA, H1, QUOTE, CODE, BULLET, ORDERED, TASK] = [0, 1, 7, 8, 9, 10, 14];
 
 // Word keeps times to the second, so what is to stay apart there is a second
 // apart here.
-function setup(WgEditor, text) {
-  const editor = new WgEditor();
+function setup(TpwEditor, text) {
+  const editor = new TpwEditor();
   editor.load(text, 0);
   const index = new ModelIndex(editor);
   let ids = 0;
@@ -57,9 +57,9 @@ function setup(WgEditor, text) {
   return { editor, index, sug, edit, rows, leaves, at, end, runs, doc, cards };
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`${name}: bold in suggest mode is there at once, and says what suggested it`, () => {
-    const s = setup(WgEditor, 'one two three');
+    const s = setup(TpwEditor, 'one two three');
     const before = s.doc();
     toggleMarkRange(s.sug(), s.at(0, 4), s.at(0, 7), BOLD);
     assert.deepEqual(s.runs(s.leaves()[0]).map(([t, m]) => [t, m]), [['one ', 0], ['two', BOLD], [' three', 0]]);
@@ -77,7 +77,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: rejecting gives mixed text back exactly, over several blocks and a table`, () => {
-    const s = setup(WgEditor, 'aaa bbb ccc\nddd\n\neee fff');
+    const s = setup(TpwEditor, 'aaa bbb ccc\nddd\n\neee fff');
     s.editor.insertTable(s.end(3), 1, 2, 0, 0);
     insertText(s.edit(), s.at(4), s.at(4), 'cell');
     s.editor.toggleMark(s.at(0, 4), s.at(0, 7), BOLD, true, 0, 0);
@@ -102,7 +102,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a change back to what it was leaves no suggestion`, () => {
-    const s = setup(WgEditor, 'one two');
+    const s = setup(TpwEditor, 'one two');
     s.editor.setMarkAttr(s.at(0), s.at(0, 3), 'color', 'red', 0, 0);
     const before = s.doc();
     toggleMarkRange(s.sug(), s.at(0), s.end(0), BOLD);
@@ -121,7 +121,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: which changes share a suggestion`, () => {
-    const s = setup(WgEditor, 'one two three four');
+    const s = setup(TpwEditor, 'one two three four');
     s.editor.toggleMark(s.at(0, 4), s.at(0, 7), BOLD, true, 0, 0);
     // "two" was bold before, and the range is one all the same.
     toggleMarkRange(s.sug(), s.at(0), s.at(0, 13), BOLD);
@@ -140,7 +140,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: text the author suggested is formatted without another suggestion`, () => {
-    const s = setup(WgEditor, 'one two');
+    const s = setup(TpwEditor, 'one two');
     insertText(s.sug(), s.at(0, 3), s.at(0, 3), ' new');
     toggleMarkRange(s.sug(), s.at(0, 4), s.at(0, 7), BOLD);
     assert.deepEqual(s.cards(), [['t0', 1]]);
@@ -156,7 +156,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: typing in reformatted text goes with it, and an armed format does not`, () => {
-    const s = setup(WgEditor, 'one two');
+    const s = setup(TpwEditor, 'one two');
     toggleMarkRange(s.sug(), s.at(0), s.at(0, 3), BOLD);
     setMarkAttrIn(s.sug(), s.at(0), s.at(0, 3), 'color', 'red');
     insertText(s.edit(2), s.at(0, 3), s.at(0, 3), 'X');
@@ -166,7 +166,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a link typed inside a relinked one has no record of it`, () => {
-    const s = setup(WgEditor, 'one');
+    const s = setup(TpwEditor, 'one');
     setMarkAttrIn(s.sug(), s.at(0), s.end(0), 'link', 'https://a.example/');
     insertLinkedText(s.edit(2), s.at(0, 1), 'X', 'https://b.example/');
     rejectAll(s.edit());
@@ -174,7 +174,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: formatting in edit mode settles what was suggested about that format`, () => {
-    const s = setup(WgEditor, 'one two');
+    const s = setup(TpwEditor, 'one two');
     toggleMarkRange(s.sug(), s.at(0), s.end(0), BOLD);
     toggleMarkRange(s.sug(), s.at(0), s.end(0), SUP);
     toggleMarkRange(s.edit(2), s.at(0), s.at(0, 3), BOLD);
@@ -186,7 +186,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: clearing the format of mixed text is one suggestion`, () => {
-    const s = setup(WgEditor, 'one two three');
+    const s = setup(TpwEditor, 'one two three');
     s.editor.toggleMark(s.at(0), s.at(0, 3), BOLD, true, 0, 0);
     s.editor.setMarkAttr(s.at(0, 4), s.at(0, 7), 'color', 'red', 0, 0);
     const before = s.doc();
@@ -198,7 +198,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: the index follows a change of marks`, () => {
-    const s = setup(WgEditor, 'one\ntwo\nthree');
+    const s = setup(TpwEditor, 'one\ntwo\nthree');
     const idx = new SuggestionIndex(s.editor, { pacer: NEVER });
     idx.update();
     toggleMarkRange(s.sug(), s.at(1), s.end(1), BOLD);
@@ -213,7 +213,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a paragraph made a centred heading is one suggestion, and goes back`, () => {
-    const s = setup(WgEditor, 'title\ntext');
+    const s = setup(TpwEditor, 'title\ntext');
     s.editor.setBlockAttr(s.at(0), s.at(0), 'align', 'right', 0, 0);
     const before = s.doc();
     setKind(s.sug(), s.at(0, 2), s.at(0, 2), H1);
@@ -233,7 +233,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a whole paragraph made bold and then a heading is one suggestion, a word in it another`, () => {
-    const s = setup(WgEditor, 'one two\nthree');
+    const s = setup(TpwEditor, 'one two\nthree');
     toggleMarkRange(s.sug(), s.at(0), s.end(0), BOLD);
     setKind(s.sug(), s.at(0), s.end(0), H1);
     toggleMarkRange(s.sug(), s.at(0), s.end(0), ITALIC);
@@ -246,7 +246,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: list changes over mixed blocks go back, numbering, ticks and indents with them`, () => {
-    const s = setup(WgEditor, 'a\nb\nc\nd\ne');
+    const s = setup(TpwEditor, 'a\nb\nc\nd\ne');
     const kinds = [PARA, ORDERED, TASK, ORDERED, ORDERED];
     kinds.forEach((k, i) => s.editor.setBlockKind(s.at(i), s.at(i), k, 0, 0));
     s.editor.setBlockAttr(s.at(1), s.at(1), 'start', '4', 0, 0);
@@ -268,7 +268,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: an item that leaves a numbered list gives the one below its number back`, () => {
-    const s = setup(WgEditor, 'a\nb\nc');
+    const s = setup(TpwEditor, 'a\nb\nc');
     s.editor.setBlockKind(s.at(0), s.at(2), ORDERED, 0, 0);
     s.editor.setBlockAttr(s.at(0), s.at(0), 'start', '3', 0, 0);
     const before = s.doc();
@@ -281,7 +281,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: Backspace and Enter that take a line out of a list are suggestions`, () => {
-    const s = setup(WgEditor, 'a\nb\n');
+    const s = setup(TpwEditor, 'a\nb\n');
     s.editor.setBlockKind(s.at(0), s.at(2), BULLET, 0, 0);
     s.editor.setBlockAttr(s.at(1), s.at(1), 'indent', '1', 0, 0);
     const before = s.doc();
@@ -300,7 +300,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: both halves of a paragraph split in two go back`, () => {
-    const s = setup(WgEditor, 'one two');
+    const s = setup(TpwEditor, 'one two');
     setKind(s.sug(), s.at(0), s.at(0), QUOTE);
     setAlignIn(s.sug(), s.at(0), s.at(0), 'center');
     splitBlock(s.edit(2), s.at(0, 3), s.at(0, 3));
@@ -310,7 +310,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: spacing, direction and indent of several paragraphs`, () => {
-    const s = setup(WgEditor, 'a\nb\nc');
+    const s = setup(TpwEditor, 'a\nb\nc');
     s.editor.setBlockAttr(s.at(1), s.at(1), 'lineheight', '2', 0, 0);
     s.editor.setBlockAttr(s.at(2), s.at(2), 'dir', 'rtl', 0, 0);
     const before = s.doc();
@@ -325,14 +325,14 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a format no block can have is no suggestion`, () => {
-    const s = setup(WgEditor, 'a');
+    const s = setup(TpwEditor, 'a');
     setBlockAttrIn(s.sug(), s.at(0), s.at(0), 'align', 'sideways');
     setMarkAttrIn(s.sug(), s.at(0), s.end(0), 'size', 'huge');
     assert.deepEqual(s.doc(), [[0, 0, 'a', {}, [['a', 0, {}]]]]);
   });
 
   test(`${name}: selected cells reformatted are one suggestion`, () => {
-    const s = setup(WgEditor, 'x\n');
+    const s = setup(TpwEditor, 'x\n');
     s.editor.insertTable(s.end(1), 2, 2, 0, 0);
     const cells = () => s.leaves().filter((r) => r.depth > 0);
     for (let i = 0; i < 4; i++) insertText(s.edit(), cells()[i].start, cells()[i].start, `cell${i}`);
@@ -348,7 +348,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a copy with every suggestion rejected has the formats from before`, () => {
-    const s = setup(WgEditor, 'one\ntwo');
+    const s = setup(TpwEditor, 'one\ntwo');
     const before = s.doc();
     toggleMarkRange(s.sug(), s.at(0), s.end(1), BOLD);
     setKind(s.sug(), s.at(1), s.at(1), H1);
@@ -357,7 +357,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: what the cards say`, () => {
-    const s = setup(WgEditor, 'one\ntwo');
+    const s = setup(TpwEditor, 'one\ntwo');
     const over = (fn, ...args) => fn(s.sug(), s.at(0), s.end(0), ...args);
     over(toggleMarkRange, BOLD);
     assert.deepEqual(say(s), ['Format: bold']);
@@ -387,7 +387,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: an image or a formula has no part in the format of the text around it`, () => {
-    const s = setup(WgEditor, 'one\n![cat](https://a.example/c.png)\n$$x^2$$\ntwo');
+    const s = setup(TpwEditor, 'one\n![cat](https://a.example/c.png)\n$$x^2$$\ntwo');
     const before = s.doc();
     const over = (a, b, bit) => toggleMarkRange(s.sug(), s.at(a), s.end(b), bit);
     for (const atom of [1, 2]) {
@@ -407,7 +407,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: larger text of several sizes is one suggestion`, () => {
-    const s = setup(WgEditor, 'one two\n![cat](https://a.example/c.png)\nthree');
+    const s = setup(TpwEditor, 'one two\n![cat](https://a.example/c.png)\nthree');
     setMarkAttrIn(s.edit(), s.at(0), s.at(0, 3), 'size', '8pt');
     const before = s.doc();
     const larger = (size) => ({ '8pt': '9pt', '9pt': '10pt', '14pt': '18pt' })[size] ?? '14pt';
@@ -422,7 +422,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a link suggested on a picture can be taken and turned down`, () => {
-    const s = setup(WgEditor, 'one\n![cat](https://a.example/c.png)\ntwo');
+    const s = setup(TpwEditor, 'one\n![cat](https://a.example/c.png)\ntwo');
     const before = s.doc();
     const link = (href) => setMarkAttrIn(s.sug(), s.at(1), s.end(1), 'link', href);
     const shown = () => linkAt(s.index, s.at(1))?.href ?? null;
@@ -442,7 +442,7 @@ for (const { name, WgEditor } of backends) {
 
   // A document with a suggestion of each kind, some of them over the same text.
   function reformatted() {
-    const s = setup(WgEditor, 'title\none two three\nitem\n\nlast');
+    const s = setup(TpwEditor, 'title\none two three\nitem\n\nlast');
     s.editor.setMarkAttr(s.at(1, 4), s.at(1, 7), 'link', 'https://a.example/?q="x"&y', 0, 0);
     s.editor.toggleMark(s.at(1, 4), s.at(1, 7), SUP, true, 0, 0);
     s.editor.setBlockAttr(s.at(2), s.at(2), 'spacebefore', '6', 0, 0);
@@ -462,7 +462,7 @@ for (const { name, WgEditor } of backends) {
     const s = reformatted();
     const html = irToClipboardHtml(rangeToClipIR(s.index, s.at(0), s.end(4)));
     assert.ok(!html.includes('was'), html);
-    const to = setup(WgEditor, '');
+    const to = setup(TpwEditor, '');
     pasteIR(to.edit(), 0, 0, parseClipboardHtml(html, parseHtml));
     assert.deepEqual([to.leaves()[0].kind, to.leaves()[0].attrs], [H1, { align: 'center' }]);
     assert.deepEqual(to.cards(), []);
@@ -471,7 +471,7 @@ for (const { name, WgEditor } of backends) {
   test(`${name}: an HTML file keeps suggested formats, and Markdown has what stood before`, () => {
     const s = reformatted();
     const html = irToHtmlDocument(documentIR(s.index, { suggestions: 'keep' }));
-    const to = setup(WgEditor, '');
+    const to = setup(TpwEditor, '');
     pasteIR(to.edit(), to.at(0), to.at(0), parseClipboardHtml(html, parseHtml));
     assert.deepEqual(to.doc().slice(0, 5), s.doc());
     assert.deepEqual(to.cards(), s.cards());
@@ -481,7 +481,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a line pasted beside a suggested one goes back with it`, () => {
-    const s = setup(WgEditor, 'one two');
+    const s = setup(TpwEditor, 'one two');
     setAlignIn(s.sug(), s.at(0), s.at(0), 'center');
     pasteIR(s.edit(2), s.at(0, 3), s.at(0, 3), [{ kind: undefined, inlines: [{ text: 'a', marks: 0 }] }, { kind: undefined, inlines: [{ text: 'b', marks: 0 }] }]);
     assert.deepEqual(s.leaves().map((r) => [r.text, r.attrs.align]), [['onea', 'center'], ['b two', 'center']]);
@@ -494,7 +494,7 @@ for (const { name, WgEditor } of backends) {
     const file = irToDocx(documentIR(s.index, { suggestions: 'keep' }));
     const { ir, skipped } = await docxToIR(file);
     assert.equal(skipped.size, 0);
-    const to = setup(WgEditor, '');
+    const to = setup(TpwEditor, '');
     pasteIR(to.edit(), to.at(0), to.at(0), ir);
     return { to, xml: new TextDecoder().decode(unzipStore(file).get('word/document.xml')) };
   }
@@ -527,7 +527,7 @@ for (const { name, WgEditor } of backends) {
       (s) => toggleList(s.sug(), s.at(3), s.end(4), TASK),
       (s) => toggleList(s.sug(), s.at(3), s.end(4), ORDERED),
     ]) {
-      const s = setup(WgEditor, 'a\nb\nc\nd\ne');
+      const s = setup(TpwEditor, 'a\nb\nc\nd\ne');
       for (const i of [0, 1, 2]) s.editor.setBlockKind(s.at(i), s.at(i), ORDERED, 0, 0);
       for (const i of [3, 4]) s.editor.setBlockKind(s.at(i), s.at(i), TASK, 0, 0);
       s.editor.setBlockAttr(s.at(3), s.at(3), 'checked', 'true', 0, 0);
@@ -541,7 +541,7 @@ for (const { name, WgEditor } of backends) {
     }
     // In Word too the item goes back into the list it left, not into one of
     // its own.
-    const s = setup(WgEditor, 'a\nb\nc');
+    const s = setup(TpwEditor, 'a\nb\nc');
     for (const i of [0, 1, 2]) s.editor.setBlockKind(s.at(i), s.at(i), ORDERED, 0, 0);
     toggleList(s.sug(), s.at(1), s.end(1), ORDERED);
     const { xml } = await throughWord(s);
@@ -551,7 +551,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: opening a file leaves nothing of what was suggested about the first line`, () => {
-    const s = setup(WgEditor, 'title');
+    const s = setup(TpwEditor, 'title');
     setKind(s.sug(), s.at(0), s.at(0), H1);
     setAlignIn(s.sug(), s.at(0), s.at(0), 'center');
     const view = { editor: s.editor, index: s.index, command: (run) => run(s.sug(), s.at(0), s.at(0)) };
@@ -562,7 +562,7 @@ for (const { name, WgEditor } of backends) {
   const CAT = '![a cat](https://a.example/c.png)';
 
   test(`${name}: an Enter in front of an image, taken back, leaves the card for its size`, () => {
-    const s = setup(WgEditor, 'one\n![a cat](https://a.example/c.png)\nthree');
+    const s = setup(TpwEditor, 'one\n![a cat](https://a.example/c.png)\nthree');
     const image = () => s.leaves().find((r) => r.atom);
     splitBlock(s.sug(1), image().start, image().start);
     changeImage(s.sug(2), image(), { width: 300 });
@@ -573,7 +573,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: the size and the alt text of an image are one suggestion, which goes either way`, () => {
-    const s = setup(WgEditor, `one\n${CAT}\ntwo`);
+    const s = setup(TpwEditor, `one\n${CAT}\ntwo`);
     const before = s.doc();
     const image = () => s.leaves()[1];
     changeImage(s.sug(), image(), { width: 300 });
@@ -598,7 +598,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: rejecting everything gets images and the text around them right`, () => {
-    const s = setup(WgEditor, `one\n${CAT}\ntwo\n${CAT}\nthree four`);
+    const s = setup(TpwEditor, `one\n${CAT}\ntwo\n${CAT}\nthree four`);
     const before = s.doc();
     changeImage(s.sug(), s.leaves()[1], { width: 1234 });
     setAlignIn(s.sug(), s.at(1), s.at(1), 'center');
@@ -617,14 +617,14 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: an image someone suggested is resized without a second suggestion, and HTML keeps a changed one`, () => {
-    const s = setup(WgEditor, `one\n${CAT}`);
+    const s = setup(TpwEditor, `one\n${CAT}`);
     pasteIR(s.sug(), s.end(0), s.end(0), [{ kind: PARA, inlines: [], image: { src: 'https://a.example/d.png', alt: 'dog' } }]);
     const at = s.leaves().findIndex((r) => r.text.includes('dog'));
     changeImage(s.sug(), s.leaves()[at], { width: 90 });
     assert.equal(s.leaves()[at].attrs['was-image'], undefined);
     rejectAll(s.edit());
     changeImage(s.sug(), s.leaves()[1], { width: 90 });
-    const to = setup(WgEditor, '');
+    const to = setup(TpwEditor, '');
     pasteIR(to.edit(), to.at(0), to.at(0), parseClipboardHtml(irToHtmlDocument(documentIR(s.index, { suggestions: 'keep' })), parseHtml));
     assert.deepEqual(to.cards(), s.cards());
     rejectAll(to.edit());
@@ -634,7 +634,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: Enter and typing in front of an image take along what is suggested about it`, () => {
     for (const act of [(s) => splitBlock(s.sug(), s.at(1), s.at(1)), (s) => insertText(s.sug(), s.at(1), s.at(1), 'new')]) {
-      const s = setup(WgEditor, `one\n${CAT}\ntwo`);
+      const s = setup(TpwEditor, `one\n${CAT}\ntwo`);
       const before = s.doc();
       setAlignIn(s.sug(), s.at(1), s.at(1), 'right');
       changeImage(s.sug(), s.leaves()[1], { width: 90 });
@@ -646,7 +646,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: leaving a code block is suggested, by Enter on a blank line and by Mod-Enter`, () => {
-    const s = setup(WgEditor, 'code\n\n\nafter');
+    const s = setup(TpwEditor, 'code\n\n\nafter');
     s.editor.setBlockKind(s.at(0), s.at(2), CODE, 0, 0);
     s.editor.setBlockAttr(s.at(0), s.at(2), 'lang', 'js', 0, 0);
     const before = s.doc();
@@ -670,7 +670,7 @@ for (const { name, WgEditor } of backends) {
     };
     const left = (s) => s.leaves().map((r) => [r.kind, r.text]);
     for (const after of [[], [[PARA, 'after']]]) {
-      const s = setup(WgEditor, ['code', ...after.map(([, text]) => text)].join('\n'));
+      const s = setup(TpwEditor, ['code', ...after.map(([, text]) => text)].join('\n'));
       s.editor.setBlockKind(s.at(0), s.at(0), CODE, 0, 0);
       const before = s.doc();
       const pos = enter(s, 1, 3);
@@ -683,7 +683,7 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(left(s), [[CODE, 'code'], [PARA, ''], ...after]);
     }
     // A blank line somebody else suggested is theirs.
-    const s = setup(WgEditor, 'code');
+    const s = setup(TpwEditor, 'code');
     s.editor.setBlockKind(s.at(0), s.at(0), CODE, 0, 0);
     splitBlock(s.sug(2), s.end(0), s.end(0));
     let pos = s.end(1);
@@ -701,7 +701,7 @@ for (const { name, WgEditor } of backends) {
         state = (state * 1103515245 + 12345) & 0x7fffffff;
         return (state >> 8) % n;
       };
-      const s = setup(WgEditor, `hello wide world\nsecond line\nthird\n${CAT}\nlast one`);
+      const s = setup(TpwEditor, `hello wide world\nsecond line\nthird\n${CAT}\nlast one`);
       s.editor.toggleMark(s.at(0, 3), s.at(1, 4), BOLD, true, 0, 0);
       s.editor.setMarkAttr(s.at(0, 6), s.end(1), 'color', 'red', 0, 0);
       s.editor.setBlockKind(s.at(1), s.end(2), ORDERED, 0, 0);

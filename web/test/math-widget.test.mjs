@@ -6,7 +6,7 @@
 // this file (mirrors table-widget.test.mjs's own scope split).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { PARAGRAPH, CODE, H1 } from '../src/canvas/layout.js';
 import { blockContentStart } from '../src/view.js';
 import { MATH_RE, matchMath, commitMathSource, mathWidget } from '../src/plugins/math-widget.js';
@@ -15,7 +15,7 @@ import { MATH_RE, matchMath, commitMathSource, mathWidget } from '../src/plugins
 // every test a non-doc-start, non-doc-end entryIdx (1) so base position math
 // is meaningfully derived, not a degenerate 0 case.
 function buildMathDoc(inner) {
-  const ed = new WgEditor();
+  const ed = new TpwEditor();
   ed.load(`before\n$$${inner}$$\nafter`, 1);
   return ed;
 }
@@ -100,7 +100,7 @@ describe('math-widget: matchMath', () => {
   });
 
   test('5. leading prose before the delimiters declines (regex anchored at ^)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('before\na $$x$$\nafter', 1);
     const entries = ed.blocks(0, ed.blockCount());
     assert.equal(entries[1].text, 'a $$x$$');
@@ -108,7 +108,7 @@ describe('math-widget: matchMath', () => {
   });
 
   test('6. [supplementary] trailing prose after the delimiters declines (regex anchored at $)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('before\n$$x$$ b\nafter', 1);
     const entries = ed.blocks(0, ed.blockCount());
     assert.equal(entries[1].text, '$$x$$ b');
@@ -200,7 +200,7 @@ describe('math-widget: mathWidget()', () => {
   });
 
   test('2. toolbarItems[0].run(view) delegates to insertBlockLine("$$E = mc^2$$") -- exact resulting doc text, no stray empty block', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('before', 1);
     const head = ed.len(); // caret at the end of "before" (doc end)
     const { view, calls } = recordingView(ed, 4, { delegate: true, head, withNotifyChange: true });

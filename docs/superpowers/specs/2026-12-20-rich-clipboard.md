@@ -34,13 +34,13 @@ nested `ul`/`ol` from the indent attribute, task lists in Tiptap's
 `data-type="taskItem"` form, `blockquote` holding one `p` per line,
 `pre > code` with `language-*`, tables with colspan and rowspan, `strong`,
 `em`, `u`, `s`, `sub`, `sup`, `code`, `a`, and spans only for colour,
-highlight, font and size. A `<meta name="generator" content="wordgard">`
+highlight, font and size. A `<meta name="generator" content="treapwriter">`
 marks it as ours. The plain text reads like Markdown.
 
 HTML collapses spaces, so runs of them and spaces at a line's edge go out as
 alternating no-break spaces, and tabs in a `white-space:pre` span. Our own
 paste turns no-break spaces back into spaces; the ones the author typed sit
-in a `data-wg-nbsp` span, which is how it tells them apart. A header row is
+in a `data-tpw-nbsp` span, which is how it tells them apart. A header row is
 `<thead>` with `<th scope="col">`, or `<th>` cells in the one `<tbody>` when a
 header cell spans into the body, because a span cannot leave its row group.
 
@@ -143,7 +143,7 @@ then across, and it serves the clipboard as well as the files that are opened.
 It ends a table a little earlier where that keeps a merged cell whole.
 
 A paste into the cells of a table cannot go on in another table. It fills what
-fits, and a `wg-cells-left-out` event with the number of `rows` and `cols` left
+fits, and a `tpw-cells-left-out` event with the number of `rows` and `cols` left
 out lets the page say so. The table toolbar shows it as a message.
 
 Tabs and line breaks pasted outside a table stay text, however many there are.
@@ -153,7 +153,7 @@ Tabs and line breaks pasted outside a table stay text, however many there are.
 Pasted or dropped image files become image paragraphs holding a data URL,
 so every peer gets the bytes through the collab channel. Files over 5 MB
 (`MAX_IMAGE_BYTES`) or of another type are refused, and the view fires a
-`wg-paste-rejected` event with the files and the cap for the page to show.
+`tpw-paste-rejected` event with the files and the cap for the page to show.
 The transport splits a large batch over several frames, but one paste is one
 step, and a step past the collab server's 16 MB frame limit is not handled
 yet.

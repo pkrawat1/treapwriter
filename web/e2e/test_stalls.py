@@ -40,7 +40,7 @@ def words_typed_without_a_pause_go_with_one_undo(ed):
     keys_come_late(ed, 'd', 900)
     ed.type('abcd')
     ed.press('Mod+z')
-    eq(ed.js('wg.view.leaves.map((r) => r.text)').count(before), 1, 'nothing of them is left')
+    eq(ed.js('tpw.view.leaves.map((r) => r.text)').count(before), 1, 'nothing of them is left')
     ed.caret('Numbered', 0)
     # A pause parts them as ever.
     ed.type('abc')
@@ -55,7 +55,7 @@ def a_late_key_for_a_card_that_has_gone_does_not_edit_the_text(ed):
     begin(ed)
     comment(ed, 'gamma', 'Why?')
     do(ed, "T.select('gamma')")
-    ed.page.focus('.wg-cc-resolve')
+    ed.page.focus('.tpw-cc-resolve')
     before = ed.js('T.text()')
     keys_come_late(ed, 'Enter', 900)
     ed.js("void T.thread({ op: 'resolve', value: true })")
@@ -69,14 +69,14 @@ def a_card_stays_under_the_finger_until_the_click_of_its_tap(ed):
     begin(ed)
     comment(ed, 'gamma', 'Why?')
     do(ed, "T.select('second', 0, 0)")
-    where = "document.querySelector('.wg-cc-resolve').getBoundingClientRect().top"
+    where = "document.querySelector('.tpw-cc-resolve').getBoundingClientRect().top"
     at = ed.js(where)
     ed.js("""() => {
-      const finger = (type) => document.querySelector('.wg-cc-resolve').dispatchEvent(
+      const finger = (type) => document.querySelector('.tpw-cc-resolve').dispatchEvent(
         new PointerEvent(type, { bubbles: true, pointerType: 'touch', button: 0 }));
       finger('pointerdown');
-      wg.view.applyUntracked((core) => {
-        const at = wg.view.leaves.find((r) => r.text.startsWith('alpha')).start;
+      tpw.view.applyUntracked((core) => {
+        const at = tpw.view.leaves.find((r) => r.text.startsWith('alpha')).start;
         core.applyEdit(at, at, 'one\\u2028two\\u2028three\\u2028', 9, 1);
       });
       finger('pointerup');
@@ -108,7 +108,7 @@ def a_click_in_a_read_only_selection_ends_it_on_a_busy_page_too(ed):
     ed.open()
     r = ed.leaf('This page')
     ed.select(r['start'], r['start'] + 30)
-    ed.js('wg.view.setReadOnly(true)')
+    ed.js('tpw.view.setReadOnly(true)')
     ed.js(f'void ({STALL})')
     ed.js("document.addEventListener('click', () => stall(700))")
     ed.page.mouse.click(*point(ed, 'This page', 9))
@@ -125,7 +125,7 @@ PLAIN = """(ms) => {
     const data = new DataTransfer();
     data.setData('text/plain', text);
     data.setData('text/html', `<b>${text}</b>`);
-    wg.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    tpw.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
   };
   document.addEventListener('keydown', (e) => {
     if (e.code !== 'KeyV') return;
@@ -144,7 +144,7 @@ def pasting_without_the_format_does_so_however_late_the_paste_comes(ed):
         ed.js(f'void ({STALL})')
         ed.js(PLAIN, ms)
         ed.press('Mod+Shift+KeyV')
-        ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.startsWith('plainNumbered'))")
+        ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text.startsWith('plainNumbered'))")
         ed.page.wait_for_timeout(150)
         eq(ed.js("[document.querySelectorAll('#editor ol strong').length, asked]"), [0, 0], f'{ms}: nor is the user asked about the clipboard')
         # From the browser's menu, which has no key.
@@ -207,22 +207,22 @@ def a_wheel_heard_of_after_the_keys_that_followed_it_does_not_hide_the_caret(ed)
         ed.js("""(ms) => {
           const wheel = new WheelEvent('wheel', { bubbles: true });
           Object.defineProperty(wheel, 'timeStamp', { value: typed + ms });
-          wg.view.root.dispatchEvent(wheel);
-          wg.view.scroller.scrollTop += 700;
+          tpw.view.root.dispatchEvent(wheel);
+          tpw.view.scroller.scrollTop += 700;
         }""", before)
         ed.page.wait_for_timeout(300)
         eq(hidden_by(ed) > 1, hidden, 'only who scrolls after the last key goes away from the caret')
 
 
-FOUND = '(q) => wg.find.res?.query === q && !wg.find._run'
+FOUND = '(q) => tpw.find.res?.query === q && !tpw.find._run'
 
 
 def find_qoph(ed, load):
     load(ed)
     ed.js("""() => {
-      const end = wg.editor.len();
-      wg.editor.applyEdit(end, end, ' zyzzyva qoph zyzzyva zyzzyva zyzzyvas', 1, 0, 0);
-      wg.view._sync();
+      const end = tpw.editor.len();
+      tpw.editor.applyEdit(end, end, ' zyzzyva qoph zyzzyva zyzzyva zyzzyvas', 1, 0, 0);
+      tpw.view._sync();
     }""")
     open_find(ed)
     ed.page.fill(INPUT, 'qoph')
@@ -238,18 +238,18 @@ def enter_right_after_a_query_goes_on_from_what_it_finds(ed):
         ed.type('zyzzyva')
         ed.press('Enter')
         ed.page.wait_for_function(FOUND, arg='zyzzyva', timeout=30000)
-        eq(ed.page.inner_text('.wg-find-count'), '3 of 4', 'in a long document as in a short one')
+        eq(ed.page.inner_text('.tpw-find-count'), '3 of 4', 'in a long document as in a short one')
 
 
 @test(backends=['wasm'])
 def replace_all_right_after_a_query_replaces_what_it_says(ed):
     find_qoph(ed, load_big)
     ed.js("""() => {
-      wg.find.replaceInput.value = 'aleph';
-      wg.find.setQuery('zyzzyva');
-      wg.find.replaceAllBtn.click();
+      tpw.find.replaceInput.value = 'aleph';
+      tpw.find.setQuery('zyzzyva');
+      tpw.find.replaceAllBtn.click();
     }""")
-    text = ed.js('wg.editor.textContent(wg.editor.len() - 60, wg.editor.len())')
+    text = ed.js('tpw.editor.textContent(tpw.editor.len() - 60, tpw.editor.len())')
     assert text.endswith(' aleph qoph aleph aleph alephs'), text
 
 
@@ -257,19 +257,19 @@ def replace_all_right_after_a_query_replaces_what_it_says(ed):
 def escape_right_after_a_query_selects_nothing_of_the_one_before(ed):
     find_qoph(ed, load_big)
     before = ed.sel()
-    ed.js("wg.find.setQuery('zyzzyva')")
+    ed.js("tpw.find.setQuery('zyzzyva')")
     ed.press('Escape')
-    eq([ed.sel(), ed.js('wg.view.hasFocus()')], [before, True])
+    eq([ed.sel(), ed.js('tpw.view.hasFocus()')], [before, True])
 
 
 def long_document(ed):
     ed.open()
     ed.js("""() => {
-      wg.view.virtualizeAbove = 50;
-      wg.editor.load(Array.from({ length: 900 }, (_, i) => `line ${i} ${'word '.repeat(i % 40)}`).join('\\n'), 0);
-      wg.view.refresh();
-      wg.view.focus();
-      wg.view.setCaret(wg.view.index.firstLeaf().start + 3);
+      tpw.view.virtualizeAbove = 50;
+      tpw.editor.load(Array.from({ length: 900 }, (_, i) => `line ${i} ${'word '.repeat(i % 40)}`).join('\\n'), 0);
+      tpw.view.refresh();
+      tpw.view.focus();
+      tpw.view.setCaret(tpw.view.index.firstLeaf().start + 3);
     }""")
     return ed.page.locator('#scroller').bounding_box()
 
@@ -283,14 +283,14 @@ def a_click_into_text_that_still_scrolls_puts_the_caret_there(ed):
     # The next part of the text is drawn before the browser tells of the click.
     ed.js("""() => {
       document.addEventListener('pointerdown', () => {
-        wg.view.scroller.scrollTop += 4000;
-        wg.view._scheduleWindow();
+        tpw.view.scroller.scrollTop += 4000;
+        tpw.view._scheduleWindow();
       });
       document.addEventListener('mousedown', () => stall(60));
     }""")
     ed.page.mouse.click(x, y)
     settle(ed)
-    eq(ed.js("(at) => wg.view.textBlocks(at, at)[0].text.slice(0, 6)", ed.sel()['head']), line)
+    eq(ed.js("(at) => tpw.view.textBlocks(at, at)[0].text.slice(0, 6)", ed.sel()['head']), line)
 
 
 @test

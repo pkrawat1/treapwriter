@@ -7,12 +7,12 @@ BUDGET_MS = 8.0
 def tag_elements(ed):
     ed.js("""(() => {
       window.__els = new Map();
-      for (const r of wg.view.rows) window.__els.set(r.el, r.text ?? r.key);
+      for (const r of tpw.view.rows) window.__els.set(r.el, r.text ?? r.key);
     })()""")
 
 
 def replaced(ed):
-    return ed.js("""(() => wg.view.rows.filter((r) => !window.__els.has(r.el)).map((r) => r.text ?? String(r.key)))()""")
+    return ed.js("""(() => tpw.view.rows.filter((r) => !window.__els.has(r.el)).map((r) => r.text ?? String(r.key)))()""")
 
 
 @test
@@ -23,7 +23,7 @@ def only_changed_block_rerenders(ed):
       window.__muts = [];
       new MutationObserver((rs) => { for (const r of rs) window.__muts.push(r.target); })
         .observe(document.getElementById('editor'), { childList: true, characterData: true, subtree: true });
-      window.__leaf = (n) => { for (; n; n = n.parentNode) if (n.wgRow) return n.wgRow; return null; };
+      window.__leaf = (n) => { for (; n; n = n.parentNode) if (n.tpwRow) return n.tpwRow; return null; };
     })()""")
     tag_elements(ed)
     ed.type('x')
@@ -33,7 +33,7 @@ def only_changed_block_rerenders(ed):
     }))])()""")
     eq(touched, ['Numbxered items count themselves'], 'only the edited block was touched')
     eq(replaced(ed), [], 'no element was replaced')
-    eq(ed.js('wg.view.stats.rebuiltLeaves'), 1)
+    eq(ed.js('tpw.view.stats.rebuiltLeaves'), 1)
     # Enter changes the list but leaves every other block alone.
     tag_elements(ed)
     ed.press('Enter')
@@ -46,9 +46,9 @@ def keystroke_time_on_seed(ed):
     ed.open()
     ed.caret('This page', 10)
     ed.type('warm', delay=0)
-    ed.js('wg.view.stats.inputMs.length = 0')
+    ed.js('tpw.view.stats.inputMs.length = 0')
     ed.type('the quick brown fox jumps over the lazy dog ' * 2, delay=0)
-    times = ed.js('wg.view.stats.inputMs.slice()')
+    times = ed.js('tpw.view.stats.inputMs.slice()')
     times.sort()
     median = times[len(times) // 2]
     p95 = times[int(len(times) * 0.95)]
@@ -91,7 +91,7 @@ def snapshot_of_20000_blocks_loads_fast(ed):
         kind: 0, depth: 0, attrs: i % 3 ? {} : { align: 'center' },
         runs: [run(line.slice(0, 20), 1), run(line.slice(20, 40), 2, 1), run(line.slice(40), 1, 0, { link: 'https://a.example/' + i })],
       }));
-      const e = new wg.editor.constructor();
+      const e = new tpw.editor.constructor();
       const times = [];
       for (let i = 0; i < 5; i++) {
         const t0 = performance.now();

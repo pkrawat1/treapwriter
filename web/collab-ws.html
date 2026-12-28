@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8" />
-<title>wordgard-rust: networked collab</title>
+<title>treapwriter: networked collab</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="stylesheet" href="style.css" />
 <link rel="stylesheet" href="ws-recovery.css" />
@@ -9,13 +9,13 @@
   .ws-status.online { background: #2e7d32; color: #fff; }
   .ws-status.connecting { background: #f9a825; color: #111; }
   .ws-status.offline, .ws-status.closed { background: #9e9e9e; color: #111; }
-  .wg-remote-carets { position: absolute; inset: 0 0 auto 0; pointer-events: none; }
-  .wg-remote-caret { position: absolute; left: 0; top: 0; width: 2px; }
-  .wg-remote-caret-label {
+  .tpw-remote-carets { position: absolute; inset: 0 0 auto 0; pointer-events: none; }
+  .tpw-remote-caret { position: absolute; left: 0; top: 0; width: 2px; }
+  .tpw-remote-caret-label {
     position: absolute; bottom: 100%; left: 0; padding: 0 4px; border-radius: 3px 3px 3px 0;
     font: 11px/16px system-ui, sans-serif; color: #111; white-space: nowrap;
   }
-  .wg-remote-caret.label-below .wg-remote-caret-label { bottom: auto; top: 100%; border-radius: 0 3px 3px 3px; }
+  .tpw-remote-caret.label-below .tpw-remote-caret-label { bottom: auto; top: 100%; border-radius: 0 3px 3px 3px; }
   .ws-page .collab-side { flex: 1; }
   #event-log { white-space: pre-line; }
 </style>

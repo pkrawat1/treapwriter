@@ -38,7 +38,7 @@ export class RemoteCursors {
     this.els = new Map(); // peer id -> {box, caret, flag, sels: []}
     const doc = host.ownerDocument;
     this.layer = doc.createElement('div');
-    this.layer.className = 'wg-remote-layer';
+    this.layer.className = 'tpw-remote-layer';
     this.layer.setAttribute('aria-hidden', 'true');
     this.layer.setAttribute('contenteditable', 'false');
     host.appendChild(this.layer);
@@ -97,7 +97,7 @@ export class RemoteCursors {
       const els = this._elsFor(p.id);
       const color = safeColor(p.color);
       els.flag.textContent = safeName(p.name);
-      els.box.style.setProperty('--wg-peer', color);
+      els.box.style.setProperty('--tpw-peer', color);
       els.box.classList.toggle('idle', idle);
       els.box.classList.toggle('flagged', flag);
       const geo = idle ? null : this._geometry(p, origin);
@@ -111,7 +111,7 @@ export class RemoteCursors {
       }
       while (els.sels.length < rects.length) {
         const r = this.layer.ownerDocument.createElement('div');
-        r.className = 'wg-remote-sel';
+        r.className = 'tpw-remote-sel';
         els.box.insertBefore(r, els.caret);
         els.sels.push(r);
       }
@@ -138,12 +138,12 @@ export class RemoteCursors {
     if (els) return els;
     const doc = this.layer.ownerDocument;
     const box = doc.createElement('div');
-    box.className = 'wg-remote';
+    box.className = 'tpw-remote';
     box.dataset.peer = String(id);
     const caret = doc.createElement('div');
-    caret.className = 'wg-remote-caret';
+    caret.className = 'tpw-remote-caret';
     const flag = doc.createElement('div');
-    flag.className = 'wg-remote-flag';
+    flag.className = 'tpw-remote-flag';
     caret.appendChild(flag);
     box.appendChild(caret);
     this.layer.appendChild(box);

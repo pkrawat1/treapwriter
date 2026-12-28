@@ -1,7 +1,7 @@
 # Rich clipboard (L5) — implementation spec
 
 **Goal:** copy the current selection as structured HTML (+ plain-text fallback) and
-paste HTML/plain-text into the editor as blocks + marks. Makes wordgard-rust usable
+paste HTML/plain-text into the editor as blocks + marks. Makes treapwriter usable
 for real content. **Pure web/JS — no core or wasm change** (the block/mark API
 composes: `applyEdit` + `setBlockKind` + `toggleMark`).
 

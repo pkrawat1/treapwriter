@@ -15,7 +15,7 @@ const until = async (done) => {
 const TIMES = { pause: 100, stretch: 100000, breath: 5, turn: 60, first: 5, limit: 200 };
 
 // What the keeper asks of a view.
-function page(WgEditor, store, { text = 'one\ntwo', times = {}, author = 1, locked = false, editor = new WgEditor() } = {}) {
+function page(TpwEditor, store, { text = 'one\ntwo', times = {}, author = 1, locked = false, editor = new TpwEditor() } = {}) {
   if (text !== null) editor.load(text, 0);
   const view = { editor, locked, composing: null, _destroyed: false };
   const keeper = new VersionKeeper(store, { nameOf: (id) => ({ 1: 'Ann', 2: 'Bob' })[id] ?? null, times: { ...TIMES, ...times } });
@@ -29,10 +29,10 @@ function page(WgEditor, store, { text = 'one\ntwo', times = {}, author = 1, lock
 
 const texts = async (store) => (await store.list()).sort((a, b) => a.id - b.id).map((v) => store._all.find((x) => x.id === v.id)).map((v) => JSON.parse(v.content).doc.blocks.map((b) => b.runs.map((r) => r.text).join('')).join('|'));
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   describe(`versions (${name})`, () => {
     test('a version holds all of the document, of the moment it was asked for', async () => {
-      const ed = seed(new WgEditor());
+      const ed = seed(new TpwEditor());
       const was = ed.toJSON();
       const hash = ed.docHash();
       const threads = [{ id: 'c1', text: 'a "quote"' }];
@@ -41,12 +41,12 @@ for (const { name, WgEditor } of backends) {
       const { content } = await writing;
       const data = readVersion(content);
       assert.deepEqual(data, { doc: was, threads });
-      assert.equal(openVersion(WgEditor, data).docHash(), hash);
+      assert.equal(openVersion(TpwEditor, data).docHash(), hash);
       assert.deepEqual(readVersion(JSON.parse(content)), data, 'a store may hand out the object');
     });
 
     test('the same document hashes the same, another one does not', async () => {
-      const [a, b] = [new WgEditor(), new WgEditor()];
+      const [a, b] = [new TpwEditor(), new TpwEditor()];
       for (const ed of [a, b]) seed(ed);
       const hash = async (ed) => (await writeVersion(ed.copyOut(), [])).hash;
       const first = await hash(a);
@@ -59,7 +59,7 @@ for (const { name, WgEditor } of backends) {
       const good = { v: 1, doc: { v: 1, blocks: [{ kind: 0, depth: 0, attrs: {}, runs: [] }] }, threads: [] };
       const why = (content) => {
         try {
-          openVersion(WgEditor, readVersion(content));
+          openVersion(TpwEditor, readVersion(content));
         } catch (err) {
           assert.ok(err instanceof VersionError, String(err));
           return err.why;
@@ -77,7 +77,7 @@ for (const { name, WgEditor } of backends) {
 
     test('one is made of what was opened, and after a pause', async () => {
       const store = new MemoryVersions();
-      const { type, keeper } = page(WgEditor, store);
+      const { type, keeper } = page(TpwEditor, store);
       await until(() => store._all.length === 1);
       assert.deepEqual(await texts(store), ['one|two']);
       for (const word of 'a b c d e f'.split(' ')) {
@@ -96,7 +96,7 @@ for (const { name, WgEditor } of backends) {
 
     test('a long stretch without a pause ends in one as well', async () => {
       const store = new MemoryVersions();
-      const { type, keeper } = page(WgEditor, store, { times: { pause: 60000, stretch: 60, breath: 25 } });
+      const { type, keeper } = page(TpwEditor, store, { times: { pause: 60000, stretch: 60, breath: 25 } });
       await until(() => store._all.length === 1);
       for (let i = 0; i < 12; i++) {
         type('x');
@@ -108,8 +108,8 @@ for (const { name, WgEditor } of backends) {
 
     test('an empty document makes none, a locked one neither', async () => {
       const store = new MemoryVersions();
-      const a = page(WgEditor, store, { text: '' });
-      const b = page(WgEditor, store, { locked: true });
+      const a = page(TpwEditor, store, { text: '' });
+      const b = page(TpwEditor, store, { locked: true });
       b.keeper.changed(2, false);
       await wait(200);
       assert.deepEqual(await store.list(), []);
@@ -119,7 +119,7 @@ for (const { name, WgEditor } of backends) {
 
     test('a name goes to the version that is there, or makes one', async () => {
       const store = new MemoryVersions();
-      const { type, keeper } = page(WgEditor, store);
+      const { type, keeper } = page(TpwEditor, store);
       const id = await keeper.keep();
       assert.equal(await keeper.keep({ kind: 'named', name: ' Draft\n1 ' }), id);
       assert.deepEqual(keeper.list.map((v) => v.name), ['Draft 1']);
@@ -132,7 +132,7 @@ for (const { name, WgEditor } of backends) {
 
     test('several people do not keep the same version again', async () => {
       const store = new MemoryVersions();
-      const people = [1, 2, 3, 4].map((author) => page(WgEditor, store, { author }));
+      const people = [1, 2, 3, 4].map((author) => page(TpwEditor, store, { author }));
       await wait(300);
       assert.equal((await store.list()).length, 1, 'opened by all at once');
       // Two of them believe that they were last.
@@ -149,7 +149,7 @@ for (const { name, WgEditor } of backends) {
 
     test('when the one who wrote last has left, another keeps it', async () => {
       const store = new MemoryVersions();
-      const { editor, keeper } = page(WgEditor, store);
+      const { editor, keeper } = page(TpwEditor, store);
       await until(() => store._all.length === 1);
       editor.applyEdit(start(editor), start(editor), 'new ', 2, 1);
       keeper.changed(2, false);
@@ -164,7 +164,7 @@ for (const { name, WgEditor } of backends) {
       const warn = console.warn;
       console.warn = () => {};
       try {
-        const { type, keeper } = page(WgEditor, store);
+        const { type, keeper } = page(TpwEditor, store);
         await until(() => store._all.length === 1);
         const save = store.save;
         let calls = 0;
@@ -197,7 +197,7 @@ for (const { name, WgEditor } of backends) {
 
     test('closing the editor keeps what was just written, though the store is slow', async () => {
       const store = new MemoryVersions();
-      const { editor, view, type, keeper } = page(WgEditor, store);
+      const { editor, view, type, keeper } = page(TpwEditor, store);
       await until(() => store._all.length === 1);
       const list = store.list;
       store.list = async function () {

@@ -24,7 +24,7 @@ const MARK_ITALIC = 2;
 const MARK_UNDERLINE = 4;
 const MARK_CODE = 8;
 
-const SEED_TEXT = `wordgard-rust demo
+const SEED_TEXT = `treapwriter demo
 ==================
 
 This paragraph was loaded as the seed document, attributed to author 0 ("Document"),
@@ -67,7 +67,7 @@ const els = {
 };
 
 async function main() {
-  const { WgEditor, name: backendName } = await loadBackend();
+  const { TpwEditor, name: backendName } = await loadBackend();
   els.backendBadge.textContent = `backend: ${backendName}`;
   els.backendBadge.classList.add(backendName);
   els.hudBackend.textContent = backendName;
@@ -82,7 +82,7 @@ async function main() {
   getAuthor(2);
   getAuthor(3);
 
-  const editor = new WgEditor();
+  const editor = new TpwEditor();
   editor.load(SEED_TEXT, 0);
 
   let currentUserId = 1;
@@ -298,7 +298,7 @@ async function main() {
       editor.load(text, 0);
       view.refresh();
       view.setCaret(0);
-      console.log(`[wordgard] loaded 10 MB doc in ${(performance.now() - t0).toFixed(0)}ms`);
+      console.log(`[treapwriter] loaded 10 MB doc in ${(performance.now() - t0).toFixed(0)}ms`);
       els.loadBigBtn.disabled = false;
       els.loadBigBtn.textContent = prevLabel;
       view.focus();
@@ -332,6 +332,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[wordgard] failed to start:', err);
+  console.error('[treapwriter] failed to start:', err);
   document.body.innerHTML = `<pre style="color:#e5534b;padding:20px">Failed to start: ${String(err?.stack ?? err)}</pre>`;
 });

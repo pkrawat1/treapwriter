@@ -11,7 +11,7 @@ export class Toast {
     this.near = near;
     this.say = say;
     const el = near.ownerDocument.createElement('div');
-    el.className = 'wg-toast';
+    el.className = 'tpw-toast';
     el.hidden = true;
     this.el = el;
     putOver(el, near);

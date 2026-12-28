@@ -81,7 +81,7 @@ export function commitMathSource(view, entryIdxAbs, oldInner, newInner) {
 
 function errorNode(src) {
   const code = document.createElement('code');
-  code.className = 'wg-math-error';
+  code.className = 'tpw-math-error';
   code.textContent = src;
   return code;
 }
@@ -100,24 +100,24 @@ function buildNode(node) {
       return document.createTextNode(node.s);
     case 'frac': {
       const el = document.createElement('span');
-      el.className = 'wg-math-frac';
+      el.className = 'tpw-math-frac';
       const num = document.createElement('span');
-      num.className = 'wg-math-frac-num';
+      num.className = 'tpw-math-frac-num';
       num.appendChild(buildSeq(node.num));
       const den = document.createElement('span');
-      den.className = 'wg-math-frac-den';
+      den.className = 'tpw-math-frac-den';
       den.appendChild(buildSeq(node.den));
       el.append(num, den);
       return el;
     }
     case 'sqrt': {
       const el = document.createElement('span');
-      el.className = 'wg-math-sqrt';
+      el.className = 'tpw-math-sqrt';
       const glyph = document.createElement('span');
-      glyph.className = 'wg-math-sqrt-glyph';
+      glyph.className = 'tpw-math-sqrt-glyph';
       glyph.textContent = '√';
       const arg = document.createElement('span');
-      arg.className = 'wg-math-sqrt-arg';
+      arg.className = 'tpw-math-sqrt-arg';
       arg.appendChild(buildSeq(node.arg));
       el.append(glyph, arg);
       return el;
@@ -147,7 +147,7 @@ function buildNode(node) {
 
 function buildSeq(nodes) {
   const seq = document.createElement('span');
-  seq.className = 'wg-math-seq';
+  seq.className = 'tpw-math-seq';
   for (const n of nodes) seq.appendChild(buildNode(n));
   return seq;
 }
@@ -166,7 +166,7 @@ function renderInto(container, inner) {
   for (const node of parsed.nodes) container.appendChild(buildNode(node));
 }
 
-// One mounted island. `el` is a plain `<div class="wg-math-island">` (unlike
+// One mounted island. `el` is a plain `<div class="tpw-math-island">` (unlike
 // TableIsland's `el` IS `<table>` -- math has no analogous native element),
 // which is exactly why the static view carries an explicit `aria-label`
 // (the raw inner LaTeX source): a generic div has no built-in semantics a
@@ -175,12 +175,12 @@ class MathIsland {
   constructor(view) {
     this.view = view;
     this.el = document.createElement('div');
-    this.el.className = 'wg-math-island';
+    this.el.className = 'tpw-math-island';
 
     this._mode = 'static'; // 'static' | 'edit'
     this._firstIdx = null;
     this._inner = ''; // last known-good inner source (from data, or just committed)
-    this._lastInner = ''; // textarea's last-committed baseline -- same bookkeeping discipline as table-widget.js's td._wgText
+    this._lastInner = ''; // textarea's last-committed baseline -- same bookkeeping discipline as table-widget.js's td._tpwText
     this._textarea = null;
     this._preview = null;
 
@@ -244,11 +244,11 @@ class MathIsland {
     }
     this._mode = 'edit';
     this._lastInner = this._inner;
-    this.el.classList.add('wg-math-editing');
+    this.el.classList.add('tpw-math-editing');
     this.el.textContent = '';
 
     this._textarea = document.createElement('textarea');
-    this._textarea.className = 'wg-math-edit-source';
+    this._textarea.className = 'tpw-math-edit-source';
     this._textarea.spellcheck = false;
     this._textarea.value = this._inner;
     this._textarea.addEventListener('input', () => this._onInput());
@@ -256,7 +256,7 @@ class MathIsland {
     this._textarea.addEventListener('blur', () => this._onBlur());
 
     this._preview = document.createElement('div');
-    this._preview.className = 'wg-math-edit-preview';
+    this._preview.className = 'tpw-math-edit-preview';
 
     this.el.append(this._textarea, this._preview);
     renderInto(this._preview, this._inner);
@@ -265,7 +265,7 @@ class MathIsland {
 
   // Every keystroke commits immediately (table-widget.js's own cell-input
   // convention) then re-renders the preview from the JUST-typed value --
-  // `_lastInner` is updated right after, mirroring td._wgText's role of
+  // `_lastInner` is updated right after, mirroring td._tpwText's role of
   // tracking "the text the model was last diffed against".
   _onInput() {
     const newInner = this._textarea.value;
@@ -298,7 +298,7 @@ class MathIsland {
     this._mode = 'static';
     this._textarea = null;
     this._preview = null;
-    this.el.classList.remove('wg-math-editing');
+    this.el.classList.remove('tpw-math-editing');
     this.el.setAttribute('aria-label', this._inner);
     renderInto(this.el, this._inner);
   }

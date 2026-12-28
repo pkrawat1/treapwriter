@@ -89,14 +89,14 @@ export class FormatToolbar {
     // Aborting it takes off every listener outside the toolbar's own elements.
     this._abort = new AbortController();
     const { signal } = this._abort;
-    host.classList.add('wg-fmt-toolbar');
+    host.classList.add('tpw-fmt-toolbar');
     host.setAttribute('role', 'group');
     host.setAttribute('aria-label', t('toolbar.label'));
     this._build();
     host.addEventListener('keydown', (e) => this._onKeyDown(e), { signal });
     // A press on the row itself, or on a disabled button (see dom.css), must
     // not take focus from the text.
-    (host.closest('.wg-toolbar') ?? host).addEventListener('mousedown', (e) => {
+    (host.closest('.tpw-toolbar') ?? host).addEventListener('mousedown', (e) => {
       if (!e.target.closest('button, select, input, a')) e.preventDefault();
     }, { signal });
     // A palette closes when the user presses anywhere else.
@@ -149,7 +149,7 @@ export class FormatToolbar {
     this._abort.abort();
     this._resize?.disconnect();
     for (const el of [...this.groups, this.more.wrap]) el.remove();
-    this.host.classList.remove('wg-fmt-toolbar');
+    this.host.classList.remove('tpw-fmt-toolbar');
     this.host.removeAttribute('role');
     this.host.removeAttribute('aria-label');
   }
@@ -205,8 +205,8 @@ export class FormatToolbar {
       return;
     }
     const by = sideStep(e, this.host);
-    if (!by || t.closest('.wg-tb-palette')) return;
-    const list = this._controls().filter((c) => !c.closest('.wg-tb-palette'));
+    if (!by || t.closest('.tpw-tb-palette')) return;
+    const list = this._controls().filter((c) => !c.closest('.tpw-tb-palette'));
     const i = list.indexOf(t);
     if (i < 0) return;
     e.preventDefault();
@@ -274,7 +274,7 @@ export class FormatToolbar {
   // once and a group never splits across the row and the menu.
   _group(name) {
     const g = this.doc.createElement('span');
-    g.className = 'wg-tb-group';
+    g.className = 'tpw-tb-group';
     g.dataset.group = name;
     this.groups.push(g);
     return g;
@@ -330,7 +330,7 @@ export class FormatToolbar {
       this.buttons[id].dataset.bit = String(bit);
     }
     add('link', 'insert', 'toolbar.link', ICONS.link, 'K', { run: () => this.linkUi?.open(), isActive: (view, st) => Boolean(st.link), isEnabled: (view, st) => st.links });
-    this._colorItem('color', 'toolbar.color', '<span class="wg-tb-glyph">A</span>', TEXT_COLORS, 'toolbar.colorNone');
+    this._colorItem('color', 'toolbar.color', '<span class="tpw-tb-glyph">A</span>', TEXT_COLORS, 'toolbar.colorNone');
     this._colorItem('highlight', 'toolbar.highlight', ICONS.highlight, HIGHLIGHT_COLORS, 'toolbar.highlightNone');
     for (const [align, key, shortcut] of ALIGNS) {
       add(`align-${align}`, 'align', key, ICONS[align], `Shift+${shortcut}`, {
@@ -356,12 +356,12 @@ export class FormatToolbar {
   _buildOverflow() {
     const doc = this.doc;
     const wrap = doc.createElement('span');
-    wrap.className = 'wg-tb-more';
+    wrap.className = 'tpw-tb-more';
     wrap.hidden = true;
     const btn = doc.createElement('button');
     btn.type = 'button';
     btn.dataset.cmd = 'more';
-    btn.className = 'wg-tb-more-btn';
+    btn.className = 'tpw-tb-more-btn';
     btn.setAttribute('aria-label', t('toolbar.moreLabel'));
     btn.title = t('toolbar.more');
     btn.setAttribute('aria-haspopup', 'true');
@@ -370,7 +370,7 @@ export class FormatToolbar {
     btn.addEventListener('mousedown', (e) => e.preventDefault());
     btn.addEventListener('click', () => this._toggleMore());
     const menu = doc.createElement('div');
-    menu.className = 'wg-tb-more-menu';
+    menu.className = 'tpw-tb-more-menu';
     menu.setAttribute('role', 'group');
     menu.setAttribute('aria-label', t('toolbar.moreLabel'));
     menu.hidden = true;
@@ -492,9 +492,9 @@ export class FormatToolbar {
   // Wraps an item's button with what it opens.
   _popup(item, label, fill) {
     const wrap = this.doc.createElement('span');
-    wrap.className = 'wg-tb-picker';
+    wrap.className = 'tpw-tb-picker';
     const menu = this.doc.createElement('div');
-    menu.className = 'wg-tb-palette';
+    menu.className = 'tpw-tb-palette';
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', label);
     menu.hidden = true;
@@ -526,7 +526,7 @@ export class FormatToolbar {
     const at = list.indexOf(e.target);
     const next = (at + 1) % list.length;
     const before = (at <= 0 ? list.length : at) - 1;
-    const grid = !menu.classList.contains('wg-tb-menu');
+    const grid = !menu.classList.contains('tpw-tb-menu');
     const by = grid ? sideStep(e, menu) : 0;
     const to = by ? (by > 0 ? next : before) : { ArrowDown: next, ArrowUp: before, Home: 0, End: list.length - 1 }[e.key];
     if (to === undefined || !list.length) return;
@@ -554,11 +554,11 @@ export class FormatToolbar {
   }
 
   _fillMenu(menu, spec) {
-    menu.classList.add('wg-tb-menu');
+    menu.classList.add('tpw-tb-menu');
     const { view } = this;
     const state = this._state();
     for (const c of typeof spec === 'function' ? spec(view) : spec) {
-      const b = this._choice(menu, 'wg-tb-choice', c.label, (v) => c.run(v));
+      const b = this._choice(menu, 'tpw-tb-choice', c.label, (v) => c.run(v));
       b.dataset.choice = c.id;
       if (c.icon) b.innerHTML = c.icon;
       b.append(c.label);
@@ -572,7 +572,7 @@ export class FormatToolbar {
 
   // A swatch button with a fixed palette under it.
   _colorItem(key, labelKey, glyph, colors, noneKey) {
-    this._addItem({ id: key, group: 'insert', label: t(labelKey), icon: `${glyph}<span class="wg-tb-bar"></span>` }, (menu) => {
+    this._addItem({ id: key, group: 'insert', label: t(labelKey), icon: `${glyph}<span class="tpw-tb-bar"></span>` }, (menu) => {
       const state = this._state();
       const now = state.mixed.has(key) ? null : (state[key] ?? '').toLowerCase();
       const colour = (className, label, value) => {
@@ -581,11 +581,11 @@ export class FormatToolbar {
         b.setAttribute('aria-checked', String(now === value));
         return b;
       };
-      const none = colour('wg-swatch-none', t(noneKey), '');
+      const none = colour('tpw-swatch-none', t(noneKey), '');
       none.textContent = t(noneKey);
       none.dataset.value = '';
       for (const [value, nameKey] of colors) {
-        const s = colour('wg-swatch', t(nameKey), value);
+        const s = colour('tpw-swatch', t(nameKey), value);
         s.dataset.value = value;
         s.style.backgroundColor = value;
         s.title = t(nameKey);
@@ -659,7 +659,7 @@ export class FormatToolbar {
   }
 
   _bar(key, color) {
-    const bar = this.buttons[key]?.querySelector('.wg-tb-bar');
+    const bar = this.buttons[key]?.querySelector('.tpw-tb-bar');
     if (bar && bar.style.backgroundColor !== color) bar.style.backgroundColor = color;
     this.buttons[key]?.setAttribute('data-current', color);
   }

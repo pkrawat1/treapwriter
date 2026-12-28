@@ -98,9 +98,9 @@ class PageSetupDialog {
 
   // A control under its name.
   field(into, name, tag = 'input', props = {}, attrs = {}) {
-    const label = this.make('label', into, { className: 'wg-page-field' });
+    const label = this.make('label', into, { className: 'tpw-page-field' });
     this.make('span', label, { textContent: name });
-    return this.make(tag, label, { className: 'wg-page-input', ...props }, attrs);
+    return this.make(tag, label, { className: 'tpw-page-input', ...props }, attrs);
   }
 
   group(into, name) {
@@ -124,33 +124,33 @@ class PageSetupDialog {
 
   build() {
     const { was } = this;
-    this.el = this.make('dialog', null, { className: 'wg-page-dialog' }, { 'aria-label': t('page.label') });
+    this.el = this.make('dialog', null, { className: 'tpw-page-dialog' }, { 'aria-label': t('page.label') });
     // The language and direction of the editor, which is not always the page's.
     this.el.dir = this.view.doc.defaultView.getComputedStyle(this.view.root.parentNode).direction;
     this.el.addEventListener('close', () => this.close());
     const form = this.make('form', this.el, { noValidate: true });
     this.make('h2', form, { textContent: t('page.label') });
-    const body = this.make('div', form, { className: 'wg-page-body' });
+    const body = this.make('div', form, { className: 'tpw-page-body' });
 
-    const top = this.make('div', body, { className: 'wg-page-row' });
+    const top = this.make('div', body, { className: 'tpw-page-row' });
     this.paper = this.field(top, t('page.paper'), 'select');
     for (const [name, size] of Object.entries(PAPERS)) this.choice(this.paper, name, `${name} (${this.sizeText(size)})`);
     const named = paperName(was.size);
     // One that a file brought.
     if (!named) this.choice(this.paper, 'own', this.sizeText(was.size));
     this.paper.value = named ?? 'own';
-    const turn = this.make('div', this.group(top, t('page.orientation')), { className: 'wg-page-row' });
+    const turn = this.make('div', this.group(top, t('page.orientation')), { className: 'tpw-page-row' });
     this.turn = [['portrait', 'page.portrait'], ['landscape', 'page.landscape']].map(([name, phrase]) => {
-      const label = this.make('label', turn, { className: 'wg-page-check' });
-      const input = this.make('input', label, { type: 'radio', name: 'wg-page-turn', value: name, checked: (name === 'landscape') === was.landscape });
+      const label = this.make('label', turn, { className: 'tpw-page-check' });
+      const input = this.make('input', label, { type: 'radio', name: 'tpw-page-turn', value: name, checked: (name === 'landscape') === was.landscape });
       label.append(t(phrase));
       return input;
     });
 
     const margins = this.group(body, t('page.marginsIn', this.unitName));
-    this.preset = this.make('select', margins, { className: 'wg-page-input' }, { 'aria-label': t('page.margins') });
+    this.preset = this.make('select', margins, { className: 'tpw-page-input' }, { 'aria-label': t('page.margins') });
     for (const [name, phrase] of Object.entries(PRESET_NAMES)) this.choice(this.preset, name, t(phrase));
-    const sides = this.make('div', margins, { className: 'wg-page-sides' });
+    const sides = this.make('div', margins, { className: 'tpw-page-sides' });
     this.sides = SIDES.map((side, i) => {
       const input = this.field(sides, t(SIDE_NAMES[i]), 'input', { type: 'text', inputMode: 'decimal', autocomplete: 'off', value: this.number(was.margins[side]) });
       input.addEventListener('input', () => this.showPreset());
@@ -167,7 +167,7 @@ class PageSetupDialog {
     const line = (into, name, phrase) => {
       const set = this.group(into, t(phrase));
       // Left is left on paper, whatever way the page around the dialog reads.
-      const row = this.make('div', set, { className: 'wg-page-row', dir: 'ltr' });
+      const row = this.make('div', set, { className: 'tpw-page-row', dir: 'ltr' });
       this.lines[name] = PART_NAMES.map((part, i) => {
         const input = this.field(row, t(part), 'input', { type: 'text', autocomplete: 'off', dir: 'auto', value: was[name][i] });
         input.addEventListener('focus', () => (this.into = input));
@@ -180,7 +180,7 @@ class PageSetupDialog {
     line(body, 'footer', 'page.footer');
     [, this.into] = this.lines.footer;
 
-    const insert = this.make('div', body, { className: 'wg-page-insert' }, { role: 'group', 'aria-label': t('page.insert') });
+    const insert = this.make('div', body, { className: 'tpw-page-insert' }, { role: 'group', 'aria-label': t('page.insert') });
     this.make('span', insert, { textContent: `${t('page.insert')}:` }, { 'aria-hidden': 'true' });
     for (const name of FIELDS) {
       const button = this.make('button', insert, { type: 'button', textContent: t(FIELD_NAMES[name]) }, { 'data-field': name });
@@ -188,10 +188,10 @@ class PageSetupDialog {
     }
     this.describedBy(insert, t('page.fieldHint'));
 
-    const check = this.make('label', body, { className: 'wg-page-check' });
+    const check = this.make('label', body, { className: 'tpw-page-check' });
     this.first = this.make('input', check, { type: 'checkbox', checked: was.differentFirst });
     check.append(t('page.differentFirst'));
-    const first = this.make('div', body, { className: 'wg-page-first', hidden: !was.differentFirst });
+    const first = this.make('div', body, { className: 'tpw-page-first', hidden: !was.differentFirst });
     this.first.addEventListener('change', () => {
       first.hidden = !this.first.checked;
       if (first.contains(this.into)) this.into = this.lines.footer[1];
@@ -200,14 +200,14 @@ class PageSetupDialog {
     line(first, 'firstHeader', 'page.firstHeader');
     line(first, 'firstFooter', 'page.firstFooter');
 
-    this.start = this.field(this.make('div', body, { className: 'wg-page-row' }), t('page.firstNumber'), 'input', { type: 'text', inputMode: 'numeric', autocomplete: 'off', value: String(was.firstNumber) });
-    this.start.classList.add('wg-page-number');
-    if (!printsHeaders(this.view.doc.defaultView)) this.make('p', body, { className: 'wg-page-hint', textContent: t('page.noBoxes') });
+    this.start = this.field(this.make('div', body, { className: 'tpw-page-row' }), t('page.firstNumber'), 'input', { type: 'text', inputMode: 'numeric', autocomplete: 'off', value: String(was.firstNumber) });
+    this.start.classList.add('tpw-page-number');
+    if (!printsHeaders(this.view.doc.defaultView)) this.make('p', body, { className: 'tpw-page-hint', textContent: t('page.noBoxes') });
 
-    this.error = this.make('p', form, { className: 'wg-page-error' }, { role: 'alert' });
-    const ends = this.make('div', form, { className: 'wg-page-ends' });
+    this.error = this.make('p', form, { className: 'tpw-page-error' }, { role: 'alert' });
+    const ends = this.make('div', form, { className: 'tpw-page-ends' });
     this.make('button', ends, { type: 'button', textContent: t('page.cancel') }).addEventListener('click', () => this.close());
-    this.make('button', ends, { type: 'submit', className: 'wg-page-apply', textContent: t('page.apply') });
+    this.make('button', ends, { type: 'submit', className: 'tpw-page-apply', textContent: t('page.apply') });
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       this.apply();
@@ -217,7 +217,7 @@ class PageSetupDialog {
   }
 
   describedBy(el, text) {
-    const hint = this.make('p', el, { className: 'wg-page-hint', textContent: text, id: `wg-page-hint-${++hints}` });
+    const hint = this.make('p', el, { className: 'tpw-page-hint', textContent: text, id: `tpw-page-hint-${++hints}` });
     el.setAttribute('aria-describedby', hint.id);
   }
 

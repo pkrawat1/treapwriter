@@ -63,7 +63,7 @@ function wrapMarks(doc, node, marks, attrs, before, leaf) {
   const ids = commentIds(attrs?.comment);
   if (ids.length) {
     const span = doc.createElement('span');
-    span.className = 'wg-comment';
+    span.className = 'tpw-comment';
     span.dataset.comment = ids.join(' ');
     span.appendChild(node);
     node = span;
@@ -80,7 +80,7 @@ function linkEl(doc, link) {
     a.href = href;
     a.rel = 'noopener noreferrer nofollow';
   } else {
-    a.className = 'wg-link-inert';
+    a.className = 'tpw-link-inert';
   }
   return a;
 }
@@ -127,9 +127,9 @@ function aroundRefs(run) {
 // reused element left.
 export function applyOpenAttrs(el, attrs) {
   const keys = openKeys(attrs);
-  for (const key of el.wgOpen ?? []) if (!keys.includes(key)) el.removeAttribute(`data-${key}`);
+  for (const key of el.tpwOpen ?? []) if (!keys.includes(key)) el.removeAttribute(`data-${key}`);
   for (const key of keys) el.setAttribute(`data-${key}`, attrs[key]);
-  if (keys.length || el.wgOpen) el.wgOpen = keys;
+  if (keys.length || el.tpwOpen) el.tpwOpen = keys;
 }
 
 function setStyleProp(el, name, value) {
@@ -235,9 +235,9 @@ export function followDirection(rows, k, row) {
 // to the one in leaf element `leafEl`; either may be null. A render can have
 // replaced the old element, so the class never travels with a row.
 export function moveAtomSelection(was, leafEl) {
-  const el = leafEl?.querySelector('[data-wg-atom]') ?? null;
-  if (was !== el) was?.classList.remove('wg-atom-selected');
-  el?.classList.add('wg-atom-selected');
+  const el = leafEl?.querySelector('[data-tpw-atom]') ?? null;
+  if (was !== el) was?.classList.remove('tpw-atom-selected');
+  el?.classList.add('tpw-atom-selected');
   return el;
 }
 
@@ -259,7 +259,7 @@ export function fillLeaf(el, row, view) {
     const atom = host.appendChild(view.atoms.toDOM(row, view));
     const ids = commentIds(row.spans[0]?.[3]?.comment);
     if (ids.length) {
-      atom.classList.add('wg-comment');
+      atom.classList.add('tpw-comment');
       atom.dataset.comment = ids.join(' ');
     }
   } else {
@@ -269,17 +269,17 @@ export function fillLeaf(el, row, view) {
     // behind a number that ends a line.
     if (row.len === 0 || row.text.endsWith(SOFT_BREAK) || row.text.endsWith(REF)) {
       const br = doc.createElement('br');
-      br.setAttribute('data-wg-filler', '');
+      br.setAttribute('data-tpw-filler', '');
       host.appendChild(br);
     }
   }
-  el.wgText = row.text;
+  el.tpwText = row.text;
   return el;
 }
 
 export function createLeaf(doc, row, view) {
   const el = doc.createElement(leafTag(row));
-  if (row.atom) el.className = 'wg-atom-block';
+  if (row.atom) el.className = 'tpw-atom-block';
   else if (row.kind > ORDERED || (row.kind !== PARAGRAPH && leafTag(row) === 'P')) el.dataset.kind = String(row.kind);
   return fillLeaf(el, row, view);
 }
@@ -287,22 +287,22 @@ export function createLeaf(doc, row, view) {
 export function createContainer(doc, row) {
   if (row.kind === TABLE) {
     const table = doc.createElement('table');
-    table.className = 'wg-table';
-    table.wgColgroup = doc.createElement('colgroup');
-    table.wgTbody = doc.createElement('tbody');
-    table.append(table.wgColgroup, table.wgTbody);
+    table.className = 'tpw-table';
+    table.tpwColgroup = doc.createElement('colgroup');
+    table.tpwTbody = doc.createElement('tbody');
+    table.append(table.tpwColgroup, table.tpwTbody);
     return table;
   }
   if (row.kind === ROW) return doc.createElement('tr');
   if (row.kind === CELL) return doc.createElement('td');
   const div = doc.createElement('div');
-  div.className = 'wg-container';
+  div.className = 'tpw-container';
   return div;
 }
 
 export function createSpacer(doc) {
   const el = doc.createElement('div');
-  el.className = 'wg-spacer';
+  el.className = 'tpw-spacer';
   el.setAttribute('contenteditable', 'false');
   el.setAttribute('aria-hidden', 'true');
   return el;
@@ -363,24 +363,24 @@ function placeTable(rows, i, opts, usedLists) {
   if (spanned) cols = spanned;
   const attrs = t.attrs ?? {};
   const colKey = `${cols}|${attrs.colwidths ?? ''}`;
-  if (table.wgColKey !== colKey) {
+  if (table.tpwColKey !== colKey) {
     // Shares of the text column, from the colwidths attribute when it has
     // one per column; table-layout: fixed keeps typing in one cell from
     // resizing the others.
-    const was = table.wgColgroup.children;
+    const was = table.tpwColgroup.children;
     const colEls = columnPercents(attrs.colwidths, cols).map((pct, k) => {
       const col = table.ownerDocument.createElement('col');
       col.style.width = `${pct}%`;
       // Until fitTables sets it again: a table that is narrower for a moment
       // loses the place it was scrolled to.
-      const px = was[k]?.style.getPropertyValue('--wg-col');
-      if (px) col.style.setProperty('--wg-col', px);
+      const px = was[k]?.style.getPropertyValue('--tpw-col');
+      if (px) col.style.setProperty('--tpw-col', px);
       return col;
     });
-    syncChildren(table.wgColgroup, colEls);
-    table.wgColKey = colKey;
+    syncChildren(table.tpwColgroup, colEls);
+    table.tpwColKey = colKey;
     // For fitTables, which the view runs once this is in the page.
-    table.wgRoom = null;
+    table.tpwRoom = null;
   }
   if (attrs.headerrow === 'true') table.dataset.headerRow = 'true';
   else delete table.dataset.headerRow;
@@ -391,7 +391,7 @@ function placeTable(rows, i, opts, usedLists) {
   else table.removeAttribute('dir');
   suggestedBlock(table, { kind: TABLE, attrs });
   showSuggestedLines(trs, tableRows);
-  syncChildren(table.wgTbody, trs.map((tr) => tr.el), opts.pin);
+  syncChildren(table.tpwTbody, trs.map((tr) => tr.el), opts.pin);
   for (const tr of trs) {
     syncChildren(tr.el, tr.tds.map((td) => td.el), opts.pin);
     for (const td of tr.tds) {
@@ -421,7 +421,7 @@ function showSuggestedLines(trs, rows) {
       suggestedBlock(td.el, td);
       const span = Math.max(1, Number(td.attrs?.rowspan ?? 1) | 0);
       const stays = goes[r] && goes.slice(r, r + span).includes(false);
-      if (stays || td.el.classList.contains('wg-sug-stays')) td.el.classList.toggle('wg-sug-stays', stays);
+      if (stays || td.el.classList.contains('tpw-sug-stays')) td.el.classList.toggle('tpw-sug-stays', stays);
     }
   });
 }
@@ -431,9 +431,9 @@ function showSuggestedLines(trs, rows) {
 // an IME composition in it.
 function looseEl(tag, child, used) {
   let el = child.parentNode;
-  if (el?.nodeName !== tag.toUpperCase() || !el.classList.contains('wg-loose') || used.has(el)) {
+  if (el?.nodeName !== tag.toUpperCase() || !el.classList.contains('tpw-loose') || used.has(el)) {
     el = child.ownerDocument.createElement(tag);
-    el.className = 'wg-loose';
+    el.className = 'tpw-loose';
   }
   used.add(el);
   return el;
@@ -442,7 +442,7 @@ function looseEl(tag, child, used) {
 const listTag = (kind) => (kind === ORDERED ? 'OL' : 'UL');
 
 // A run of consecutive list items becomes nested lists, one level per
-// indent step. A deeper list sits in a marker-less <li class="wg-nest">
+// indent step. A deeper list sits in a marker-less <li class="tpw-nest">
 // after its parent item rather than inside it, so every leaf element holds
 // only its own text and the position mapping never has to skip a sublist.
 // Ordered items get an explicit value, so numbering per level does not
@@ -489,9 +489,9 @@ function placeListRun(doc, items, used, pin, numbering) {
       }
       const nested = [];
       while (k < n && indentOf(items[k].attrs) > level) nested.push(build(level + 1, kindAt(level + 1)));
-      const wrap = reuse(nested, (c) => c.nodeName === 'LI' && c.classList.contains('wg-nest'), () => {
+      const wrap = reuse(nested, (c) => c.nodeName === 'LI' && c.classList.contains('tpw-nest'), () => {
         const li = doc.createElement('li');
-        li.className = 'wg-nest';
+        li.className = 'tpw-nest';
         // Or it would count as one more item.
         li.setAttribute('role', 'none');
         return li;
@@ -507,8 +507,8 @@ function placeListRun(doc, items, used, pin, numbering) {
     if (rtl) list.setAttribute('dir', 'rtl');
     else list.removeAttribute('dir');
     const tasks = kind === TASK;
-    if (list.classList.contains('wg-tasks') !== tasks) {
-      list.classList.toggle('wg-tasks', tasks);
+    if (list.classList.contains('tpw-tasks') !== tasks) {
+      list.classList.toggle('tpw-tasks', tasks);
       // Checkbox items are not listitems, so the list becomes a plain group.
       if (tasks) list.setAttribute('role', 'group');
       else list.removeAttribute('role');
@@ -601,17 +601,17 @@ function markCutLists(root, top) {
     while (list && /^[OU]L$/.test(list.nodeName)) {
       for (const li of list.children) if (!li.hasAttribute('role')) cut.add(li);
       const last = list[side];
-      list = last?.classList.contains('wg-nest') ? last[side] : null;
+      list = last?.classList.contains('tpw-nest') ? last[side] : null;
     }
   };
   top.forEach((el, i) => {
-    if (!el.classList.contains('wg-spacer')) return;
+    if (!el.classList.contains('tpw-spacer')) return;
     add(top[i - 1], 'lastElementChild');
     add(top[i + 1], 'firstElementChild');
   });
-  for (const li of root.wgCutItems ?? []) if (!cut.has(li)) li.removeAttribute('aria-setsize');
+  for (const li of root.tpwCutItems ?? []) if (!cut.has(li)) li.removeAttribute('aria-setsize');
   for (const li of cut) li.setAttribute('aria-setsize', '-1');
-  root.wgCutItems = cut;
+  root.tpwCutItems = cut;
 }
 
 export { BULLET, ORDERED };

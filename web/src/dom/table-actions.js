@@ -69,7 +69,7 @@ export function tableActions(view, shape = null) {
 // Moves the border after the column of the caret, or before the last one, for
 // who has no pointer to drag it with.
 function stepWidth(view, grid, cell, by) {
-  const cols = [...view.tableShape().el.wgColgroup.children].map((c) => c.getBoundingClientRect().width);
+  const cols = [...view.tableShape().el.tpwColgroup.children].map((c) => c.getBoundingClientRect().width);
   const right = cell.col + cell.colspan - 1;
   const last = right === cols.length - 1;
   const dx = by * 0.05 * cols.reduce((a, b) => a + b, 0);
@@ -91,7 +91,7 @@ export function tableMenuActions(view) {
     // The mock keeps no line in front of a table on its first one.
     { id: 'para-above', label: t('table.paraAbove'), disabled: view.model === 'newline' && grid.index === 0, run: beside(false) },
     { id: 'para-below', label: t('table.paraBelow'), run: beside(true) });
-  if (typeof view.editor.tableSetColumnWidths === 'function' && cell.colspan < grid.width && view.tableShape()?.el.wgRow.idx === grid.index) {
+  if (typeof view.editor.tableSetColumnWidths === 'function' && cell.colspan < grid.width && view.tableShape()?.el.tpwRow.idx === grid.index) {
     actions.push(
       { id: 'col-wider', label: t('table.wider'), run: () => stepWidth(view, grid, cell, 1) },
       { id: 'col-narrower', label: t('table.narrower'), run: () => stepWidth(view, grid, cell, -1) },

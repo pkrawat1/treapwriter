@@ -8,7 +8,7 @@ import { SAMPLE_IMAGE_LINE } from '../plugins/image-widget.js';
 import { MARK_BOLD, MARK_ITALIC, MARK_UNDERLINE, MARK_CODE } from '../canvas/layout.js';
 
 const SEED_LINES = [
-  [1, 'Wordgard DOM view'],
+  [1, 'Treapwriter DOM view'],
   [0, 'This page edits real DOM text over the Rust core. Some words are bold, some italic, some underlined and some are code.'],
   [2, 'Lists'],
   [9, 'Bullets group into one list'],

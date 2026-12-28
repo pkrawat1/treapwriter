@@ -47,7 +47,7 @@ export const MAX_INDENT = 8;
 // On a span around the no-break spaces the author typed. Copy writes
 // ordinary spaces that HTML would collapse as no-break ones too, and only
 // this tells them apart when our own HTML is pasted back.
-export const NBSP_ATTR = 'data-wg-nbsp';
+export const NBSP_ATTR = 'data-tpw-nbsp';
 
 export const isListKind = (k) => k === BULLET || k === ORDERED || k === TASK;
 export const isHeadingKind = (k) => k >= H1 && k <= H6;
@@ -118,11 +118,11 @@ export function cleanText(text) {
 
 // The address of an image that is on its way to the host's storage (see
 // dom/image-upload.js), which means something in a document only.
-export const UPLOAD_SCHEME = 'wg-upload:';
-export const UPLOAD_ATTR = 'data-wg-upload';
+export const UPLOAD_SCHEME = 'tpw-upload:';
+export const UPLOAD_ATTR = 'data-tpw-upload';
 
 export function uploadAddress(src) {
-  return typeof src === 'string' && /^wg-upload:[a-z0-9]+(_\d+)?$/.test(src) ? src : null;
+  return typeof src === 'string' && /^tpw-upload:[a-z0-9]+(_\d+)?$/.test(src) ? src : null;
 }
 
 // Alt text sits inside the `![alt](src)` pattern, which ends at the first
@@ -225,12 +225,12 @@ export function parseImageText(text) {
 // paragraph as a box with that name, which it moves, copies and deletes whole,
 // so a peer or a saved document that meets one loses nothing. In the IR it is a
 // paragraph with that text. The contents themselves are not kept anywhere: who
-// shows them reads them off the headings. `wg:toc-3` is of the first three
+// shows them reads them off the headings. `tpw:toc-3` is of the first three
 // levels, as a Word file can ask for.
-export const PAGE_BREAK = '![Page break](wg:page-break)';
-export const RULE = '![Horizontal line](wg:line)';
-export const contentsText = (levels = 6) => `![Table of contents](wg:toc${levels < 6 ? `-${levels}` : ''})`;
-const BREAK_RE = /^!\[[^\]]*\]\(wg:(page-break|line|toc(?:-([1-5]))?)(?:\s+=\d+)*\)$/;
+export const PAGE_BREAK = '![Page break](tpw:page-break)';
+export const RULE = '![Horizontal line](tpw:line)';
+export const contentsText = (levels = 6) => `![Table of contents](tpw:toc${levels < 6 ? `-${levels}` : ''})`;
+const BREAK_RE = /^!\[[^\]]*\]\(tpw:(page-break|line|toc(?:-([1-5]))?)(?:\s+=\d+)*\)$/;
 
 // 'page-break', 'line', 'toc' or null.
 export const breakIn = (text) => (text.startsWith('![') && BREAK_RE.exec(text)?.[1].replace(/-\d$/, '')) || null;

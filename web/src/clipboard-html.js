@@ -18,7 +18,7 @@ import { directionOf } from './text-direction.js';
 
 // Marks the HTML as ours, so a paste back in keeps fonts and sizes that a
 // foreign page's styling would otherwise smuggle in.
-export const WG_MARKER = '<meta name="generator" content="wordgard">';
+export const TPW_MARKER = '<meta name="generator" content="treapwriter">';
 
 const SOFT_BREAK_RE = new RegExp(SOFT_BREAK, 'g');
 
@@ -120,11 +120,11 @@ function runHtml(run, pre, shown) {
   return was ? `<span${was}>${html}</span>` : html;
 }
 
-// ` data-wg-was-<format>="value"` for each format in `attrs` that a
+// ` data-tpw-was-<format>="value"` for each format in `attrs` that a
 // suggestion changed (see dom/format-changes.js). HTML has no element for it.
 function wasHtml(attrs, isWas, valid) {
   const keys = Object.keys(attrs ?? {}).filter((key) => isWas(key) && valid(key, attrs[key]));
-  return keys.sort().map((key) => ` data-wg-${key}="${escapeAttr(attrs[key])}"`).join('');
+  return keys.sort().map((key) => ` data-tpw-${key}="${escapeAttr(attrs[key])}"`).join('');
 }
 
 // <ins> or <del> around `html` for the suggestion `value` (see
@@ -136,8 +136,8 @@ function suggestedHtml(tag, value, html, block = '') {
   const [, author, time] = value.split(':');
   const when = new Date(parseInt(time, 36));
   const date = Number.isNaN(when.getTime()) ? '' : ` datetime="${when.toISOString()}"`;
-  const what = block ? ` data-wg-block="${block}"` : '';
-  return `<${tag} data-wg-sug="${escapeAttr(value)}" data-author="${author}"${date}${what}>${html}</${tag}>`;
+  const what = block ? ` data-tpw-block="${block}"` : '';
+  return `<${tag} data-tpw-sug="${escapeAttr(value)}" data-author="${author}"${date}${what}>${html}</${tag}>`;
 }
 
 // What a block with suggestions of its own starts with: an empty <ins> for a
@@ -151,7 +151,7 @@ function blockMark({ sug, image }) {
   if (sug?.split) html += suggestedHtml('ins', sug.split, '', 'split');
   if (sug?.join) html += suggestedHtml('del', sug.join, '', 'join');
   const was = wasHtml(sug, blockWas, blockAttrValid);
-  if (was) html += `<span data-wg-block="format"${was}></span>`;
+  if (was) html += `<span data-tpw-block="format"${was}></span>`;
   return html;
 }
 
@@ -250,7 +250,7 @@ function itemOpen(block, inRtl) {
   let style = blockStyle(block.attrs, false, inlineText(block));
   if (inRtl && !/ dir="/.test(style)) style += ' dir="auto"';
   const start = block.attrs?.start;
-  if (block.kind === ORDERED && start && blockAttrValid('start', start)) style += ` data-wg-start="${start}"`;
+  if (block.kind === ORDERED && start && blockAttrValid('start', start)) style += ` data-tpw-start="${start}"`;
   style = idHtml(block) + style;
   if (block.kind !== TASK) return `<li${style}>`;
   // An item nobody has ticked has no `checked`, and one unticked again has
@@ -330,7 +330,7 @@ function quoteHtml(blocks, i) {
 const lineMarks = (sug) => sugAttrs(sug, ['ins', 'del']);
 
 function sugAttrs(sug, ops) {
-  return ops.map((op) => (suggestionValid(sug?.[op]) ? ` data-wg-${op}="${escapeAttr(sug[op])}"` : '')).join('');
+  return ops.map((op) => (suggestionValid(sug?.[op]) ? ` data-tpw-${op}="${escapeAttr(sug[op])}"` : '')).join('');
 }
 
 function tableHtml(table) {
@@ -387,7 +387,7 @@ function contentsHtml(b, own) {
     open = depth + 1;
     list += `<li>${id ? `<a href="#${escapeAttr(id)}">${escapeHtml(text)}</a>` : escapeHtml(text)}`;
   }
-  return `<nav data-wg-toc="${contentsLevels(blockText(b))}" aria-label="${escapeAttr(t('toc.label'))}"${own}>${list}${'</li></ul>'.repeat(open)}</nav>`;
+  return `<nav data-tpw-toc="${contentsLevels(blockText(b))}" aria-label="${escapeAttr(t('toc.label'))}"${own}>${list}${'</li></ul>'.repeat(open)}</nav>`;
 }
 
 function blocksHtml(blocks) {
@@ -464,7 +464,7 @@ export function irToHtml(blocks) {
 // What copy puts on the clipboard: the HTML plus the marker that says it
 // came from this editor.
 export function irToClipboardHtml(blocks) {
-  return WG_MARKER + withNotesHtml(blocks, false);
+  return TPW_MARKER + withNotesHtml(blocks, false);
 }
 
 // --- plain text

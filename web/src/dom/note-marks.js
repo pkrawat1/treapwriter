@@ -19,7 +19,7 @@ export class NoteMarks {
     this._drawn = null;
     this._seq = -1;
     this._any = false;
-    this.id = `wg-notes-${++made}`;
+    this.id = `tpw-notes-${++made}`;
     // The note added here last, and the undo step that added it.
     this._added = null;
     this._unlisten = this.index.listen(() => this.drew());
@@ -56,11 +56,11 @@ export class NoteMarks {
   // The element for one reference in the text.
   reference(id) {
     const el = this.view.doc.createElement('sup');
-    el.className = 'wg-noteref';
+    el.className = 'tpw-noteref';
     el.contentEditable = 'false';
-    el.dataset.wgAtom = 'note';
-    el.dataset.wgLen = '1';
-    el.dataset.wgText = REF;
+    el.dataset.tpwAtom = 'note';
+    el.dataset.tpwLen = '1';
+    el.dataset.tpwText = REF;
     el.dataset.note = id;
     el.setAttribute('role', 'doc-noteref');
     this._number(el);
@@ -74,7 +74,7 @@ export class NoteMarks {
     if (el.textContent !== label) el.textContent = label;
     const name = notes.has(id) ? nameOf(id, label) : t('note.missing', label);
     if (el.getAttribute('aria-label') !== name) el.setAttribute('aria-label', name);
-    el.classList.toggle('wg-noteref-bare', !notes.has(id));
+    el.classList.toggle('tpw-noteref-bare', !notes.has(id));
     // In text that can be edited the caret gets to it, and Tab writes a tab.
     if (this.view.readOnly) el.tabIndex = 0;
     else el.removeAttribute('tabindex');
@@ -92,7 +92,7 @@ export class NoteMarks {
     this._seq = view.shapeSeq;
     if (!shape.labels.size && !shape.notes.size && !this._any) return;
     this._any = shape.labels.size > 0 || shape.notes.size > 0;
-    if (renumber) for (const el of view.root.getElementsByClassName('wg-noteref')) this._number(el);
+    if (renumber) for (const el of view.root.getElementsByClassName('tpw-noteref')) this._number(el);
     let above = null;
     for (const row of view.leaves) {
       const id = noteOf(row);
@@ -104,11 +104,11 @@ export class NoteMarks {
   // `number` is for the first block of a note, `first` for the first note.
   _block(el, id, number, first, struck) {
     const state = id && `${id} ${number} ${first} ${struck}`;
-    if ((el.wgNote ?? null) === state) return;
-    el.wgNote = state;
-    el.classList.toggle('wg-note', Boolean(id));
-    el.classList.toggle('wg-note-first', first);
-    el.classList.toggle('wg-note-struck', struck);
+    if ((el.tpwNote ?? null) === state) return;
+    el.tpwNote = state;
+    el.classList.toggle('tpw-note', Boolean(id));
+    el.classList.toggle('tpw-note-first', first);
+    el.classList.toggle('tpw-note-struck', struck);
     if (number) el.dataset.noteNumber = number;
     else delete el.dataset.noteNumber;
     if (number && el.nodeName === 'P') {
@@ -124,7 +124,7 @@ export class NoteMarks {
   // the first place that refers to it. Returns a function that undoes it.
   mark() {
     const { view } = this;
-    const refs = [...view.root.getElementsByClassName('wg-noteref')];
+    const refs = [...view.root.getElementsByClassName('tpw-noteref')];
     if (!refs.length) return () => {};
     const undo = [];
     // What the links in the text lead to has an id already.
@@ -137,7 +137,7 @@ export class NoteMarks {
     };
     const link = (to, text) => {
       const a = view.doc.createElement('a');
-      a.className = 'wg-note-link';
+      a.className = 'tpw-note-link';
       a.href = `#${to}`;
       a.textContent = text;
       return a;
@@ -220,7 +220,7 @@ export function elementOf(view, { id, pos }) {
   const leaf = view.leaves.find((r) => pos >= r.start && pos < r.start + r.len);
   if (!leaf?.el) return null;
   const same = view.notes.index.refs(id).filter((r) => r.pos >= leaf.start && r.pos < pos).length;
-  return [...leaf.el.getElementsByClassName('wg-noteref')].filter((el) => el.dataset.note === id)[same] ?? null;
+  return [...leaf.el.getElementsByClassName('tpw-noteref')].filter((el) => el.dataset.note === id)[same] ?? null;
 }
 
 // Adds a footnote at the caret, or behind what is selected. In a note it goes
@@ -250,18 +250,18 @@ export function followNote(view) {
 // back. True when it was one.
 export function noteClick(view, e) {
   if (e.button !== 0 || e.shiftKey) return false;
-  const ref = e.target?.closest?.('.wg-noteref');
+  const ref = e.target?.closest?.('.tpw-noteref');
   // The click that ends a drag over the number selects it.
   const { anchor, head } = view.getSelection();
   if (ref && view.root.contains(ref)) return Math.abs(anchor - head) <= 1 && goToNote(view, ref.dataset.note);
-  const el = e.target?.closest?.('.wg-note[data-note-number]');
+  const el = e.target?.closest?.('.tpw-note[data-note-number]');
   if (!el || !view.root.contains(el) || anchor !== head) return false;
   const box = el.getBoundingClientRect();
   const style = getComputedStyle(el);
   // That of a list item is outside of it, and its own room is for its box.
   const room = el.nodeName === 'LI' ? 0 : parseFloat(style.paddingInlineStart) || 0;
   const inNumber = style.direction === 'rtl' ? e.clientX > box.right - room : e.clientX < box.left + room;
-  return inNumber && goToReference(view, noteId(el.wgRow?.attrs));
+  return inNumber && goToReference(view, noteId(el.tpwRow?.attrs));
 }
 
 // An arrow key over a number, or back to one that ends the line before: Firefox
@@ -294,7 +294,7 @@ export const noteKeymap = {
     'Shift-ArrowRight': (view) => stepOver(view, 1, true),
     // Tab leads to the references of a text that cannot be edited.
     Enter: (view, e) => {
-      const ref = view.readOnly && e?.target?.closest?.('.wg-noteref');
+      const ref = view.readOnly && e?.target?.closest?.('.tpw-noteref');
       return Boolean(ref) && goToNote(view, ref.dataset.note);
     },
   },

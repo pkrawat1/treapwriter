@@ -1,6 +1,6 @@
 // Page wiring for dom-collab.html: two or three DomViews side by side, each
 // with its own core, synced through the in-page Hub (simulated latency and
-// offline per client) or, with ?ws=<url>, through wordgard-server.
+// offline per client) or, with ?ws=<url>, through treapwriter-server.
 // Query options:
 //   ?clients=1..3   editors on this page (default 2)
 //   ?ws=<url>       use the server instead of the Hub (wasm backend only)
@@ -71,7 +71,7 @@ function log(text) {
 async function loadEditorClasses() {
   if (params.get('backend') === 'mock') {
     const mock = await import('../mock-editor.js');
-    return { WgEditor: mock.WgEditor, WgServer: mock.WgServer, name: 'mock' };
+    return { TpwEditor: mock.TpwEditor, TpwServer: mock.TpwServer, name: 'mock' };
   }
   const { loadBackend } = await import('../backend.js');
   return loadBackend();
@@ -80,10 +80,10 @@ async function loadEditorClasses() {
 function wsAuthor(i) {
   const fromQuery = Number(params.get('author'));
   if (Number.isInteger(fromQuery) && fromQuery > 0 && fromQuery < 65000) return fromQuery + i;
-  let base = Number(sessionStorage.getItem('wg-dom-collab-author'));
+  let base = Number(sessionStorage.getItem('tpw-dom-collab-author'));
   if (!Number.isInteger(base) || base < 4) {
     base = 4 + Math.floor(Math.random() * 60000);
-    sessionStorage.setItem('wg-dom-collab-author', String(base));
+    sessionStorage.setItem('tpw-dom-collab-author', String(base));
   }
   return base + i;
 }
@@ -108,8 +108,8 @@ function column(id, name, color, { latency }) {
       <span class="collab-mode"></span>
       <span class="client-status"></span>
     </header>
-    <div class="wg-toolbar wg-fmt-row"><div class="collab-fmt"></div></div>
-    <div class="wg-stage"><div class="wg-scroller"><div class="wg-page"><div class="editor"></div></div></div></div>`;
+    <div class="tpw-toolbar tpw-fmt-row"><div class="collab-fmt"></div></div>
+    <div class="tpw-stage"><div class="tpw-scroller"><div class="tpw-page"><div class="editor"></div></div></div></div>`;
   const chip = section.querySelector('.author-chip');
   chip.textContent = name;
   // Opaque, so that a dark header does not dim it behind its dark text.
@@ -127,9 +127,9 @@ function column(id, name, color, { latency }) {
   return {
     section,
     editorEl,
-    page: section.querySelector('.wg-page'),
-    stage: section.querySelector('.wg-stage'),
-    scroller: section.querySelector('.wg-scroller'),
+    page: section.querySelector('.tpw-page'),
+    stage: section.querySelector('.tpw-stage'),
+    scroller: section.querySelector('.tpw-scroller'),
     latency: section.querySelector('input[type=range]'),
     latencyVal: section.querySelector('.latency-val'),
     fmtHost: section.querySelector('.collab-fmt'),
@@ -209,7 +209,7 @@ function mountView(client, extra = {}) {
     client.comments = new Comments({ user: { id: client.userId ?? client.id, name: client.name } });
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'wg-comment-btn';
+    btn.className = 'tpw-comment-btn';
     btn.textContent = 'Comment';
     btn.title = 'Comment on the selection (Ctrl/Cmd+Alt+M)';
     client.ui.fmtHost.appendChild(btn);
@@ -232,7 +232,7 @@ function mountView(client, extra = {}) {
 }
 
 async function main() {
-  const { WgEditor, WgServer, name: backend } = await loadEditorClasses();
+  const { TpwEditor, TpwServer, name: backend } = await loadEditorClasses();
   $('backend-badge').textContent = `backend: ${backend}`;
   $('backend-badge').classList.add(backend);
   const useWs = Boolean(wsUrl);
@@ -244,10 +244,10 @@ async function main() {
   }
   const clients = new Map();
   const api = { backend, mode: useWs ? 'ws' : 'hub', clients, ready: false };
-  window.wgc = api;
+  window.tpwc = api;
 
-  if (useWs) setupWs({ WgEditor, clients, api });
-  else setupHub({ WgEditor, WgServer, clients, api });
+  if (useWs) setupWs({ TpwEditor, clients, api });
+  else setupHub({ TpwEditor, TpwServer, clients, api });
 
   for (const c of clients.values()) {
     c.ui.offlineBtn.addEventListener('click', () => api.setOffline(c.id, !c.offline));
@@ -305,10 +305,10 @@ async function main() {
 
 // --- in-page hub ------------------------------------------------------------
 
-function setupHub({ WgEditor, WgServer, clients, api }) {
-  const shadow = new WgEditor();
+function setupHub({ TpwEditor, TpwServer, clients, api }) {
+  const shadow = new TpwEditor();
   shadow.load(SEED, 0);
-  const hub = new Hub(WgServer, { shadow });
+  const hub = new Hub(TpwServer, { shadow });
   api.hub = hub;
   hub.onEvent = (ev) => {
     if (ev.type === 'stale') log(`${ev.client} raced another edit (v${ev.clientVersion}, server v${ev.serverVersion}); rebasing`);
@@ -394,7 +394,7 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
     getAuthor(author);
     setAuthorName(author, NAMES[i]);
     const color = authorColor(author);
-    const editor = new WgEditor();
+    const editor = new TpwEditor();
     editor.load(SEED, 0);
     const client = {
       id,
@@ -470,9 +470,9 @@ function setupHub({ WgEditor, WgServer, clients, api }) {
   };
 }
 
-// --- wordgard-server over WebSocket ------------------------------------------
+// --- treapwriter-server over WebSocket ------------------------------------------
 
-function setupWs({ WgEditor, clients, api }) {
+function setupWs({ TpwEditor, clients, api }) {
   api.serverVersion = () => Math.max(0, ...[...clients.values()].map((c) => c.editor.collabVersion()));
   api.quiescent = () => [...clients.values()].every((c) => c.transport.isQuiescent());
   let serverHash = null;
@@ -497,7 +497,7 @@ function setupWs({ WgEditor, clients, api }) {
     setAuthorName(author, name);
     const color = authorColor(author);
     const id = `c${i}`;
-    const editor = new WgEditor();
+    const editor = new TpwEditor();
     // `id` names a column of this page; the user is someone in the document.
     const client = { id, userId: `u${author}`, name, author, color, editor, offline: false, ui: column(id, name, color, { latency: false }) };
     const putCommentsBack = (copy) => restoreComments(copy, client.comments.store, (op) => client.transport.sendComment(op));

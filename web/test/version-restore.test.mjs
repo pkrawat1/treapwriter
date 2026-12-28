@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { backends } from './dom-backends.mjs';
-import { WgServer as MockServer } from '../src/mock-editor.js';
+import { TpwServer as MockServer } from '../src/mock-editor.js';
 import { compareDocs } from '../src/version-diff.js';
 import { applyRestore, planRestore } from '../src/version-restore.js';
 import { withUndoGroup } from '../src/undo-group.js';
@@ -11,8 +11,8 @@ import { drain } from '../src/dom/sliced.js';
 import { H1, IMAGE, P, TABLE, edited, p, random, randomDoc, run, table } from './random-docs.mjs';
 
 const isAtom = (block) => block.kind === IMAGE;
-const open = (WgEditor, blocks) => {
-  const ed = new WgEditor();
+const open = (TpwEditor, blocks) => {
+  const ed = new TpwEditor();
   ed.fromJSON({ v: 1, blocks });
   return ed;
 };
@@ -32,16 +32,16 @@ const differs = (was, now) => {
 };
 const text = (ed) => ed.blocks(0, ed.blockCount()).map((b) => b.text).join('|');
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   describe(`going back (${name})`, () => {
     test('any document becomes any other, in one step to undo', () => {
       const opts = { lines: name === 'mock' ? 1 : 2 };
       for (let seed = 1; seed <= 400; seed++) {
         const next = random(seed * 104729);
         // As the editor writes them.
-        const then = blocksOf(open(WgEditor, randomDoc(next, 1 + next(10), opts)));
-        const now = blocksOf(open(WgEditor, next(6) ? edited(then, next, opts) : randomDoc(next, 1 + next(10), opts)));
-        const ed = open(WgEditor, now);
+        const then = blocksOf(open(TpwEditor, randomDoc(next, 1 + next(10), opts)));
+        const now = blocksOf(open(TpwEditor, next(6) ? edited(then, next, opts) : randomDoc(next, 1 + next(10), opts)));
+        const ed = open(TpwEditor, now);
         const hash = ed.docHash();
         const todo = restore(ed, then);
         const said = `seed ${seed}`;
@@ -57,7 +57,7 @@ for (const { name, WgEditor } of backends) {
     test('only what differs is touched', () => {
       const long = 'A paragraph with quite a few words in it that stay as they are';
       const then = [p('Title', { kind: H1 }), p(long), p('last')];
-      const ed = open(WgEditor, [p('Title', { kind: H1 }), p(long.replace('quite', 'not')), p('added'), p('last')]);
+      const ed = open(TpwEditor, [p('Title', { kind: H1 }), p(long.replace('quite', 'not')), p('added'), p('last')]);
       const at = (word) => ed.blocks(0, 9).map((b) => (b.text.includes(word) ? b.pos + b.text.indexOf(word) : null)).find((x) => x !== null);
       const [few, last] = [at('few'), at('last')];
       const seq = ed.changeSeq();
@@ -70,7 +70,7 @@ for (const { name, WgEditor } of backends) {
 
     test('thousands of differences are fewer edits', () => {
       const all = (word) => Array.from({ length: name === 'mock' ? 800 : 4000 }, (_, i) => p(i % 3 ? `same ${i}` : `the ${word} of paragraph ${i} here`));
-      const ed = open(WgEditor, all('end'));
+      const ed = open(TpwEditor, all('end'));
       const { ops } = restore(ed, all('start'));
       assert.ok(ops.length <= 600, `${ops.length} edits`);
       assert.equal(differs(all('start'), blocksOf(ed)), null);
@@ -79,7 +79,7 @@ for (const { name, WgEditor } of backends) {
     test('comments made since stay, those that come back are the ones still known', () => {
       const marked = (t, id) => run(t, { attrs: { comment: id } });
       const then = [p('stays the same'), { ...p(''), runs: [run('Here '), marked('is', 'old'), run(' and '), marked('was', 'old gone'), run(' a comment')] }];
-      const ed = open(WgEditor, [{ ...p(''), runs: [run('stays '), marked('the', 'new'), run(' same')] }, p('nothing like it')]);
+      const ed = open(TpwEditor, [{ ...p(''), runs: [run('stays '), marked('the', 'new'), run(' same')] }, p('nothing like it')]);
       restore(ed, then, { keeps: (id) => id !== 'gone' });
       const found = blocksOf(ed).flatMap((b) => b.runs).filter((r) => r.attrs?.comment).map((r) => [r.text, r.attrs.comment]);
       assert.deepEqual(found, [['the', 'new'], ['is', 'old'], ['was', 'old']]);
@@ -87,7 +87,7 @@ for (const { name, WgEditor } of backends) {
 
     test('a cell is changed in its table', () => {
       const then = table([['a', 'b'], ['c', 'four words are here']]);
-      const ed = open(WgEditor, table([['a', 'b'], ['c', 'four words were here']]));
+      const ed = open(TpwEditor, table([['a', 'b'], ['c', 'four words were here']]));
       const todo = restore(ed, then);
       assert.ok(todo.ops[0].leaves);
       assert.equal(differs(then, blocksOf(ed)), null);
@@ -96,19 +96,19 @@ for (const { name, WgEditor } of backends) {
 
     test('what was suggested is suggested again', () => {
       const then = [{ ...p(''), runs: [run('Some words '), run('put in', { attrs: { ins: 'a:7:k' } }), run(' and '), run('struck', { attrs: { del: 'b:7:k' } })] }, p('split', { attrs: { split: 'c:7:k' } })];
-      const ed = open(WgEditor, [p('Some words put in and '), p('split')]);
+      const ed = open(TpwEditor, [p('Some words put in and '), p('split')]);
       restore(ed, then);
       assert.equal(differs(then, blocksOf(ed)), null);
     });
 
     test('what a peer types at that moment stays, whoever is heard first', () => {
-      const Server = name === 'mock' ? MockServer : createRequire(import.meta.url)('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js').WgServer;
+      const Server = name === 'mock' ? MockServer : createRequire(import.meta.url)('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js').TpwServer;
       // The mock does not merge edits of tables.
       const cells = name === 'mock' ? [] : table([['a cell that goes', 'b']]);
       const now = [p('stays'), p('a line that is edited here'), p('goes away'), ...cells, p('end')];
       const then = [p('stays'), p('a line that was edited here'), p('end')];
       for (const first of [0, 1]) {
-        const people = [open(WgEditor, now), open(WgEditor, now)];
+        const people = [open(TpwEditor, now), open(TpwEditor, now)];
         const server = new Server();
         const sync = (ed) => {
           for (;;) {
@@ -134,11 +134,11 @@ for (const { name, WgEditor } of backends) {
 
     // The mock has no rule for it (see its noteOnce).
     test('two who go back at the same moment have it once', { skip: name === 'mock' }, () => {
-      const Server = createRequire(import.meta.url)('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js').WgServer;
+      const Server = createRequire(import.meta.url)('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js').TpwServer;
       const now = [p('stays'), p('a line that is edited here'), p('goes away'), ...table([['a', 'b']]), p('end')];
       const then = [p('stays'), p('a line that was edited here'), p('comes back'), ...table([['a', 'b'], ['c', 'd']]), p('end'), p('and more')];
       for (const typing of [false, true]) {
-        const people = [open(WgEditor, now), open(WgEditor, now), open(WgEditor, now)];
+        const people = [open(TpwEditor, now), open(TpwEditor, now), open(TpwEditor, now)];
         const server = new Server();
         const hear = (ed) => server.changesSince(ed.collabVersion()).forEach((batch) => ed.collabReceive(batch, false, []));
         const send = (ed) => {
@@ -170,16 +170,16 @@ for (const { name, WgEditor } of backends) {
         assert.equal(differs(typing ? blocksOf(people[2]) : then, blocksOf(people[0])), null, said);
         people[0].undo();
         for (let i = 0; i < 3; i++) people.forEach((ed) => (hear(ed), send(ed)));
-        assert.equal(text(people[1]).replace('<typed>', ''), text(open(WgEditor, now)), `${said}, undone by the one whose it is`);
+        assert.equal(text(people[1]).replace('<typed>', ''), text(open(TpwEditor, now)), `${said}, undone by the one whose it is`);
       }
     });
 
     // Against a room in which only one of them does, with the same typing,
     // undos and redos after it.
     test('two who go back at the same moment are as one who does, whatever comes after', { skip: name === 'mock' }, () => {
-      const Server = createRequire(import.meta.url)('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js').WgServer;
+      const Server = createRequire(import.meta.url)('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js').TpwServer;
       const room = (now, then, both, seed) => {
-        const people = [open(WgEditor, now), open(WgEditor, now), open(WgEditor, now)];
+        const people = [open(TpwEditor, now), open(TpwEditor, now), open(TpwEditor, now)];
         const server = new Server();
         const hear = (ed) => server.changesSince(ed.collabVersion()).forEach((batch) => ed.collabReceive(batch, false, []));
         const send = (ed) => {
@@ -228,34 +228,34 @@ for (const { name, WgEditor } of backends) {
       };
       for (let seed = 1; seed <= 30; seed++) {
         const next = random(seed * 7919);
-        const then = blocksOf(open(WgEditor, randomDoc(next, 1 + next(12), { lines: 2 })));
-        const now = blocksOf(open(WgEditor, next(6) ? edited(then, next, { lines: 2 }) : randomDoc(next, 1 + next(10), { lines: 2 })));
-        if (seed % 2) now[0].attrs = { ...now[0].attrs, 'x-wg-page-size': 'A5' };
-        if (!plan(open(WgEditor, now), then)) continue;
+        const then = blocksOf(open(TpwEditor, randomDoc(next, 1 + next(12), { lines: 2 })));
+        const now = blocksOf(open(TpwEditor, next(6) ? edited(then, next, { lines: 2 }) : randomDoc(next, 1 + next(10), { lines: 2 })));
+        if (seed % 2) now[0].attrs = { ...now[0].attrs, 'x-tpw-page-size': 'A5' };
+        if (!plan(open(TpwEditor, now), then)) continue;
         const [two, one] = [room(now, then, true, seed), room(now, then, false, seed)];
         two.forEach((state, i) => assert.equal(state, one[i], `seed ${seed}, after ${i}`));
       }
     });
 
     test('the page setup comes back, on whatever is first', () => {
-      const keys = { 'x-wg-page-size': 'a4', 'x-wg-page-hl': 'Draft' };
+      const keys = { 'x-tpw-page-size': 'a4', 'x-tpw-page-hl': 'Draft' };
       const then = [p('old first', { attrs: keys }), p('same')];
-      for (const attrs of [{}, { 'x-wg-page-size': 'letter', 'x-wg-page-fl': 'x' }, keys]) {
-        const ed = open(WgEditor, [p('unlike anything', { attrs }), p('same')]);
+      for (const attrs of [{}, { 'x-tpw-page-size': 'letter', 'x-tpw-page-fl': 'x' }, keys]) {
+        const ed = open(TpwEditor, [p('unlike anything', { attrs }), p('same')]);
         restore(ed, then);
         assert.deepEqual({ ...ed.pageSetup() }, keys, JSON.stringify(attrs));
         assert.equal(text(ed), 'old first|same');
         ed.undo();
         assert.deepEqual({ ...ed.pageSetup() }, attrs, `${JSON.stringify(attrs)}, undone`);
       }
-      const bare = open(WgEditor, [p('a', { attrs: keys })]);
+      const bare = open(TpwEditor, [p('a', { attrs: keys })]);
       restore(bare, [p('a', { attrs: { align: 'center' } })]);
       assert.deepEqual([{ ...bare.pageSetup() }, { ...bare.blockAttrs(0) }], [{}, { align: 'center' }]);
     });
 
     test('kinds and formats of a paragraph that keeps its words', () => {
       const then = [p('One thing', { kind: H1, attrs: { align: 'center' } }), { ...p(''), runs: [run('Two '), run('bold', { marks: 1 })] }, p('three', { kind: 14, attrs: { checked: 'true', indent: '1' } })];
-      const ed = open(WgEditor, [p('One thing', { kind: P, attrs: { dir: 'rtl' } }), p('Two bold', { kind: 7 }), p('three', { kind: 10, attrs: { start: '4' } })]);
+      const ed = open(TpwEditor, [p('One thing', { kind: P, attrs: { dir: 'rtl' } }), p('Two bold', { kind: 7 }), p('three', { kind: 10, attrs: { start: '4' } })]);
       const todo = restore(ed, then);
       assert.ok(todo.ops.every((op) => op.leaves));
       assert.equal(differs(then, blocksOf(ed)), null);

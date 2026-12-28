@@ -92,7 +92,7 @@ export class Comments {
     this.doc = doc;
     this.page = view.root.parentElement;
     this.scroller = view.scroller;
-    this.panel = el(doc, 'aside', 'wg-comments');
+    this.panel = el(doc, 'aside', 'tpw-comments');
     this.panel.setAttribute('contenteditable', 'false');
     this.panel.setAttribute('aria-label', t('comments.label'));
     this.panel.hidden = true;
@@ -100,7 +100,7 @@ export class Comments {
     this._margin = new MarginCards(this.page, { gap: GAP, moved: (tops) => this._moved(tops), dropped: () => this.setActive(null) });
     this._margin.hold(this.panel, () => this._schedule());
     this._unhooks.push(() => this._margin.remove());
-    this.toggle = el(doc, 'button', 'wg-cc-toggle');
+    this.toggle = el(doc, 'button', 'tpw-cc-toggle');
     this.toggle.type = 'button';
     this.toggle.addEventListener('click', () => {
       this.showResolved = !this.showResolved;
@@ -109,7 +109,7 @@ export class Comments {
     this.panel.appendChild(this.toggle);
     this.composer = this._buildComposer();
 
-    this._unhooks.push(view.highlights.define({ 'comment-pending': 'background:var(--wg-comment-pending,rgba(26,86,219,.22))' }, { screen: true }));
+    this._unhooks.push(view.highlights.define({ 'comment-pending': 'background:var(--tpw-comment-pending,rgba(26,86,219,.22))' }, { screen: true }));
     const hook = (name, fn) => this._unhooks.push(addHook(view, name, fn));
     hook('onChange', (ev) => {
       if (this.pending && ev?.kind !== 'comment' && !ev?.remote) this._followPending();
@@ -154,7 +154,7 @@ export class Comments {
       }
     };
     const click = (e) => {
-      const span = e.target.closest?.('.wg-comment-on');
+      const span = e.target.closest?.('.tpw-comment-on');
       if (span) this.setActive(this._pickId(span));
     };
     view.root.addEventListener('keydown', keydown);
@@ -207,7 +207,7 @@ export class Comments {
     this.panel?.remove();
     this.cards.clear();
     this._clearPendingHighlight();
-    this.scroller?.classList.remove('wg-has-comments');
+    this.scroller?.classList.remove('tpw-has-comments');
     if (this._raf) this.doc.defaultView.cancelAnimationFrame(this._raf);
     this._raf = 0;
     this.index?.dispose();
@@ -460,7 +460,7 @@ export class Comments {
   }
 
   _spanFor(id) {
-    for (const s of this.view.root.querySelectorAll('.wg-comment')) {
+    for (const s of this.view.root.querySelectorAll('.tpw-comment')) {
       if (commentIds(s.dataset.comment).includes(id)) return s;
     }
     return null;
@@ -519,11 +519,11 @@ export class Comments {
   // active one more strongly; unknown, resolved and deleted ids draw nothing.
   _paintSpans() {
     if (!this.view) return;
-    for (const s of this.view.root.querySelectorAll('.wg-comment')) {
+    for (const s of this.view.root.querySelectorAll('.tpw-comment')) {
       const ids = commentIds(s.dataset.comment);
       const on = ids.some((id) => this._shown(id) && !this.store.get(id).resolved);
-      s.classList.toggle('wg-comment-on', on);
-      s.classList.toggle('wg-comment-active', on && ids.includes(this.active));
+      s.classList.toggle('tpw-comment-on', on);
+      s.classList.toggle('tpw-comment-active', on && ids.includes(this.active));
     }
   }
 
@@ -591,7 +591,7 @@ export class Comments {
     this.toggle.textContent = this.showResolved ? t('comments.hideResolved') : t('comments.showResolved', resolvedCount);
     const left = written && !shown.some((t) => t.id === written) ? this.cards.get(written).item : null;
     this.panel.hidden = !shown.length && !left && !this.pending && !resolvedCount;
-    this.scroller?.classList.toggle('wg-has-comments', !this.panel.hidden);
+    this.scroller?.classList.toggle('tpw-has-comments', !this.panel.hidden);
     if (this.active && this.active !== left?.id && !shown.some((t) => t.id === this.active)) this.active = null;
     if (this.panel.hidden) {
       for (const c of this.cards.values()) c.el.remove();
@@ -604,7 +604,7 @@ export class Comments {
     const pageTop = this.page.getBoundingClientRect().top;
     // Top and bottom of every rendered anchor.
     const spans = new Map();
-    for (const s of view.root.querySelectorAll('.wg-comment')) {
+    for (const s of view.root.querySelectorAll('.tpw-comment')) {
       const r = s.getBoundingClientRect();
       for (const id of commentIds(s.dataset.comment)) {
         const seen = spans.get(id);
@@ -640,7 +640,7 @@ export class Comments {
       const box = a ? { y: a.top - pageTop, bottom: (rectAt(to) ?? a).bottom - pageTop } : boxOf(NEW_ID, { idx: view.editor.blockAt(from) });
       if (box) items.push({ id: NEW_ID, ...box, at: from });
     }
-    const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--wg-comments-over').trim() === '1';
+    const over = this.doc.defaultView.getComputedStyle(this.panel).getPropertyValue('--tpw-comments-over').trim() === '1';
     this._margin.setFloor(resolvedCount && !over ? this.toggle.offsetHeight + GAP : 0);
     if (over) {
       items = items.filter((it) => it.id === (this.pending ? NEW_ID : this.active));
@@ -672,7 +672,7 @@ export class Comments {
         if (card.grow) this._grow(card.reply);
         card.grow = false;
         card.el.style.top = `${Math.round(top)}px`;
-        if (it.id !== NEW_ID) card.el.classList.toggle('wg-active', it.id === this.active);
+        if (it.id !== NEW_ID) card.el.classList.toggle('tpw-active', it.id === this.active);
         const measured = card.el.offsetHeight;
         if (measured && measured !== this.heights.get(it.id)) {
           this.heights.set(it.id, measured);
@@ -726,7 +726,7 @@ export class Comments {
     const at = [...card.el.querySelectorAll('button')].indexOf(active);
     while (card.el.firstChild !== card.form) card.el.firstChild.remove();
     card.form.before(...this._cardParts(thread));
-    card.el.classList.toggle('wg-resolved', Boolean(thread.resolved));
+    card.el.classList.toggle('tpw-resolved', Boolean(thread.resolved));
     card.el.setAttribute('aria-label', `${t('comments.by', thread.author.name)}: ${thread.text}`);
     if (at >= 0 && activeBy(this.panel) !== active) {
       // The same button, unless it does something else now.
@@ -739,11 +739,11 @@ export class Comments {
   // What a card shows of its thread, above the form for a reply.
   _cardParts(thread) {
     const doc = this.doc;
-    const head = el(doc, 'div', 'wg-cc-head');
-    const by = el(doc, 'span', 'wg-cc-by');
-    by.append(el(doc, 'span', 'wg-cc-author', thread.author.name), el(doc, 'time', 'wg-cc-time', fmtTime(thread.time)));
+    const head = el(doc, 'div', 'tpw-cc-head');
+    const by = el(doc, 'span', 'tpw-cc-by');
+    by.append(el(doc, 'span', 'tpw-cc-author', thread.author.name), el(doc, 'time', 'tpw-cc-time', fmtTime(thread.time)));
     head.append(by);
-    const actions = el(doc, 'span', 'wg-cc-actions');
+    const actions = el(doc, 'span', 'tpw-cc-actions');
     const act = (cls, label, fn) => {
       const b = el(doc, 'button', cls, label);
       b.type = 'button';
@@ -755,23 +755,23 @@ export class Comments {
       });
       actions.appendChild(b);
     };
-    if (!this.fixed) act('wg-cc-resolve', t(thread.resolved ? 'comments.reopen' : 'comments.resolve'), () => this.resolve(thread.id, !thread.resolved));
+    if (!this.fixed) act('tpw-cc-resolve', t(thread.resolved ? 'comments.reopen' : 'comments.resolve'), () => this.resolve(thread.id, !thread.resolved));
     // Deleting takes the highlight out of the document.
-    if (!this.view.readOnly) act('wg-cc-delete', t('comments.delete'), () => this.remove(thread.id));
+    if (!this.view.readOnly) act('tpw-cc-delete', t('comments.delete'), () => this.remove(thread.id));
     head.appendChild(actions);
     const parts = [head];
     const quote = this.anchors.get(thread.id)?.quote;
-    if (quote) parts.push(el(doc, 'blockquote', 'wg-cc-quote', quote));
-    parts.push(el(doc, 'div', 'wg-cc-body', thread.text));
+    if (quote) parts.push(el(doc, 'blockquote', 'tpw-cc-quote', quote));
+    parts.push(el(doc, 'div', 'tpw-cc-body', thread.text));
     for (const r of thread.replies) {
-      const rep = el(doc, 'div', 'wg-cc-reply');
-      const rh = el(doc, 'div', 'wg-cc-head');
-      rh.append(el(doc, 'span', 'wg-cc-author', r.author.name), el(doc, 'time', 'wg-cc-time', fmtTime(r.time)));
-      rep.append(rh, el(doc, 'div', 'wg-cc-body', r.text));
+      const rep = el(doc, 'div', 'tpw-cc-reply');
+      const rh = el(doc, 'div', 'tpw-cc-head');
+      rh.append(el(doc, 'span', 'tpw-cc-author', r.author.name), el(doc, 'time', 'tpw-cc-time', fmtTime(r.time)));
+      rep.append(rh, el(doc, 'div', 'tpw-cc-body', r.text));
       parts.push(rep);
     }
     if (!this.anchors.has(thread.id)) {
-      const gone = el(doc, 'div', 'wg-cc-note', t('comments.wordsGone'));
+      const gone = el(doc, 'div', 'tpw-cc-note', t('comments.wordsGone'));
       gone.setAttribute('role', 'alert');
       parts.push(gone);
     }
@@ -780,16 +780,16 @@ export class Comments {
 
   _newCard(id) {
     const doc = this.doc;
-    const root = el(doc, 'div', 'wg-comment-card');
+    const root = el(doc, 'div', 'tpw-comment-card');
     root.dataset.thread = id;
     root.setAttribute('role', 'group');
-    const form = el(doc, 'form', 'wg-cc-replyform');
+    const form = el(doc, 'form', 'tpw-cc-replyform');
     form.hidden = this.fixed;
-    const reply = el(doc, 'textarea', 'wg-cc-reply-input');
+    const reply = el(doc, 'textarea', 'tpw-cc-reply-input');
     reply.rows = 1;
     reply.placeholder = t('comments.reply');
     reply.setAttribute('aria-label', t('comments.reply'));
-    const send = el(doc, 'button', 'wg-cc-reply-send', t('comments.reply'));
+    const send = el(doc, 'button', 'tpw-cc-reply-send', t('comments.reply'));
     send.type = 'submit';
     form.append(reply, send);
     form.addEventListener('submit', (e) => {
@@ -872,20 +872,20 @@ export class Comments {
 
   _buildComposer() {
     const doc = this.doc;
-    const root = el(doc, 'form', 'wg-comment-card wg-comment-composer');
+    const root = el(doc, 'form', 'tpw-comment-card tpw-comment-composer');
     root.setAttribute('aria-label', t('comments.new'));
-    const text = el(doc, 'textarea', 'wg-cc-new');
+    const text = el(doc, 'textarea', 'tpw-cc-new');
     text.rows = 2;
     text.placeholder = t('comments.comment');
     text.setAttribute('aria-label', t('comments.comment'));
-    const row = el(doc, 'div', 'wg-cc-row');
-    const ok = el(doc, 'button', 'wg-cc-submit', t('comments.comment'));
+    const row = el(doc, 'div', 'tpw-cc-row');
+    const ok = el(doc, 'button', 'tpw-cc-submit', t('comments.comment'));
     ok.type = 'submit';
     this.composerSend = ok;
-    const no = el(doc, 'button', 'wg-cc-cancel', t('comments.cancel'));
+    const no = el(doc, 'button', 'tpw-cc-cancel', t('comments.cancel'));
     no.type = 'button';
     row.append(ok, no);
-    const note = el(doc, 'div', 'wg-cc-note');
+    const note = el(doc, 'div', 'tpw-cc-note');
     note.setAttribute('role', 'alert');
     this.composerNote = note;
     root.append(text, note, row);

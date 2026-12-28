@@ -208,7 +208,7 @@ WASM backend. Env: macOS 26.5.2 (Darwin 25.5.0), Chromium-based automated browse
 **Keystroke MISS is core-side, not the canvas renderer**: `lastApplyMicros` wraps only
 `editor.applyEdit()` (`view.js:761`); `lastRenderMs` (the paint) stays 1–4ms regardless
 of doc size, so the renderer meets its half of the budget on its own. Root cause:
-`BlockTree::rebase_replace` (`crates/wordgard-core/src/block_tree.rs:128`) rebuilds its
+`BlockTree::rebase_replace` (`crates/treapwriter-core/src/block_tree.rs:128`) rebuilds its
 entire `BTreeMap` on every edit — O(block count) — a documented stage-1 tradeoff
 ("flagged as the obvious next perf lane," block_tree.rs:12-14) predating this plan. Not
 a surgical fix; tracked as a future core block-tree redesign, not this task's scope.

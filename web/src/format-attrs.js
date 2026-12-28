@@ -1,5 +1,5 @@
 // Valued inline marks and block attributes: the keys the editor accepts and
-// the value rules, mirroring wordgard-core's marks::attr and block::attr so
+// the value rules, mirroring treapwriter-core's marks::attr and block::attr so
 // the mock editor and any UI reject exactly what the core rejects.
 
 export const MARK_ATTR_KEYS = ['link', 'color', 'highlight', 'font', 'size', 'comment', 'ins', 'del'];
@@ -10,7 +10,7 @@ export const BLOCK_ATTR_KEYS = [
   'page', 'section',
 ];
 
-// Longest `page` value in bytes, as in wordgard-core's block::attr.
+// Longest `page` value in bytes, as in treapwriter-core's block::attr.
 export const MAX_PAGE = 4 << 20;
 
 const utf8 = new TextEncoder();
@@ -26,7 +26,7 @@ export function isOpenAttr(key) {
 // On what is different in a comparison of two versions, a document that is
 // only looked at: `<what>-<author>-<number of the change>`. What is one of ins,
 // del, fmt, mov (it came here from elsewhere) and off (it was here).
-export const DIFF_KEY = 'x-wg-diff';
+export const DIFF_KEY = 'x-tpw-diff';
 
 const openAttrValid = (value) => byteLen(value) <= 256 && !CONTROL.test(value);
 
@@ -162,7 +162,7 @@ export function markAttrAllowed(key, value) {
 // off; a new task item starts unchecked and a new ordered item counts on;
 // table geometry stays on its container. A note of several paragraphs is one
 // note (see notes.js).
-const CARRIED = ['x-wg-note', 'indent', 'align', 'lang', 'lineheight', 'spacebefore', 'spaceafter', 'dir'];
+const CARRIED = ['x-tpw-note', 'indent', 'align', 'lang', 'lineheight', 'spacebefore', 'spaceafter', 'dir'];
 
 export function carriesOnSplit(key) {
   return CARRIED.includes(key);
@@ -174,10 +174,10 @@ export const PAGE_SETUP_KEYS = [
   'size', 'turn', 'margins', 'first', 'start',
   'hl', 'hm', 'hr', 'fl', 'fm', 'fr',
   'hl1', 'hm1', 'hr1', 'fl1', 'fm1', 'fr1',
-].map((name) => `x-wg-page-${name}`);
+].map((name) => `x-tpw-page-${name}`);
 export const OF_DOCUMENT = ['page', ...PAGE_SETUP_KEYS];
 
-export const isOfDocument = (key) => key === 'page' || (key.startsWith('x-wg-page-') && PAGE_SETUP_KEYS.includes(key));
+export const isOfDocument = (key) => key === 'page' || (key.startsWith('x-tpw-page-') && PAGE_SETUP_KEYS.includes(key));
 
 export function blockAttrValid(key, value) {
   if (typeof value !== 'string') return false;

@@ -4,16 +4,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { backends } from './dom-backends.mjs';
-import { WgServer as MockServer } from '../src/mock-editor.js';
+import { TpwServer as MockServer } from '../src/mock-editor.js';
 
 const serverOf = (name) => (name === 'mock' ? MockServer
-  : createRequire(import.meta.url)('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js').WgServer);
+  : createRequire(import.meta.url)('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js').TpwServer);
 
-const IMAGE = '![shot](wg-upload:1abc =10x20)';
+const IMAGE = '![shot](tpw-upload:1abc =10x20)';
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   function pair(text) {
-    const people = [new WgEditor(), new WgEditor()];
+    const people = [new TpwEditor(), new TpwEditor()];
     for (const e of people) e.load(text, 0);
     const server = new (serverOf(name))();
     let time = 0;
@@ -47,7 +47,7 @@ for (const { name, WgEditor } of backends) {
   }
 
   test(`${name}: what someone puts into an image goes with the image a peer deletes`, () => {
-    const edits = [['wg-upload:1abc', 'https://x.y/a.png'], ['shot', 'My cat'], ['=10x20', '=5x10'], ['20)', '200)']];
+    const edits = [['tpw-upload:1abc', 'https://x.y/a.png'], ['shot', 'My cat'], ['=10x20', '=5x10'], ['20)', '200)']];
     for (const [from, to] of edits) {
       for (const first of [0, 1]) {
         const n = pair(`one\n${IMAGE}\ntwo`);

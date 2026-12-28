@@ -1,55 +1,55 @@
 /* Suggested changes (track changes) in the DOM view, and the cards for them
    in the margin. Every mark is drawn in its author's colour, which the view
-   sets as --wg-sug-color; the fallback is for an author without one. Half ink keeps every author's
+   sets as --tpw-sug-color; the fallback is for an author without one. Half ink keeps every author's
    colour readable on its tint, on a light page and a dark one. */
-.wg-dom ins.wg-sug-ins,
-.wg-dom del.wg-sug-del {
-  --wg-sug-ink: light-dark(color-mix(in srgb, var(--wg-sug-color, #188038) 50%, #000), color-mix(in srgb, var(--wg-sug-color, #188038) 50%, #fff));
-  color: var(--wg-sug-ink);
-  text-decoration-color: var(--wg-sug-ink);
+.tpw-dom ins.tpw-sug-ins,
+.tpw-dom del.tpw-sug-del {
+  --tpw-sug-ink: light-dark(color-mix(in srgb, var(--tpw-sug-color, #188038) 50%, #000), color-mix(in srgb, var(--tpw-sug-color, #188038) 50%, #fff));
+  color: var(--tpw-sug-ink);
+  text-decoration-color: var(--tpw-sug-ink);
 }
 
-.wg-dom ins.wg-sug-ins {
+.tpw-dom ins.tpw-sug-ins {
   text-decoration-line: underline;
-  background: color-mix(in srgb, var(--wg-sug-color, #188038) 14%, transparent);
+  background: color-mix(in srgb, var(--tpw-sug-color, #188038) 14%, transparent);
 }
 
-.wg-dom del.wg-sug-del {
+.tpw-dom del.tpw-sug-del {
   text-decoration-line: line-through;
 }
 
 /* Text one person added and another struck shows both lines. */
-.wg-dom del.wg-sug-del ins.wg-sug-ins {
+.tpw-dom del.tpw-sug-del ins.tpw-sug-ins {
   text-decoration-line: underline line-through;
 }
 
 /* The text shows its new format, so the mark is a line of dots under it that
    no format looks like. */
-.wg-dom span.wg-sug-format {
-  border-bottom: 2px dotted var(--wg-sug-color, #188038);
+.tpw-dom span.tpw-sug-format {
+  border-bottom: 2px dotted var(--tpw-sug-color, #188038);
 }
 
 /* The one the caret is in, which paper has not. */
 @media screen {
-  .wg-dom [data-sug].wg-sug-active:not(tr, td),
-  .wg-dom .wg-sug-active::before {
-    background: color-mix(in srgb, var(--wg-sug-color, #188038) 30%, transparent);
+  .tpw-dom [data-sug].tpw-sug-active:not(tr, td),
+  .tpw-dom .tpw-sug-active::before {
+    background: color-mix(in srgb, var(--tpw-sug-color, #188038) 30%, transparent);
   }
 }
 
 /* Of a paragraph that is split off or merged only the mark changes: its text
    stays, and would look struck or added. */
-.wg-dom .wg-sug-active:is(.wg-sug-split, .wg-sug-join, .wg-sug-ins.wg-sug-block:not(table, td, .wg-atom-block)) {
+.tpw-dom .tpw-sug-active:is(.tpw-sug-split, .tpw-sug-join, .tpw-sug-ins.tpw-sug-block:not(table, td, .tpw-atom-block)) {
   background: none;
 }
 
 /* A change bar in the margin beside a block that was added, split off, is
    to merge into the one above, or is to go. */
-.wg-dom .wg-sug-block:not(table, tr, td) {
+.tpw-dom .tpw-sug-block:not(table, tr, td) {
   position: relative;
 }
 
-.wg-dom .wg-sug-block:not(table, tr, td)::after {
+.tpw-dom .tpw-sug-block:not(table, tr, td)::after {
   content: '';
   position: absolute;
   top: 0;
@@ -57,95 +57,95 @@
   inset-inline-start: -14px;
   width: 3px;
   border-radius: 2px;
-  background: var(--wg-sug-color, #188038);
+  background: var(--tpw-sug-color, #188038);
 }
 
 /* Clear of the bullet or number, which is in the list's padding. */
-.wg-dom li.wg-sug-block:not([data-kind='14'])::after {
+.tpw-dom li.tpw-sug-block:not([data-kind='14'])::after {
   inset-inline-start: calc(-14px - 1.6em);
 }
 
 /* The paragraph mark that a suggested Enter adds and a suggested merge takes
    away. A checklist item draws its box there instead. */
-.wg-dom .wg-sug-split:not([data-kind='14'])::before,
-.wg-dom .wg-sug-join:not([data-kind='14'])::before {
+.tpw-dom .tpw-sug-split:not([data-kind='14'])::before,
+.tpw-dom .tpw-sug-join:not([data-kind='14'])::before {
   content: '\00b6';
   /* It is not in the text, so it is not read as if it were. */
   content: '\00b6' / '';
   margin-inline-end: 2px;
   font-weight: 400;
-  color: light-dark(color-mix(in srgb, var(--wg-sug-color, #188038) 50%, #000), color-mix(in srgb, var(--wg-sug-color, #188038) 50%, #fff));
+  color: light-dark(color-mix(in srgb, var(--tpw-sug-color, #188038) 50%, #000), color-mix(in srgb, var(--tpw-sug-color, #188038) 50%, #fff));
 }
 
-.wg-dom .wg-sug-join:not([data-kind='14'])::before {
+.tpw-dom .tpw-sug-join:not([data-kind='14'])::before {
   text-decoration: line-through;
 }
 
-.wg-dom .wg-atom-block.wg-sug-del > [data-wg-atom] {
+.tpw-dom .tpw-atom-block.tpw-sug-del > [data-tpw-atom] {
   opacity: 0.45;
-  outline: 2px dashed var(--wg-sug-color, #d93025);
+  outline: 2px dashed var(--tpw-sug-color, #d93025);
   outline-offset: 2px;
 }
 
-.wg-dom .wg-atom-block.wg-sug-ins > [data-wg-atom] {
-  outline: 2px solid var(--wg-sug-color, #188038);
+.tpw-dom .tpw-atom-block.tpw-sug-ins > [data-tpw-atom] {
+  outline: 2px solid var(--tpw-sug-color, #188038);
   outline-offset: 2px;
 }
 
-.wg-dom table.wg-sug-ins {
-  outline: 2px solid var(--wg-sug-color, #188038);
+.tpw-dom table.tpw-sug-ins {
+  outline: 2px solid var(--tpw-sug-color, #188038);
   outline-offset: 2px;
 }
 
-.wg-dom table.wg-sug-del {
+.tpw-dom table.tpw-sug-del {
   opacity: 0.55;
-  outline: 2px dashed var(--wg-sug-color, #d93025);
+  outline: 2px dashed var(--tpw-sug-color, #d93025);
   outline-offset: 2px;
 }
 
 /* A header row turned on or off. */
-.wg-dom table.wg-sug-format > tbody > tr:first-child > td {
-  border-block-end: 2px dotted var(--wg-sug-color, #188038);
+.tpw-dom table.tpw-sug-format > tbody > tr:first-child > td {
+  border-block-end: 2px dotted var(--tpw-sug-color, #188038);
 }
 
 /* Rows and columns are drawn inside the table, which clips what is outside it
    when it scrolls sideways. An image and not a colour, so that it goes over
    the tint of a header row and under that of a selected cell. */
-.wg-dom td.wg-sug-ins,
-.wg-dom tr.wg-sug-ins > td {
-  --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #188038) 14%, transparent);
-  background-image: linear-gradient(var(--wg-sug-tint), var(--wg-sug-tint));
+.tpw-dom td.tpw-sug-ins,
+.tpw-dom tr.tpw-sug-ins > td {
+  --tpw-sug-tint: color-mix(in srgb, var(--tpw-sug-color, #188038) 14%, transparent);
+  background-image: linear-gradient(var(--tpw-sug-tint), var(--tpw-sug-tint));
 }
 
-.wg-dom tr.wg-sug-ins > td {
-  border-block-color: var(--wg-sug-color, #188038);
+.tpw-dom tr.tpw-sug-ins > td {
+  border-block-color: var(--tpw-sug-color, #188038);
 }
 
-.wg-dom td.wg-sug-ins {
-  border-inline-color: var(--wg-sug-color, #188038);
+.tpw-dom td.tpw-sug-ins {
+  border-inline-color: var(--tpw-sug-color, #188038);
 }
 
-.wg-dom td.wg-sug-del,
-.wg-dom tr.wg-sug-del > td:not(.wg-sug-stays) {
-  --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #d93025) 16%, transparent);
+.tpw-dom td.tpw-sug-del,
+.tpw-dom tr.tpw-sug-del > td:not(.tpw-sug-stays) {
+  --tpw-sug-tint: color-mix(in srgb, var(--tpw-sug-color, #d93025) 16%, transparent);
   text-decoration: line-through;
-  text-decoration-color: var(--wg-sug-color, #d93025);
-  background-image: repeating-linear-gradient(-45deg, var(--wg-sug-tint) 0 2px, transparent 2px 7px);
+  text-decoration-color: var(--tpw-sug-color, #d93025);
+  background-image: repeating-linear-gradient(-45deg, var(--tpw-sug-tint) 0 2px, transparent 2px 7px);
 }
 
-.wg-dom td.wg-sug-del > *,
-.wg-dom tr.wg-sug-del > td:not(.wg-sug-stays) > * {
+.tpw-dom td.tpw-sug-del > *,
+.tpw-dom tr.tpw-sug-del > td:not(.tpw-sug-stays) > * {
   opacity: 0.55;
 }
 
 @media screen {
-  .wg-dom td.wg-sug-active,
-  .wg-dom tr.wg-sug-active > td {
-    --wg-sug-tint: color-mix(in srgb, var(--wg-sug-color, #188038) 32%, transparent);
+  .tpw-dom td.tpw-sug-active,
+  .tpw-dom tr.tpw-sug-active > td {
+    --tpw-sug-tint: color-mix(in srgb, var(--tpw-sug-color, #188038) 32%, transparent);
   }
 }
 
-.wg-mode {
+.tpw-mode {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -153,134 +153,134 @@
 
 /* The mode select says which mode is on. These two can be put in any host,
    so their look does not come from the toolbar's rules. */
-.wg-mode-select,
-.wg-sug-menu-btn {
+.tpw-mode-select,
+.tpw-sug-menu-btn {
   box-sizing: border-box;
   height: 28px;
   padding: 3px 8px;
-  border: 1px solid var(--wg-field-border);
+  border: 1px solid var(--tpw-field-border);
   border-radius: 4px;
-  background: var(--wg-control-bg);
-  color: var(--wg-text);
+  background: var(--tpw-control-bg);
+  color: var(--tpw-text);
   font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
   cursor: pointer;
 }
 
-.wg-mode-select {
+.tpw-mode-select {
   max-width: 9.5em;
 }
 
-.wg-sug-menu-btn {
+.tpw-sug-menu-btn {
   padding: 3px 6px;
 }
 
-.wg-sug-menu-btn svg {
+.tpw-sug-menu-btn svg {
   display: block;
 }
 
-.wg-mode-select[data-mode='suggest'] {
-  color: var(--wg-good);
-  border-color: var(--wg-good);
+.tpw-mode-select[data-mode='suggest'] {
+  color: var(--tpw-good);
+  border-color: var(--tpw-good);
 }
 
-.wg-mode-select[data-mode='view'] {
-  color: var(--wg-text-muted);
+.tpw-mode-select[data-mode='view'] {
+  color: var(--tpw-text-muted);
 }
 
 @media screen {
   /* As for comments: room for the cards beside the page when it has it. */
-  @container wg-scroller (min-width: 900px) {
-    .wg-scroller.wg-has-suggestions > .wg-page {
+  @container tpw-scroller (min-width: 900px) {
+    .tpw-scroller.tpw-has-suggestions > .tpw-page {
       margin-right: max(288px, (100cqw - 816px) / 2);
     }
   }
 }
 
-.wg-suggestions {
+.tpw-suggestions {
   position: absolute;
   top: 0;
   left: calc(100% + 16px);
   width: 264px;
   font: 13px/1.4 system-ui, sans-serif;
-  color: var(--wg-text);
+  color: var(--tpw-text);
 }
 
-.wg-sug-card {
+.tpw-sug-card {
   position: absolute;
   left: 0;
   width: 100%;
   box-sizing: border-box;
   padding: 8px 10px;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
-  border-inline-start: 4px solid var(--wg-sug-color, #188038);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
+  border-inline-start: 4px solid var(--tpw-sug-color, #188038);
   border-radius: 8px;
-  box-shadow: 0 1px 2px var(--wg-shadow);
+  box-shadow: 0 1px 2px var(--tpw-shadow);
   cursor: pointer;
 }
 
-.wg-sug-card.wg-active {
-  border-color: var(--wg-sug-color, #188038);
-  box-shadow: 0 2px 8px var(--wg-shadow);
+.tpw-sug-card.tpw-active {
+  border-color: var(--tpw-sug-color, #188038);
+  box-shadow: 0 2px 8px var(--tpw-shadow);
 }
 
-.wg-sug-head {
+.tpw-sug-head {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0 6px;
 }
 
-.wg-sug-author {
+.tpw-sug-author {
   font-weight: 600;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.wg-sug-time {
-  color: var(--wg-text-muted);
+.tpw-sug-time {
+  color: var(--tpw-text-muted);
   font-size: 11px;
 }
 
-.wg-sug-what {
+.tpw-sug-what {
   margin: 4px 0 6px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-.wg-sug-actions {
+.tpw-sug-actions {
   display: flex;
   gap: 6px;
 }
 
-.wg-sug-actions button {
+.tpw-sug-actions button {
   font: inherit;
   padding: 2px 10px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--tpw-border);
   border-radius: 4px;
-  background: var(--wg-surface);
+  background: var(--tpw-surface);
   cursor: pointer;
 }
 
-.wg-sug-actions button:hover {
-  background: var(--wg-hover-bg);
+.tpw-sug-actions button:hover {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-sug-actions .wg-sug-accept {
-  color: var(--wg-good);
-  border-color: var(--wg-good);
+.tpw-sug-actions .tpw-sug-accept {
+  color: var(--tpw-good);
+  border-color: var(--tpw-good);
 }
 
-.wg-sug-actions .wg-sug-reject {
-  color: var(--wg-danger);
-  border-color: var(--wg-danger);
+.tpw-sug-actions .tpw-sug-reject {
+  color: var(--tpw-danger);
+  border-color: var(--tpw-danger);
 }
 
 /* A screen too narrow for a margin shows the active card over the page, as
    the comment panel does. */
-@container wg-scroller (max-width: 899.98px) {
-  .wg-suggestions {
-    --wg-suggestions-over: 1;
+@container tpw-scroller (max-width: 899.98px) {
+  .tpw-suggestions {
+    --tpw-suggestions-over: 1;
     left: auto;
     right: 8px;
     width: min(320px, 100% - 16px);
@@ -291,59 +291,59 @@
 /* Paper shows the marks, which is what a reviewer prints them for, and
    never the cards. Black ink stands in for the authors' colours. */
 @media print {
-  .wg-suggestions {
+  .tpw-suggestions {
     display: none;
   }
 
-  .wg-dom ins.wg-sug-ins,
-  .wg-dom del.wg-sug-del {
+  .tpw-dom ins.tpw-sug-ins,
+  .tpw-dom del.tpw-sug-del {
     color: inherit;
     background: none !important;
     text-decoration-color: currentColor;
   }
 
-  .wg-dom .wg-sug-block:not(table)::after {
+  .tpw-dom .tpw-sug-block:not(table)::after {
     background: #000;
   }
 
   /* A browser cuts off what is drawn past the edge of the text's own box, and
      the bars are beside it. */
-  .wg-page > .wg-dom:has(.wg-sug-block) {
+  .tpw-page > .tpw-dom:has(.tpw-sug-block) {
     padding-inline: 14px 4px;
   }
 
-  .wg-dom .wg-sug-split:not([data-kind='14'])::before,
-  .wg-dom .wg-sug-join:not([data-kind='14'])::before {
+  .tpw-dom .tpw-sug-split:not([data-kind='14'])::before,
+  .tpw-dom .tpw-sug-join:not([data-kind='14'])::before {
     color: inherit;
   }
 
-  .wg-dom table.wg-sug-ins,
-  .wg-dom table.wg-sug-del,
-  .wg-dom .wg-atom-block.wg-sug-ins > [data-wg-atom],
-  .wg-dom .wg-atom-block.wg-sug-del > [data-wg-atom] {
+  .tpw-dom table.tpw-sug-ins,
+  .tpw-dom table.tpw-sug-del,
+  .tpw-dom .tpw-atom-block.tpw-sug-ins > [data-tpw-atom],
+  .tpw-dom .tpw-atom-block.tpw-sug-del > [data-tpw-atom] {
     outline-color: #000;
     opacity: 1;
   }
 }
 
 @media (pointer: coarse) {
-  .wg-mode-select,
-  .wg-sug-menu-btn {
+  .tpw-mode-select,
+  .tpw-sug-menu-btn {
     height: 40px;
   }
 
-  .wg-sug-menu-btn {
+  .tpw-sug-menu-btn {
     min-width: 40px;
   }
 
-  .wg-sug-actions button {
+  .tpw-sug-actions button {
     min-height: 40px;
   }
 }
 
 /* The bar beside a suggested block is all background. */
 @media (forced-colors: active) {
-  .wg-dom .wg-sug-block:not(table, tr, td)::after {
+  .tpw-dom .tpw-sug-block:not(table, tr, td)::after {
     background: CanvasText;
   }
 }

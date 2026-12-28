@@ -34,7 +34,7 @@ const HEADING_TAGS = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 };
 // in clipboard-html.js), as [key, value] pairs.
 function wasAttrsOf(node, ofBlock) {
   const [isWas, valid] = ofBlock ? [blockWas, blockAttrValid] : [markWas, markAttrValid];
-  return [...(node.attributes ?? [])].map(({ name, value }) => [name.startsWith('data-wg-was-') ? name.slice(8) : '', value])
+  return [...(node.attributes ?? [])].map(({ name, value }) => [name.startsWith('data-tpw-was-') ? name.slice(9) : '', value])
     .filter(([key, value]) => isWas(key) && valid(key, value));
 }
 
@@ -110,8 +110,8 @@ export function parseStyle(text) {
 }
 
 function styleOf(node) {
-  if (!node.wgStyle) node.wgStyle = parseStyle(attr(node, 'style'));
-  return node.wgStyle;
+  if (!node.tpwStyle) node.tpwStyle = parseStyle(attr(node, 'style'));
+  return node.tpwStyle;
 }
 
 // What a class in the clipboard's own stylesheet may say about text. Margins
@@ -170,7 +170,7 @@ function applyClassRules(node, rules) {
   const classes = (attr(node, 'class') ?? '').split(/\s+/).filter(Boolean);
   if (classes.length) {
     const found = [...classes.map((c) => rules[`.${c}`]), ...classes.map((c) => rules[`${tagOf(node)}.${c}`])].filter(Boolean);
-    if (found.length) node.wgStyle = Object.assign({}, ...found, styleOf(node));
+    if (found.length) node.tpwStyle = Object.assign({}, ...found, styleOf(node));
   }
   for (const c of childrenOf(node)) if (c.nodeType === ELEMENT_NODE) applyClassRules(c, rules);
 }
@@ -278,8 +278,8 @@ function marginOf(node, side, own) {
 function addSpacing(node, attrs, source) {
   // Docs gives its headings margins as part of the style.
   const margins = !(source === 'gdocs' && tagOf(node) in HEADING_TAGS);
-  const before = margins ? marginOf(node, 'top', source === 'wordgard') : null;
-  const after = margins ? marginOf(node, 'bottom', source === 'wordgard') : null;
+  const before = margins ? marginOf(node, 'top', source === 'treapwriter') : null;
+  const after = margins ? marginOf(node, 'bottom', source === 'treapwriter') : null;
   const line = lineHeightOf(node, source);
   if (before !== null) attrs.spacebefore = before;
   if (after !== null) attrs.spaceafter = after;
@@ -292,7 +292,7 @@ function addSpacing(node, attrs, source) {
 // it to decide which source quirks to expect.
 export function detectSource(html) {
   const s = String(html ?? '');
-  if (/<meta[^<>]+content="wordgard"/i.test(s)) return 'wordgard';
+  if (/<meta[^<>]+content="treapwriter"/i.test(s)) return 'treapwriter';
   if (/id="docs-internal-guid-/i.test(s)) return 'gdocs';
   if (/urn:schemas-microsoft-com:office|class="?Mso|mso-list|<o:p>/i.test(s)) return 'word';
   if (/content="LibreOffice|content="OpenOffice/i.test(s)) return 'libreoffice';
@@ -382,7 +382,7 @@ class Walker {
     this.onListChange = onListChange;
     // The language of code whose HTML does not name it.
     this.lang = lang;
-    this.foreign = source !== 'wordgard';
+    this.foreign = source !== 'treapwriter';
     this.out = [];
     this.cur = null;
     this.codeBreak = false;
@@ -624,7 +624,7 @@ class Walker {
     // clipboard-html.js) is no underline or strike-through. One that names a
     // block is about the image or table inside it, or if it is empty about
     // the block it starts.
-    const sug = !this.foreign && (tag === 'ins' || tag === 'del') ? attr(node, 'data-wg-sug') : null;
+    const sug = !this.foreign && (tag === 'ins' || tag === 'del') ? attr(node, 'data-tpw-sug') : null;
     const suggested = sug && suggestionValid(sug);
     const bit = suggested ? 0 : TAG_MARKS[tag];
     if (bit && !(bit === MARK_CODE && ctx.code)) marks |= bit;
@@ -644,13 +644,13 @@ class Walker {
     }
     let { blockSug } = ctx;
     if (suggested) {
-      const op = attr(node, 'data-wg-block');
+      const op = attr(node, 'data-tpw-block');
       if (!op) set(tag, sug);
       else if (op === tag && childrenOf(node).length) blockSug = { ...blockSug, [op]: sug };
       else if (['ins', 'del', 'split', 'join'].includes(op) && this.cur) this.cur.sug = { ...this.cur.sug, [op]: sug };
     }
     if (!this.foreign && tag === 'span') {
-      const ofBlock = attr(node, 'data-wg-block') === 'format';
+      const ofBlock = attr(node, 'data-tpw-block') === 'format';
       for (const [key, value] of wasAttrsOf(node, ofBlock)) {
         if (!ofBlock) set(key, value);
         else if (this.cur) this.cur.sug = { ...this.cur.sug, [key]: value };
@@ -759,7 +759,7 @@ class Walker {
     }
     if (SKIP_TAGS.has(tag) || this.hidden(node, tag)) return;
     if (this.linked.size) this.note(node, tag);
-    if (attr(node, 'data-wg-toc') != null && !ctx.code) return this.pushBreak(contentsText(intAttr(attr(node, 'data-wg-toc'), 1, 6) ?? 6), node, ctx.blockSug);
+    if (attr(node, 'data-tpw-toc') != null && !ctx.code) return this.pushBreak(contentsText(intAttr(attr(node, 'data-tpw-toc'), 1, 6) ?? 6), node, ctx.blockSug);
     if (!ctx.item && !ctx.inCell && !ctx.code && !ctx.paged && PAGED_TAGS.has(tag)) {
       const [before, after] = [breaksPage(node, 'before'), breaksPage(node, 'after')];
       if ((before || after) && tag === 'div' && !textOf(node).trim() && !findTag(node, 'img') && !findTag(node, 'table')) {
@@ -784,7 +784,7 @@ class Walker {
       // Chrome and Safari end a copied range with this marker, also where
       // the selection did not take the line break in. Ours means it.
       if (/Apple-interchange-newline/.test(attr(node, 'class') ?? '')) {
-        if (this.source === 'wordgard') {
+        if (this.source === 'treapwriter') {
           this.flush();
           this.out.push(lineEnd());
         }
@@ -1035,7 +1035,7 @@ class Walker {
       // wherever they are pasted.
       if (this.foreign) attrs.start = this.numbering.startFor(level, number);
       else {
-        attrs.start = attr(node, 'data-wg-start');
+        attrs.start = attr(node, 'data-tpw-start');
         number = null;
       }
     }
@@ -1068,7 +1068,7 @@ class Walker {
   // lineMarks in clipboard-html.js), or null.
   lineSug(node, ops = ['ins', 'del']) {
     if (this.foreign) return null;
-    const found = ops.map((op) => [op, attr(node, `data-wg-${op}`)]).filter(([, value]) => value && suggestionValid(value));
+    const found = ops.map((op) => [op, attr(node, `data-tpw-${op}`)]).filter(([, value]) => value && suggestionValid(value));
     return found.length ? Object.fromEntries(found) : null;
   }
 
@@ -1376,7 +1376,7 @@ export function parseClipboardHtml(html, parse, { lang = null, onLostPicture = n
   const doParse = parse ?? ((s) => new DOMParser().parseFromString(s, 'text/html').body);
   const root = doParse(String(html));
   if (!root) return [];
-  if (source !== 'wordgard') {
+  if (source !== 'treapwriter') {
     const rules = classRules(String(html));
     if (Object.keys(rules).length) applyClassRules(root, rules);
   }

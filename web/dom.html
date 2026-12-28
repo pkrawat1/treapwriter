@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8" />
-<title>wordgard-rust: DOM view</title>
+<title>treapwriter: DOM view</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="stylesheet" href="dom.css" />
 <link rel="stylesheet" href="comments.css" />
@@ -10,11 +10,11 @@
 <link rel="stylesheet" href="nav.css" />
 <link rel="stylesheet" href="src/export/export.css" />
 <link rel="icon" href="data:," />
-<body class="wg-app">
+<body class="tpw-app">
 
-<div class="wg-toolbar wg-app-row" role="toolbar" aria-label="Document">
+<div class="tpw-toolbar tpw-app-row" role="toolbar" aria-label="Document">
   <span class="badge" id="backend-badge">backend: loading</span>
-  <nav class="wg-nav" aria-label="Demo pages"><a href="dom.html" aria-current="page">DOM editor</a><a href="dom-collab.html">DOM collab</a><a href="canvas.html">Canvas (perf)</a><a href="collab.html">Canvas collab</a></nav>
+  <nav class="tpw-nav" aria-label="Demo pages"><a href="dom.html" aria-current="page">DOM editor</a><a href="dom-collab.html">DOM collab</a><a href="canvas.html">Canvas (perf)</a><a href="collab.html">Canvas collab</a></nav>
   <div class="spacer"></div>
   <span class="stats" id="stats"></span>
   <span id="mode-host"></span>
@@ -26,16 +26,16 @@
   <button id="big-btn" type="button" title="Replace the document with a 10 MB one">Load 10 MB doc</button>
 </div>
 
-<div class="wg-toolbar wg-fmt-row">
+<div class="tpw-toolbar tpw-fmt-row">
   <button id="undo-btn" type="button" title="Undo (Ctrl/Cmd+Z)">Undo</button>
   <button id="redo-btn" type="button" title="Redo (Shift+Ctrl/Cmd+Z)">Redo</button>
   <div class="sep"></div>
   <div id="format-toolbar"></div>
 </div>
 
-<div class="wg-mount" id="mount"></div>
+<div class="tpw-mount" id="mount"></div>
 
-<div class="wg-statusbar"><span id="wordcount"></span></div>
+<div class="tpw-statusbar"><span id="wordcount"></span></div>
 
 <script type="module" src="src/dom/demo.js"></script>
 <script type="module" src="src/dom/app-row.js"></script>

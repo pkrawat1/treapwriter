@@ -16,7 +16,7 @@ def renders_block_kinds_and_marks(ed):
         lists: root.querySelectorAll(':scope > ul, :scope > ol').length,
       };
     })()""")
-    eq(shape['h1'], ['Wordgard DOM view'])
+    eq(shape['h1'], ['Treapwriter DOM view'])
     eq(shape['h2'], ['Lists'])
     eq(len(shape['ul']), 2, 'both bullets share one <ul>')
     eq(len(shape['ol']), 2, 'both numbered items share one <ol>')
@@ -52,22 +52,22 @@ def renders_tables_as_real_tables(ed):
 @test
 def renders_atoms_as_non_editable(ed):
     ed.open()
-    atoms = ed.js("""[...document.querySelectorAll('#editor [data-wg-atom]')].map((el) => ({
-      type: el.dataset.wgAtom, editable: el.getAttribute('contenteditable'), tag: el.tagName,
+    atoms = ed.js("""[...document.querySelectorAll('#editor [data-tpw-atom]')].map((el) => ({
+      type: el.dataset.tpwAtom, editable: el.getAttribute('contenteditable'), tag: el.tagName,
       w: el.getBoundingClientRect().width,
     }))""")
     eq([a['type'] for a in atoms], ['math', 'image'])
     assert all(a['editable'] == 'false' for a in atoms)
     eq(atoms[1]['tag'], 'IMG')
     assert all(a['w'] > 20 for a in atoms), atoms
-    frac = ed.js("document.querySelector('.wg-math .wg-math-frac') !== null")
+    frac = ed.js("document.querySelector('.tpw-math .tpw-math-frac') !== null")
     assert frac, 'math renders through the plugin parser'
 
 
 @test
 def dom_text_matches_model(ed):
     ed.open()
-    dom = ed.js("""wg.view.leaves.map((r) => r.atom ? r.text : r.el.textContent.replace(/\\n/g, '\\u2028'))""")
+    dom = ed.js("""tpw.view.leaves.map((r) => r.atom ? r.text : r.el.textContent.replace(/\\n/g, '\\u2028'))""")
     eq(dom, [t for t in ed.texts()])
 
 
@@ -78,7 +78,7 @@ def dom_text_matches_model(ed):
 def draws_every_character_of_a_document_no_client_has_repaired(ed):
     ed.open()
     bad = ed.js("""(() => {
-      const { view: v, editor: e } = wg;
+      const { view: v, editor: e } = tpw;
       const build = new e.constructor();
       build.load('top\\nbelow', 0);
       build.insertTable(5, 2, 2, 1, 0);
@@ -106,11 +106,11 @@ def draws_every_character_of_a_document_no_client_has_repaired(ed):
           const want = e.textContent(0, e.len());
           const got = v.root.textContent;
           if (got !== want) bad.push(`${where}: shows ${got}, holds ${want}`);
-          const at = [...v.root.querySelectorAll('*')].find((x) => x.wgRow?.leaf && x.textContent.includes('Zq'));
+          const at = [...v.root.querySelectorAll('*')].find((x) => x.tpwRow?.leaf && x.textContent.includes('Zq'));
           const box = at?.getBoundingClientRect();
           if (!box || box.width < 10 || box.height < 10) bad.push(`${where}: no room for it`);
           else {
-            const pos = at.wgRow.start + at.textContent.indexOf('Zq') + 1;
+            const pos = at.tpwRow.start + at.textContent.indexOf('Zq') + 1;
             v.setSelection(pos);
             const s = document.getSelection();
             if (v.sel.head !== pos || !at.contains(s.focusNode)) bad.push(`${where}: caret at ${v.sel.head}, not ${pos}`);

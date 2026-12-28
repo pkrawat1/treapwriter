@@ -22,7 +22,7 @@ export class ColumnResizer {
     const doc = page.ownerDocument;
     this.doc = doc;
     this.handle = doc.createElement('div');
-    this.handle.className = 'wg-col-handle';
+    this.handle.className = 'tpw-col-handle';
     this.handle.setAttribute('contenteditable', 'false');
     this.handle.setAttribute('aria-hidden', 'true');
     this.handle.hidden = true;
@@ -51,7 +51,7 @@ export class ColumnResizer {
   }
 
   get grip() {
-    return this.handle.classList.contains('wg-col-grip');
+    return this.handle.classList.contains('tpw-col-grip');
   }
 
   // Shows the grip for the caret's cell in `at`, the view's tableShape().
@@ -63,11 +63,11 @@ export class ColumnResizer {
     }
     const { col, colspan } = at.cell;
     const right = col + colspan - 1;
-    const i = right + 1 < at.el.wgColgroup.children.length ? right : col - 1;
+    const i = right + 1 < at.el.tpwColgroup.children.length ? right : col - 1;
     this._hide();
     if (i < 0) return;
     this.hit = { table: at.el, i };
-    this.handle.classList.add('wg-col-grip');
+    this.handle.classList.add('tpw-col-grip');
     this.follow();
   }
 
@@ -95,9 +95,9 @@ export class ColumnResizer {
   // column i and the next, or null.
   _borderAt(e) {
     const view = this.host.view;
-    const table = e.target.closest?.('table.wg-table');
+    const table = e.target.closest?.('table.tpw-table');
     if (!table || !view.root.contains(table)) return this.hit && e.target === this.handle ? this.hit : null;
-    for (let i = 0; i + 1 < table.wgColgroup.children.length; i++) {
+    for (let i = 0; i + 1 < table.tpwColgroup.children.length; i++) {
       if (Math.abs(e.clientX - this._borderX(table, i)) <= EDGE_PX) return { table, i };
     }
     return null;
@@ -112,13 +112,13 @@ export class ColumnResizer {
   }
 
   _borderX(table, i) {
-    const box = table.wgColgroup.children[i].getBoundingClientRect();
+    const box = table.tpwColgroup.children[i].getBoundingClientRect();
     return table.dir === 'rtl' ? box.left : box.right;
   }
 
   _hover(e) {
     if (this.drag || !this.host.live || this.host.view.finger) return;
-    this.handle.classList.remove('wg-col-grip');
+    this.handle.classList.remove('tpw-col-grip');
     if (e.buttons) {
       this._hide();
       return;
@@ -153,7 +153,7 @@ export class ColumnResizer {
   _hide() {
     this.hit = null;
     this.handle.hidden = true;
-    this.handle.classList.remove('wg-col-grip');
+    this.handle.classList.remove('tpw-col-grip');
   }
 
   // The editor's grid for a rendered table: the innermost table at its
@@ -162,8 +162,8 @@ export class ColumnResizer {
     const view = this.host.view;
     const leaf = view._edgeLeafIn(table, false);
     let grid = leaf ? view.editor.tableAt(leaf.start) : null;
-    for (let k = 0; grid && grid.index !== table.wgRow.idx && k < 8; k++) grid = grid.open > 0 ? view.editor.tableAt(grid.open - 1) : null;
-    return grid && grid.index === table.wgRow.idx ? grid : null;
+    for (let k = 0; grid && grid.index !== table.tpwRow.idx && k < 8; k++) grid = grid.open > 0 ? view.editor.tableAt(grid.open - 1) : null;
+    return grid && grid.index === table.tpwRow.idx ? grid : null;
   }
 
   // With `finger` the caller hears of the moves. True when a drag began.
@@ -174,7 +174,7 @@ export class ColumnResizer {
     const { table, i } = this.hit;
     const grid = this._gridOf(table);
     if (!grid) return false;
-    const cols = [...table.wgColgroup.children];
+    const cols = [...table.tpwColgroup.children];
     const widths = cols.map((c) => c.getBoundingClientRect().width);
     const move = (ev) => this._move(ev);
     const up = (ev) => this._end(ev);
@@ -191,7 +191,7 @@ export class ColumnResizer {
       this.doc.addEventListener('mouseup', up, true);
     }
     this.doc.addEventListener('keydown', key, true);
-    this.handle.classList.add('wg-dragging');
+    this.handle.classList.add('tpw-dragging');
     return true;
   }
 
@@ -203,7 +203,7 @@ export class ColumnResizer {
     const pct = columnPercents(d.next.join(','), d.next.length);
     d.cols.forEach((c, k) => {
       c.style.width = `${pct[k]}%`;
-      if (d.table.classList.contains('wg-table-wide')) c.style.setProperty('--wg-col', `${d.next[k]}px`);
+      if (d.table.classList.contains('tpw-table-wide')) c.style.setProperty('--tpw-col', `${d.next[k]}px`);
     });
     this._place(d.table, this._borderX(d.table, d.i));
   }
@@ -211,10 +211,10 @@ export class ColumnResizer {
   // Goes on in the element a peer's edit had the table drawn in anew.
   _redrawn(d) {
     const grid = this._dragged(d);
-    const table = grid && [...this.host.view.root.querySelectorAll('table')].find((el) => el.wgRow?.idx === grid.index);
+    const table = grid && [...this.host.view.root.querySelectorAll('table')].find((el) => el.tpwRow?.idx === grid.index);
     if (!table) return;
     d.table = table;
-    d.cols = [...table.wgColgroup.children];
+    d.cols = [...table.tpwColgroup.children];
   }
 
   _stopDrag() {
@@ -224,7 +224,7 @@ export class ColumnResizer {
     this.doc.removeEventListener('mousemove', d.move, true);
     this.doc.removeEventListener('mouseup', d.up, true);
     this.doc.removeEventListener('keydown', d.key, true);
-    this.handle.classList.remove('wg-dragging');
+    this.handle.classList.remove('tpw-dragging');
     return d;
   }
 
@@ -232,7 +232,7 @@ export class ColumnResizer {
   cancel() {
     if (this.drag) {
       const d = this._stopDrag();
-      d.table.wgColKey = null;
+      d.table.tpwColKey = null;
       this.host.view._sync();
     }
     this._hide();
@@ -257,7 +257,7 @@ export class ColumnResizer {
     const same = widths.every((w, k) => Math.abs(w - d.widths[k]) < 1);
     // The render keyed the <col>s on the stored attribute, so a drop that
     // stores nothing has to undo the preview itself.
-    if (same || !grid || !runTableEdit(view, (ctx) => setColumnWidths(ctx, grid, widths), true)) d.table.wgColKey = null;
+    if (same || !grid || !runTableEdit(view, (ctx) => setColumnWidths(ctx, grid, widths), true)) d.table.tpwColKey = null;
     view._sync();
     view.focus();
     this._hide();

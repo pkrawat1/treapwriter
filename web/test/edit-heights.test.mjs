@@ -6,7 +6,7 @@
 // _invalidateEditedBlocks), so assertions check blocks two or more away.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { EditorView } from '../src/view.js';
 import { HeightMap } from '../src/canvas/heightmap.js';
 
@@ -16,7 +16,7 @@ const DOC = LINES.join('\n');
 const startOf = (i) => LINES.slice(0, i).join('\n').length + (i ? 1 : 0);
 
 function fakeView() {
-  const editor = new WgEditor();
+  const editor = new TpwEditor();
   editor.applyEdit(0, 0, DOC, 0, 0, -1);
   const v = {
     editor,

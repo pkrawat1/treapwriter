@@ -23,7 +23,7 @@ def past_the_edges(ed, text):
     """How far the cell holding `text` lies outside what the table shows."""
     return ed.js("""(text) => {
       const t = document.querySelector('#editor > table').getBoundingClientRect();
-      const c = wg.view.leaves.find((l) => l.text.startsWith(text)).el.closest('td').getBoundingClientRect();
+      const c = tpw.view.leaves.find((l) => l.text.startsWith(text)).el.closest('td').getBoundingClientRect();
       return Math.max(0, t.left - c.left - 1, c.right - t.right - 1);
     }""", text)
 
@@ -37,7 +37,7 @@ def columns_stay_readable_and_the_table_scrolls_inside_the_page(ed):
       const root = document.getElementById('editor');
       const s = getComputedStyle(root);
       return [t.scrollWidth > t.clientWidth, t.clientWidth <= root.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight),
-        document.documentElement.scrollWidth <= innerWidth, wg.view.scroller.scrollWidth <= wg.view.scroller.clientWidth, t.dataset.more];
+        document.documentElement.scrollWidth <= innerWidth, tpw.view.scroller.scrollWidth <= tpw.view.scroller.clientWidth, t.dataset.more];
     }})()"""), [True, True, True, True, 'end'])
     # On paper the columns share the page, as they do on a page wide enough.
     ed.page.emulate_media(media='print')
@@ -101,7 +101,7 @@ def a_column_resizes_where_the_table_is_scrolled_to(ed):
     scroll_to(ed, 200)
     before = col_widths(ed)
     x, y = ed.js("""(() => {
-      const td = wg.view.leaves.find((l) => l.text === 'r1c5').el.closest('td').getBoundingClientRect();
+      const td = tpw.view.leaves.find((l) => l.text === 'r1c5').el.closest('td').getBoundingClientRect();
       return [td.right, td.top + td.height / 2];
     })()""")
     m = ed.page.mouse
@@ -109,7 +109,7 @@ def a_column_resizes_where_the_table_is_scrolled_to(ed):
     m.down()
     m.move(x + 19, y, steps=4)
     ed.page.wait_for_timeout(50)
-    handle = ed.js("(() => { const r = document.querySelector('.wg-col-handle').getBoundingClientRect(); return r.left + r.width / 2; })()")
+    handle = ed.js("(() => { const r = document.querySelector('.tpw-col-handle').getBoundingClientRect(); return r.left + r.width / 2; })()")
     assert abs(handle - (x + 20)) <= 2, (handle, x)
     m.up()
     after = col_widths(ed)
@@ -125,9 +125,9 @@ def peers_carets_and_find_marks_keep_to_the_scrolled_text(ed):
       const { RemoteCursors } = await import('./src/dom/remote-cursors.js');
       const css = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'dom-collab.css' });
       await new Promise((resolve) => { css.onload = resolve; document.head.append(css); });
-      const at = (text) => wg.view.leaves.find((l) => l.text === text).start;
+      const at = (text) => tpw.view.leaves.find((l) => l.text === text).start;
       const active = Date.now();
-      new RemoteCursors(wg.view).set([
+      new RemoteCursors(tpw.view).set([
         { id: 'a', name: 'Ann', color: '#a33', anchor: at('r1c1'), head: at('r1c1') + 2, active },
         { id: 'b', name: 'Bob', color: '#383', anchor: at('r2c1'), head: at('r2c6') + 2, active },
       ]);
@@ -137,10 +137,10 @@ def peers_carets_and_find_marks_keep_to_the_scrolled_text(ed):
     look = """(() => {
       const t = document.querySelector('#editor > table').getBoundingClientRect();
       return [['a', 'r1c1'], ['b', 'r2c6']].map(([id, text]) => {
-        const el = document.querySelector(`.wg-remote[data-peer="${id}"] .wg-remote-caret`).getBoundingClientRect();
-        const leaf = wg.view.leaves.find((l) => l.text === text);
-        return el.width ? Math.abs(el.left + 1 - wg.view._caretRect(leaf, leaf.start + 2).left) <= 1.5 : null;
-      }).concat([...document.querySelectorAll('.wg-remote-sel')].every((s) => {
+        const el = document.querySelector(`.tpw-remote[data-peer="${id}"] .tpw-remote-caret`).getBoundingClientRect();
+        const leaf = tpw.view.leaves.find((l) => l.text === text);
+        return el.width ? Math.abs(el.left + 1 - tpw.view._caretRect(leaf, leaf.start + 2).left) <= 1.5 : null;
+      }).concat([...document.querySelectorAll('.tpw-remote-sel')].every((s) => {
         const r = s.getBoundingClientRect();
         return r.left >= t.left - 1 && r.right <= t.right + 1;
       }));
@@ -150,7 +150,7 @@ def peers_carets_and_find_marks_keep_to_the_scrolled_text(ed):
     eq(ed.js(look), [None, True, True])
     scroll_to(ed, 0)
     ed.press('Mod+f')
-    ed.page.wait_for_selector('.wg-find input')
+    ed.page.wait_for_selector('.tpw-find input')
     ed.type('r3c6')
     ed.page.wait_for_function(f'{TABLE}.scrollLeft > 0')
     eq(past_the_edges(ed, 'r3c6'), 0)
@@ -162,7 +162,7 @@ def tabbing_back_into_the_editor_does_not_stop_at_the_table(ed):
     ed.js("""() => {
       const after = Object.assign(document.createElement('button'), { id: 'after', textContent: 'after' });
       document.getElementById('editor').after(after);
-      wg.view.setCaret(wg.view.leaves[0].start);
+      tpw.view.setCaret(tpw.view.leaves[0].start);
       after.focus();
     }""")
     ed.press('Shift+Tab')
@@ -174,17 +174,17 @@ def a_table_that_left_the_window_of_a_long_document_keeps_its_place(ed):
     ed.page.set_viewport_size({'width': 390, 'height': 800})
     ed.open()
     ed.js("""() => {
-      wg.editor.load(Array.from({ length: 3000 }, (_, i) => `line ${i}`).join('\\n'), 0);
-      wg.view.refresh();
-      wg.view.setCaret(wg.view.leaves[4].start);
-      wg.view.insertTable(3, 9);
-      wg.view.setCaret(wg.view.leaves[0].start);
+      tpw.editor.load(Array.from({ length: 3000 }, (_, i) => `line ${i}`).join('\\n'), 0);
+      tpw.view.refresh();
+      tpw.view.setCaret(tpw.view.leaves[4].start);
+      tpw.view.insertTable(3, 9);
+      tpw.view.setCaret(tpw.view.leaves[0].start);
     }""")
     ed.page.wait_for_selector('#editor > table')
     scroll_to(ed, 170)
-    ed.js('wg.view.scroller.scrollTop = 30000')
+    ed.js('tpw.view.scroller.scrollTop = 30000')
     ed.page.wait_for_function("!document.querySelector('#editor > table')")
-    ed.js('wg.view.scroller.scrollTop = 0')
+    ed.js('tpw.view.scroller.scrollTop = 0')
     ed.page.wait_for_selector('#editor > table')
     eq(scrolled(ed), 170)
 
@@ -194,16 +194,16 @@ def a_table_that_comes_while_the_editor_is_hidden_fits_once_it_shows(ed):
     ed.page.set_viewport_size({'width': 390, 'height': 800})
     ed.open()
     show = lambda on: ed.js(f"""new Promise((done) => {{
-      wg.view.scroller.style.display = '{'' if on else 'none'}';
+      tpw.view.scroller.style.display = '{'' if on else 'none'}';
       requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done)));
     }})""")
     show(False)
     ed.js("""() => {
-      wg.view.setCaret(wg.view.leaves[0].start);
-      wg.view.insertTable(3, 9);
+      tpw.view.setCaret(tpw.view.leaves[0].start);
+      tpw.view.insertTable(3, 9);
     }""")
     show(True)
-    eq(ed.js(f"{TABLE}.classList.contains('wg-table-wide')"), True)
+    eq(ed.js(f"{TABLE}.classList.contains('tpw-table-wide')"), True)
 
 
 if __name__ == '__main__':

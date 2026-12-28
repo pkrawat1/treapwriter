@@ -2,7 +2,7 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "wordgard-demo",
+      "name": "treapwriter-demo",
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-m", "http.server", "8737", "--directory", "web"],
       "port": 8737

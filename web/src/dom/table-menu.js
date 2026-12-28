@@ -20,7 +20,7 @@ export class TableMenu {
     const { page, signal } = host;
     const doc = page.ownerDocument;
     this.el = doc.createElement('div');
-    this.el.className = 'wg-table-menu';
+    this.el.className = 'tpw-table-menu';
     this.el.setAttribute('role', 'menu');
     this.el.setAttribute('contenteditable', 'false');
     this.el.hidden = true;
@@ -137,7 +137,7 @@ export class TableMenu {
   _parts(node) {
     const view = this.host.view;
     const li = (node?.nodeType === 1 ? node : node?.parentNode)?.closest?.('li');
-    return { td: view.cells._cellEl(node), item: li?.wgRow?.kind === ORDERED ? li : null };
+    return { td: view.cells._cellEl(node), item: li?.tpwRow?.kind === ORDERED ? li : null };
   }
 
   // The same for the caret or the cell selection's head.
@@ -191,7 +191,7 @@ export class TableMenu {
       const cells = st ? [st.a, st.h] : [tableHere(view.editor, view.sel.head).cell];
       opens.push(...cells.map((c) => c.open));
     }
-    if (item) opens.push(view.editor.blocks(item.wgRow.idx, item.wgRow.idx + 1)[0].pos);
+    if (item) opens.push(view.editor.blocks(item.tpwRow.idx, item.tpwRow.idx + 1)[0].pos);
     const where = follow(view.editor, opens);
     // A peer may have edited since, so the action is made again for where
     // the selection is now, unless what the menu was opened on went and it is
@@ -271,7 +271,7 @@ export class TableMenu {
 
   _caretInto(view, el, e) {
     let pos = view._posNear(e.clientX, e.clientY);
-    if (!el.contains(view.posToDom(pos)?.node ?? null)) pos = (el.wgRow?.leaf ? el.wgRow : view._edgeLeafIn(el, false))?.start ?? null;
+    if (!el.contains(view.posToDom(pos)?.node ?? null)) pos = (el.tpwRow?.leaf ? el.tpwRow : view._edgeLeafIn(el, false))?.start ?? null;
     if (pos === null) return;
     const head = view.posToDom(view.getSelection().head)?.node ?? null;
     if (!el.contains(head)) view.setSelection(pos);

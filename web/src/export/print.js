@@ -18,7 +18,7 @@ export const PRINT_MAX_BLOCKS = 50_000;
 // scrolls the rest, and paper has neither. A box that is fixed would also be
 // on every page, one that sits in a line is cut through between two pages, and
 // one moved or scaled runs off the sheet.
-const AROUND = 'data-wg-print';
+const AROUND = 'data-tpw-print';
 const AROUND_CSS = `@media print {
   [${AROUND}] {
     height: auto !important;
@@ -107,7 +107,7 @@ export class PrintPrep {
     const count = view.editor.blockCount();
     if (view._heights && count > this.maxBlocks) {
       const el = document.createElement('div');
-      el.className = 'wg-print-notice';
+      el.className = 'tpw-print-notice';
       el.setAttribute('data-active', '');
       el.textContent = t('export.tooLongToPrint', count);
       view.root.parentNode.insertBefore(el, view.root);
@@ -127,7 +127,7 @@ export class PrintPrep {
     const setup = setupOf(view.editor);
     if (!setup) return;
     this.saved.sheet = new Style(view.doc);
-    this.saved.sheet.set(['', 'wg-app'].map((name) => rulesFor(setup, () => documentIR(view.index, { suggestions: 'keep' }), name)).join(''));
+    this.saved.sheet.set(['', 'tpw-app'].map((name) => rulesFor(setup, () => documentIR(view.index, { suggestions: 'keep' }), name)).join(''));
     this.saved.untold = hasLines(setup) && !printsHeaders(view.doc.defaultView);
   }
 

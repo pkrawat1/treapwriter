@@ -11,9 +11,9 @@ from test_scroll import load
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-SERVER = os.path.join(REPO, 'target', 'debug', 'wordgard-server')
+SERVER = os.path.join(REPO, 'target', 'debug', 'treapwriter-server')
 
-SEEDS = range(int(os.environ.get('WG_SEEDS', 6)))
+SEEDS = range(int(os.environ.get('TPW_SEEDS', 6)))
 
 PARA2 = 'Each '
 PARA3 = 'Move the'
@@ -22,15 +22,15 @@ PARA3 = 'Move the'
 def open_collab(page, backend, query=''):
     q = '&'.join(x for x in ['backend=mock' if backend == 'mock' else '', query] if x)
     page.goto(f'{BASE}/dom-collab.html?{q}')
-    page.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+    page.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
     # Alice's seed formatting has reached everyone.
-    page.wait_for_function('wgc.converged()', timeout=10000)
+    page.wait_for_function('tpwc.converged()', timeout=10000)
     return page
 
 
 def leaf(page, client, prefix):
     row = page.evaluate("""(a) => {
-      const r = wgc.clients.get(a.client).view.leaves.find((r) => r.text.includes(a.prefix));
+      const r = tpwc.clients.get(a.client).view.leaves.find((r) => r.text.includes(a.prefix));
       return r ? { start: r.start, len: r.len, text: r.text } : null;
     }""", {'client': client, 'prefix': prefix})
     assert row, f'{client}: no leaf with {prefix!r}'
@@ -43,18 +43,18 @@ def place(page, client, prefix, off, head=None):
     r = leaf(page, client, prefix)
     pos = r['start'] + (r['len'] if off is None else off)
     end = pos if head is None else r['start'] + head
-    page.evaluate("""(a) => { const v = wgc.clients.get(a.client).view; v.focus(); v.setSelection(a.pos, a.end); }""",
+    page.evaluate("""(a) => { const v = tpwc.clients.get(a.client).view; v.focus(); v.setSelection(a.pos, a.end); }""",
                   {'client': client, 'pos': pos, 'end': end})
     return pos
 
 
 def texts(page, client):
-    return page.evaluate("(id) => wgc.clients.get(id).view.leaves.map((r) => r.text)", client)
+    return page.evaluate("(id) => tpwc.clients.get(id).view.leaves.map((r) => r.text)", client)
 
 
 def wait_converged(page, timeout=15000):
-    page.wait_for_function('wgc.converged()', timeout=timeout)
-    hashes = page.evaluate('wgc.hashes()')
+    page.wait_for_function('tpwc.converged()', timeout=timeout)
+    hashes = page.evaluate('tpwc.hashes()')
     eq(len(set(hashes)), 1, 'every editor has the same document')
     # The page repaints its badge on a timer.
     page.wait_for_function("document.getElementById('convergence-badge').textContent === 'converged'", timeout=2000)
@@ -64,7 +64,7 @@ def dom_caret(page, client):
     """The DOM selection's head mapped back through `client`'s view."""
     return page.evaluate("""(id) => {
       const s = document.getSelection();
-      return wgc.clients.get(id).view.domToPos(s.focusNode, s.focusOffset);
+      return tpwc.clients.get(id).view.domToPos(s.focusNode, s.focusOffset);
     }""", client)
 
 
@@ -97,13 +97,13 @@ def remote_edit_above_keeps_caret_on_its_character(ed):
     at = 9
     # Alice adds a word to the heading and a whole paragraph above Bob.
     a1 = leaf(p, 'alice', 'Collaborating')['start']
-    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'Live ')", {'at': a1})
+    p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, 'Live ')", {'at': a1})
     a2 = leaf(p, 'alice', PARA2)['start']
-    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'A brand new paragraph.\\n')", {'at': a2})
-    p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.text === 'A brand new paragraph.')", timeout=5000)
+    p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, 'A brand new paragraph.\\n')", {'at': a2})
+    p.wait_for_function("tpwc.clients.get('bob').view.leaves.some((r) => r.text === 'A brand new paragraph.')", timeout=5000)
     r = leaf(p, 'bob', PARA3)
     eq(r['text'], before)
-    sel = p.evaluate("wgc.clients.get('bob').view.getSelection()")
+    sel = p.evaluate("tpwc.clients.get('bob').view.getSelection()")
     eq(sel, {'anchor': r['start'] + at, 'head': r['start'] + at}, 'the model caret moved with the text')
     eq(dom_caret(p, 'bob'), r['start'] + at, 'the DOM caret moved with the text')
     assert sel['head'] > pos
@@ -120,21 +120,21 @@ def remote_edit_in_the_same_block_keeps_caret_and_selection(ed):
     place(p, 'bob', PARA3, 9, 14)
     before = leaf(p, 'bob', PARA3)['text']
     a = leaf(p, 'alice', PARA3)['start']
-    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, '>> ')", {'at': a})
-    p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.text.startsWith('>> Move'))", timeout=5000)
+    p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, '>> ')", {'at': a})
+    p.wait_for_function("tpwc.clients.get('bob').view.leaves.some((r) => r.text.startsWith('>> Move'))", timeout=5000)
     r = leaf(p, 'bob', PARA3)
-    sel = p.evaluate("wgc.clients.get('bob').view.getSelection()")
+    sel = p.evaluate("tpwc.clients.get('bob').view.getSelection()")
     eq(sel, {'anchor': r['start'] + 12, 'head': r['start'] + 17})
     eq(p.evaluate("document.getSelection().toString()"), before[9:14], 'the same text stays selected')
     # The rerender touched only the edited block.
-    eq(p.evaluate("wgc.clients.get('bob').view.stats.rebuiltLeaves"), 1)
+    eq(p.evaluate("tpwc.clients.get('bob').view.stats.rebuiltLeaves"), 1)
 
 
 @test
 def remote_caret_follows_the_peer(ed):
     p = open_collab(ed.page, ed.backend, 'latency=50')
     caret_gap = """(a) => {
-      const bob = wgc.clients.get('bob');
+      const bob = tpwc.clients.get('bob');
       const els = bob.cursors.els.get('alice');
       if (!els || els.box.hidden) return null;
       const r = els.caret.getBoundingClientRect();
@@ -148,7 +148,7 @@ def remote_caret_follows_the_peer(ed):
     place(p, 'alice', PARA2, 5)
     p.wait_for_function(f'({caret_gap})({{prefix: "{PARA2}", off: 5}}) !== null && ({caret_gap})({{prefix: "{PARA2}", off: 5}}) < 2', timeout=5000)
     info = p.evaluate("""(() => {
-      const els = wgc.clients.get('bob').cursors.els.get('alice');
+      const els = tpwc.clients.get('bob').cursors.els.get('alice');
       return { name: els.flag.textContent, flagged: els.box.classList.contains('flagged'),
                color: getComputedStyle(els.caret).backgroundColor, layerEditable: els.box.closest('[contenteditable=true]') === null };
     })()""")
@@ -158,43 +158,43 @@ def remote_caret_follows_the_peer(ed):
     assert info['layerEditable'], 'the overlay is outside the editable root'
     # Alice types: her caret in Bob's column moves along with her text.
     p.keyboard.type('xyz')
-    p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.text.startsWith('Each xyzcolumn'))", timeout=5000)
+    p.wait_for_function("tpwc.clients.get('bob').view.leaves.some((r) => r.text.startsWith('Each xyzcolumn'))", timeout=5000)
     p.wait_for_function(f'({caret_gap})({{prefix: "{PARA2}", off: 8}}) < 2', timeout=5000)
     # A selection shows as highlight rectangles, and Bob's own selection is untouched.
     place(p, 'bob', PARA3, 0)
     place(p, 'alice', PARA2, 0, 40)
-    p.wait_for_function("wgc.clients.get('bob').cursors.els.get('alice').sels.length > 0", timeout=5000)
-    eq(p.evaluate("wgc.clients.get('bob').view.getSelection()")['anchor'], leaf(p, 'bob', PARA3)['start'])
+    p.wait_for_function("tpwc.clients.get('bob').cursors.els.get('alice').sels.length > 0", timeout=5000)
+    eq(p.evaluate("tpwc.clients.get('bob').view.getSelection()")['anchor'], leaf(p, 'bob', PARA3)['start'])
     # Bob's own edits above move Alice's caret too (through his unconfirmed text).
     place(p, 'alice', PARA2, 8)
     p.wait_for_function(f'({caret_gap})({{prefix: "{PARA2}", off: 8}}) < 2', timeout=5000)
-    p.evaluate("wgc.setOffline('bob', true)")
+    p.evaluate("tpwc.setOffline('bob', true)")
     b = leaf(p, 'bob', PARA2)['start']
-    p.evaluate("(a) => wgc.edit('bob', a.at, a.at, 'QQ')", {'at': b})
+    p.evaluate("(a) => tpwc.edit('bob', a.at, a.at, 'QQ')", {'at': b})
     p.wait_for_function(f'({caret_gap})({{prefix: "{PARA2}", off: 10}}) < 2', timeout=5000)
-    p.evaluate("wgc.setOffline('bob', false)")
+    p.evaluate("tpwc.setOffline('bob', false)")
     wait_converged(p)
 
 
 @test
 def the_caret_of_a_peer_back_online_is_where_they_last_put_it(ed):
     p = open_collab(ed.page, ed.backend, 'latency=300')
-    p.evaluate("wgc.setOffline('alice', true)")
+    p.evaluate("tpwc.setOffline('alice', true)")
     place(p, 'alice', PARA2, 0)
     # The first place is held by now, and the second still on its way.
     p.wait_for_timeout(600)
     place(p, 'alice', PARA2, 9)
     p.wait_for_timeout(120)
-    p.evaluate("wgc.setOffline('alice', false)")
+    p.evaluate("tpwc.setOffline('alice', false)")
     p.wait_for_timeout(1500)
-    eq(p.evaluate("wgc.clients.get('bob').book.local(wgc.clients.get('bob').editor).map((c) => c.head)"), [leaf(p, 'bob', PARA2)['start'] + 9])
+    eq(p.evaluate("tpwc.clients.get('bob').book.local(tpwc.clients.get('bob').editor).map((c) => c.head)"), [leaf(p, 'bob', PARA2)['start'] + 9])
 
 
 @test
 def idle_peers_lose_flag_then_caret(ed):
     p = open_collab(ed.page, ed.backend, 'latency=0&flagMs=300&idleMs=900')
     place(p, 'alice', PARA2, 3)
-    box = "wgc.clients.get('bob').cursors.els.get('alice')"
+    box = "tpwc.clients.get('bob').cursors.els.get('alice')"
     p.wait_for_function(f"{box} && !{box}.box.hidden && {box}.box.classList.contains('flagged')", timeout=3000)
     p.wait_for_function(f"!{box}.box.classList.contains('flagged') && !{box}.box.hidden", timeout=3000)
     p.wait_for_function(f"{box}.box.hidden", timeout=3000)
@@ -211,19 +211,19 @@ def ime_composition_survives_remote_edits(ed):
     p = open_collab(ed.page, ed.backend, 'latency=30')
     place(p, 'bob', PARA3, 9)
     before = leaf(p, 'bob', PARA3)['text']
-    p.evaluate(f"window.__el = wgc.clients.get('bob').view.leaves.find((r) => r.text.includes('{PARA3}')).el")
+    p.evaluate(f"window.__el = tpwc.clients.get('bob').view.leaves.find((r) => r.text.includes('{PARA3}')).el")
     s = cdp(p)
     s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
     s.send('Input.imeSetComposition', {'text': 'にほ', 'selectionStart': 2, 'selectionEnd': 2})
-    assert p.evaluate("!!wgc.clients.get('bob').view.composing")
+    assert p.evaluate("!!tpwc.clients.get('bob').view.composing")
     # Alice edits the same block before the composition, and the heading.
     a = leaf(p, 'alice', PARA3)['start']
-    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'AA ')", {'at': a})
+    p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, 'AA ')", {'at': a})
     h = leaf(p, 'alice', 'Collaborating')['start']
-    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'Top ')", {'at': h})
-    p.wait_for_function("wgc.clients.get('bob').editor.textContent(0, wgc.clients.get('bob').editor.len()).includes('Top Collab')", timeout=5000)
+    p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, 'Top ')", {'at': h})
+    p.wait_for_function("tpwc.clients.get('bob').editor.textContent(0, tpwc.clients.get('bob').editor.len()).includes('Top Collab')", timeout=5000)
     mid = p.evaluate("""(() => {
-      const bob = wgc.clients.get('bob');
+      const bob = tpwc.clients.get('bob');
       return { composing: !!bob.view.composing, same: window.__el.isConnected && window.__el === bob.view.leaves.find((r) => r.text.includes('Move the')).el,
                dom: window.__el.textContent, heading: document.querySelector('#bob-editor h1')?.textContent ?? '' };
     })()""")
@@ -236,7 +236,7 @@ def ime_composition_survives_remote_edits(ed):
     want = 'AA ' + before[:9] + '日本' + before[9:]
     r = leaf(p, 'bob', PARA3)
     eq(r['text'], want, 'the commit lands after the remote text, nothing reverted')
-    eq(p.evaluate("wgc.clients.get('bob').view.getSelection()")['head'], r['start'] + 3 + 9 + 2)
+    eq(p.evaluate("tpwc.clients.get('bob').view.getSelection()")['head'], r['start'] + 3 + 9 + 2)
     eq(p.evaluate("window.__el.isConnected ? window.__el.textContent : document.querySelector('#bob-editor').innerText"), want)
     eq(dom_caret(p, 'bob'), r['start'] + 3 + 9 + 2)
     wait_converged(p)
@@ -251,14 +251,14 @@ def compose_through(p, s, remote):
     composition, then Bob commits 日本. Returns the text before."""
     place(p, 'bob', PARA3, 9)
     before = leaf(p, 'bob', PARA3)['text']
-    p.evaluate(f"window.__el = wgc.clients.get('bob').view.leaves.find((r) => r.text.includes('{PARA3}')).el")
+    p.evaluate(f"window.__el = tpwc.clients.get('bob').view.leaves.find((r) => r.text.includes('{PARA3}')).el")
     s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
     s.send('Input.imeSetComposition', {'text': 'にほ', 'selectionStart': 2, 'selectionEnd': 2})
-    v = p.evaluate("wgc.clients.get('bob').editor.collabVersion()")
+    v = p.evaluate("tpwc.clients.get('bob').editor.collabVersion()")
     remote()
-    p.wait_for_function(f"wgc.clients.get('bob').editor.collabVersion() > {v}", timeout=5000)
+    p.wait_for_function(f"tpwc.clients.get('bob').editor.collabVersion() > {v}", timeout=5000)
     p.wait_for_timeout(50)
-    assert p.evaluate("!!wgc.clients.get('bob').view.composing"), 'still composing'
+    assert p.evaluate("!!tpwc.clients.get('bob').view.composing"), 'still composing'
     assert p.evaluate("window.__el.isConnected"), 'the composing element stayed in the document'
     s.send('Input.insertText', {'text': '日本'})
     return before
@@ -268,17 +268,17 @@ def compose_through(p, s, remote):
 def a_colour_picked_before_composing_survives_a_remote_edit(ed):
     p = open_collab(ed.page, ed.backend, 'latency=30')
     place(p, 'bob', PARA2, 5)
-    p.evaluate("async () => (await import('/src/dom/formatting.js')).setStyle(wgc.clients.get('bob').view, 'color', '#00aa00')")
+    p.evaluate("async () => (await import('/src/dom/formatting.js')).setStyle(tpwc.clients.get('bob').view, 'color', '#00aa00')")
     s = cdp(p)
     s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
-    p.evaluate("(at) => wgc.edit('alice', at, at, 'AA ')", leaf(p, 'alice', PARA3)['start'])
-    p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.text.startsWith('AA '))", timeout=5000)
-    assert p.evaluate("!!wgc.clients.get('bob').view.composing"), 'still composing'
+    p.evaluate("(at) => tpwc.edit('alice', at, at, 'AA ')", leaf(p, 'alice', PARA3)['start'])
+    p.wait_for_function("tpwc.clients.get('bob').view.leaves.some((r) => r.text.startsWith('AA '))", timeout=5000)
+    assert p.evaluate("!!tpwc.clients.get('bob').view.composing"), 'still composing'
     s.send('Input.insertText', {'text': '日本'})
     wait_converged(p)
     for who in ('alice', 'bob'):
         eq(p.evaluate("""(who) => {
-          const r = wgc.clients.get(who).view.leaves.find((r) => r.text.includes('日本'));
+          const r = tpwc.clients.get(who).view.leaves.find((r) => r.text.includes('日本'));
           let at = 0;
           return r.spans.map(([n, , , attrs]) => [r.text.slice(at, at += n), attrs?.color]).filter((x) => x[1]);
         }""", who), [['日本', '#00aa00']], who)
@@ -289,7 +289,7 @@ def ime_composition_survives_a_remote_split_of_its_block(ed):
     p = open_collab(ed.page, ed.backend, 'latency=30')
     s = cdp(p)
     a = leaf(p, 'alice', PARA3)['start']
-    before = compose_through(p, s, lambda: p.evaluate("(a) => wgc.edit('alice', a.at, a.at, '\\n')", {'at': a + 4}))
+    before = compose_through(p, s, lambda: p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, '\\n')", {'at': a + 4}))
     eq(leaf(p, 'bob', 'the 日本')['text'], before[4:9] + '日本' + before[9:])
     eq(leaf(p, 'bob', 'Move')['text'], 'Move')
     wait_converged(p)
@@ -303,7 +303,7 @@ def ime_composition_survives_a_peer_deleting_the_block_above(ed):
     b = leaf(p, 'alice', PARA2)
     c = leaf(p, 'alice', PARA3)
     # Alice deletes the whole paragraph above Bob's, block boundary included.
-    before = compose_through(p, s, lambda: p.evaluate("(a) => wgc.edit('alice', a.from, a.to, '')", {'from': b['start'], 'to': c['start']}))
+    before = compose_through(p, s, lambda: p.evaluate("(a) => tpwc.edit('alice', a.from, a.to, '')", {'from': b['start'], 'to': c['start']}))
     eq(leaf(p, 'bob', PARA3)['text'], before[:9] + '日本' + before[9:])
     eq(len(texts(p, 'bob')), 2)
     wait_converged(p)
@@ -312,13 +312,13 @@ def ime_composition_survives_a_peer_deleting_the_block_above(ed):
 @test(backends=['wasm'])
 def ime_composition_in_a_list_survives_a_peer_joining_the_paragraph_above(ed):
     p = open_collab(ed.page, ed.backend, 'latency=30')
-    p.evaluate("""(() => { const c = wgc.clients.get('alice'); const l = c.view.leaves[2];
+    p.evaluate("""(() => { const c = tpwc.clients.get('alice'); const l = c.view.leaves[2];
       c.editor.setBlockKind(l.start, l.start, 9, c.author, Date.now()); c.view.refresh(); c.onLocalChange(); })()""")
     p.wait_for_function("document.querySelectorAll('#bob-editor ul > li').length === 1", timeout=5000)
     s = cdp(p)
 
     def join():
-        p.evaluate("""(() => { const c = wgc.clients.get('alice'); const l = c.view.leaves[1];
+        p.evaluate("""(() => { const c = tpwc.clients.get('alice'); const l = c.view.leaves[1];
           c.editor.setBlockKind(l.start, l.start, 9, c.author, Date.now()); c.view.refresh(); c.onLocalChange(); })()""")
     before = compose_through(p, s, join)
     eq(leaf(p, 'bob', PARA3)['text'], before[:9] + '日本' + before[9:])
@@ -330,12 +330,12 @@ def ime_composition_in_a_list_survives_a_peer_joining_the_paragraph_above(ed):
 def ime_composition_in_a_list_survives_a_peer_adding_items_above(ed):
     p = open_collab(ed.page, ed.backend, 'latency=30')
     # Alice turns the two paragraphs into a bullet list.
-    p.evaluate("""(() => { const c = wgc.clients.get('alice'); const ls = c.view.leaves;
+    p.evaluate("""(() => { const c = tpwc.clients.get('alice'); const ls = c.view.leaves;
       c.editor.setBlockKind(ls[1].start, ls[2].start, 9, c.author, Date.now()); c.view.refresh(); c.onLocalChange(); })()""")
     p.wait_for_function("document.querySelectorAll('#bob-editor ul > li').length === 2", timeout=5000)
     s = cdp(p)
     a = leaf(p, 'alice', PARA2)['start']
-    before = compose_through(p, s, lambda: p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'First item\\nSecond item\\n')", {'at': a}))
+    before = compose_through(p, s, lambda: p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, 'First item\\nSecond item\\n')", {'at': a}))
     eq(leaf(p, 'bob', PARA3)['text'], before[:9] + '日本' + before[9:])
     eq(p.evaluate("[...document.querySelectorAll('#bob-editor ul > li')].map((li) => li.textContent.slice(0, 11))"),
        ['First item', 'Second item', 'Each column', 'Move the 日本'])
@@ -351,32 +351,32 @@ def ime_composition_beside_an_image_survives_remote_edits(ed):
     composed beside an image has to get a paragraph of its own."""
     p = open_collab(ed.page, ed.backend, 'latency=30')
     last = leaf(p, 'alice', PARA3)
-    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, a.text)", {'at': last['start'] + last['len'], 'text': '\n' + IMAGE})
-    p.wait_for_function("document.querySelectorAll('#bob-editor img.wg-image').length === 1", timeout=5000)
+    p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, a.text)", {'at': last['start'] + last['len'], 'text': '\n' + IMAGE})
+    p.wait_for_function("document.querySelectorAll('#bob-editor img.tpw-image').length === 1", timeout=5000)
     wait_converged(p)
     place(p, 'bob', '![dot]', None)
     s = cdp(p)
     s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
-    v = p.evaluate("wgc.clients.get('bob').editor.collabVersion()")
+    v = p.evaluate("tpwc.clients.get('bob').editor.collabVersion()")
     h = leaf(p, 'alice', 'Collaborating')['start']
-    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'Top ')", {'at': h})
-    p.wait_for_function(f"wgc.clients.get('bob').editor.collabVersion() > {v}", timeout=5000)
+    p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, 'Top ')", {'at': h})
+    p.wait_for_function(f"tpwc.clients.get('bob').editor.collabVersion() > {v}", timeout=5000)
     p.wait_for_timeout(50)
-    assert p.evaluate("!!wgc.clients.get('bob').view.composing"), 'still composing'
+    assert p.evaluate("!!tpwc.clients.get('bob').view.composing"), 'still composing'
     s.send('Input.insertText', {'text': '日本'})
     eq(texts(p, 'bob')[-2:], [IMAGE, '日本'])
-    eq(p.evaluate("document.querySelectorAll('#bob-editor img.wg-image').length"), 1)
+    eq(p.evaluate("document.querySelectorAll('#bob-editor img.tpw-image').length"), 1)
     r = leaf(p, 'bob', '日本')
-    eq(p.evaluate("wgc.clients.get('bob').view.getSelection()")['head'], r['start'] + 2)
+    eq(p.evaluate("tpwc.clients.get('bob').view.getSelection()")['head'], r['start'] + 2)
     wait_converged(p)
     eq(texts(p, 'alice')[-2:], [IMAGE, '日本'])
-    eq(p.evaluate("document.querySelectorAll('#alice-editor img.wg-image').length"), 1)
+    eq(p.evaluate("document.querySelectorAll('#alice-editor img.tpw-image').length"), 1)
 
 
 @test
 def offline_then_online_converges(ed):
     p = open_collab(ed.page, ed.backend, 'latency=50')
-    p.evaluate("wgc.setOffline('bob', true)")
+    p.evaluate("tpwc.setOffline('bob', true)")
     place(p, 'alice', PARA2, None)
     p.keyboard.type(' Alice online.')
     place(p, 'bob', PARA3, None)
@@ -385,9 +385,9 @@ def offline_then_online_converges(ed):
     p.keyboard.type('Bob new line.')
     time.sleep(0.5)
     assert 'Alice online.' not in leaf(p, 'bob', PARA2)['text']
-    assert not p.evaluate('wgc.converged()')
+    assert not p.evaluate('tpwc.converged()')
     eq(p.evaluate("document.getElementById('convergence-badge').textContent"), 'syncing')
-    p.evaluate("wgc.setOffline('bob', false)")
+    p.evaluate("tpwc.setOffline('bob', false)")
     wait_converged(p)
     eq(texts(p, 'alice'), texts(p, 'bob'))
     assert leaf(p, 'bob', PARA2)['text'].endswith('Alice online.')
@@ -414,7 +414,7 @@ def take_turns(p, keys, waits):
     while any(left.values()):
         for who, k in left.items():
             if k:
-                p.evaluate("(id) => wgc.clients.get(id).view.focus()", who)
+                p.evaluate("(id) => tpwc.clients.get(id).view.focus()", who)
                 p.keyboard.press(k.pop(0))
                 p.wait_for_timeout(waits[i % len(waits)])
                 i += 1
@@ -462,14 +462,14 @@ def a_word_undone_and_redone_beside_what_a_peer_typed_goes_on_in_one_piece(ed):
         place(p, c, PARA2, None)
     take_turns(p, {'alice': 'On', 'bob': 'Tw'}, [100])
     wait_converged(p)
-    p.evaluate("wgc.clients.get('alice').view.focus()")
+    p.evaluate("tpwc.clients.get('alice').view.focus()")
     p.keyboard.press(f'{MOD}+z')
     assert 'On' not in leaf(p, 'alice', PARA2)['text']
     wait_converged(p)
     p.keyboard.press(f'{MOD}+Shift+z')
     p.keyboard.type('e')
     wait_converged(p)
-    p.evaluate("wgc.clients.get('bob').view.focus()")
+    p.evaluate("tpwc.clients.get('bob').view.focus()")
     p.keyboard.type('o')
     whole(p, who, ['One', 'Two'])
 
@@ -483,8 +483,8 @@ def a_composition_goes_on_the_word_before_it_when_a_peer_types_there(ed):
     s = cdp(p)
     s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
     at = leaf(p, 'alice', PARA2)
-    p.evaluate("(at) => wgc.edit('alice', at, at, 'XY')", at['start'] + at['len'])
-    p.wait_for_function("wgc.clients.get('bob').editor.textContent(0, wgc.clients.get('bob').editor.len()).includes('XY')", timeout=5000)
+    p.evaluate("(at) => tpwc.edit('alice', at, at, 'XY')", at['start'] + at['len'])
+    p.wait_for_function("tpwc.clients.get('bob').editor.textContent(0, tpwc.clients.get('bob').editor.len()).includes('XY')", timeout=5000)
     s.send('Input.insertText', {'text': '日本'})
     p.keyboard.type('c')
     whole(p, ['alice', 'bob'], ['Ab日本c', 'XY'])
@@ -505,16 +505,16 @@ def the_caret_stays_in_a_paragraph_a_peer_types_in_while_the_focus_is_elsewhere(
         for ch in 'abc':
             n = leaf(p, 'alice', PARA2)['len']
             at = leaf(p, 'bob', PARA2)['start'] + 8
-            p.evaluate("(a) => wgc.edit('bob', a.at, a.at, a.ch)", {'at': at, 'ch': ch})
-            p.wait_for_function("([t, n]) => wgc.clients.get('alice').view.leaves.find((r) => r.text.startsWith(t)).len > n", arg=[PARA2, n], timeout=5000)
+            p.evaluate("(a) => tpwc.edit('bob', a.at, a.at, a.ch)", {'at': at, 'ch': ch})
+            p.wait_for_function("([t, n]) => tpwc.clients.get('alice').view.leaves.find((r) => r.text.startsWith(t)).len > n", arg=[PARA2, n], timeout=5000)
         eq(p.evaluate("document.activeElement.id"), 'elsewhere', 'the focus is left alone')
 
     leave_and_let_bob_type()
     r = leaf(p, 'alice', PARA2)
     end = r['start'] + r['len']
-    eq(p.evaluate("wgc.clients.get('alice').view.getSelection()"), {'anchor': end, 'head': end})
+    eq(p.evaluate("tpwc.clients.get('alice').view.getSelection()"), {'anchor': end, 'head': end})
     # Back as Tab brings it, without the view being told where to go.
-    p.evaluate("wgc.clients.get('alice').view.root.focus()")
+    p.evaluate("tpwc.clients.get('alice').view.root.focus()")
     p.wait_for_timeout(100)
     eq(dom_caret(p, 'alice'), end)
     p.keyboard.type('!')
@@ -524,14 +524,14 @@ def the_caret_stays_in_a_paragraph_a_peer_types_in_while_the_focus_is_elsewhere(
     leave_and_let_bob_type()
     r = leaf(p, 'alice', PARA2)
     box = p.evaluate("""(at) => {
-      const v = wgc.clients.get('alice').view, d = v.posToDom(at), g = document.createRange();
+      const v = tpwc.clients.get('alice').view, d = v.posToDom(at), g = document.createRange();
       g.setStart(d.node, d.offset); g.setEnd(d.node, d.offset + 1);
       const b = g.getBoundingClientRect();
       return { x: b.left + 1, y: b.top + b.height / 2 };
     }""", r['start'])
     p.mouse.click(box['x'], box['y'])
     p.wait_for_timeout(100)
-    eq(p.evaluate("wgc.clients.get('alice').view.getSelection()"), {'anchor': r['start'], 'head': r['start']})
+    eq(p.evaluate("tpwc.clients.get('alice').view.getSelection()"), {'anchor': r['start'], 'head': r['start']})
     wait_converged(p)
 
 
@@ -541,16 +541,16 @@ def undo_after_a_remote_edit_undoes_only_local_text(ed):
     original = leaf(p, 'alice', PARA2)['text']
     place(p, 'alice', PARA2, None)
     # A slow machine would else spread the word over two undo steps.
-    p.evaluate("wgc.clients.get('alice').view.editor.setUndoCoalesceMs(60000)")
+    p.evaluate("tpwc.clients.get('alice').view.editor.setUndoCoalesceMs(60000)")
     p.keyboard.type(' Hello')
     b = leaf(p, 'bob', PARA2)['start']
-    p.evaluate("(a) => wgc.edit('bob', a.at, a.at, '>> ')", {'at': b})
-    p.wait_for_function("wgc.clients.get('alice').view.leaves.some((r) => r.text.startsWith('>> Each'))", timeout=5000)
+    p.evaluate("(a) => tpwc.edit('bob', a.at, a.at, '>> ')", {'at': b})
+    p.wait_for_function("tpwc.clients.get('alice').view.leaves.some((r) => r.text.startsWith('>> Each'))", timeout=5000)
     p.keyboard.press(f'{MOD}+z')
     r = leaf(p, 'alice', PARA2)
     eq(r['text'], '>> ' + original, 'the peer text stays, the local typing goes')
     end = r['start'] + r['len']
-    eq(p.evaluate("wgc.clients.get('alice').view.getSelection()"), {'anchor': end, 'head': end}, 'the caret goes back to where the typing was')
+    eq(p.evaluate("tpwc.clients.get('alice').view.getSelection()"), {'anchor': end, 'head': end}, 'the caret goes back to where the typing was')
     eq(dom_caret(p, 'alice'), end)
     p.keyboard.press(f'{MOD}+Shift+z')
     eq(leaf(p, 'alice', PARA2)['text'], '>> ' + original + ' Hello')
@@ -568,8 +568,8 @@ def backspace_after_an_autoformat_undoes_it_only_until_a_peer_edits(ed):
     p.keyboard.type(' **c**')
     eq(leaf(p, 'alice', PARA2)['text'], original + ' **b** c')
     b = leaf(p, 'bob', PARA2)['start']
-    p.evaluate("(a) => wgc.edit('bob', a.at, a.at, '>> ')", {'at': b})
-    p.wait_for_function("wgc.clients.get('alice').view.leaves.some((r) => r.text.startsWith('>> Each'))", timeout=5000)
+    p.evaluate("(a) => tpwc.edit('bob', a.at, a.at, '>> ')", {'at': b})
+    p.wait_for_function("tpwc.clients.get('alice').view.leaves.some((r) => r.text.startsWith('>> Each'))", timeout=5000)
     p.keyboard.press('Backspace')
     eq(leaf(p, 'alice', PARA2)['text'], '>> ' + original + ' **b** ', 'a plain delete')
     wait_converged(p)
@@ -579,15 +579,15 @@ def backspace_after_an_autoformat_undoes_it_only_until_a_peer_edits(ed):
 def hostile_peer_names_and_colors_stay_inert(ed):
     p = open_collab(ed.page, ed.backend, 'latency=0')
     p.evaluate("""(() => {
-      const bob = wgc.clients.get('bob');
+      const bob = tpwc.clients.get('bob');
       bob.book.receive({ id: 'mallory', name: '<img src=x onerror="window.__pwned=1">', color: 'red;background:url(javascript:window.__pwned=1)',
                          version: bob.editor.collabVersion(), anchor: 3, head: 3 });
       bob.redraw();
     })()""")
-    p.wait_for_function("wgc.clients.get('bob').cursors.els.has('mallory')")
+    p.wait_for_function("tpwc.clients.get('bob').cursors.els.has('mallory')")
     got = p.evaluate("""(() => {
-      const els = wgc.clients.get('bob').cursors.els.get('mallory');
-      return { imgs: els.box.querySelectorAll('img').length, text: els.flag.textContent, color: els.box.style.getPropertyValue('--wg-peer'),
+      const els = tpwc.clients.get('bob').cursors.els.get('mallory');
+      return { imgs: els.box.querySelectorAll('img').length, text: els.flag.textContent, color: els.box.style.getPropertyValue('--tpw-peer'),
                pwned: !!window.__pwned };
     })()""")
     eq(got['imgs'], 0)
@@ -600,14 +600,14 @@ FUZZ = """async (seed) => {
   let s = seed >>> 0;
   const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
   const pick = (a) => a[Math.floor(rnd() * a.length)];
-  const ids = [...wgc.clients.keys()];
+  const ids = [...tpwc.clients.keys()];
   const words = ['x', 'yz', ' hello ', '\\n', 'Q\\nR', ''];
   for (let k = 0; k < 80; k++) {
     const id = pick(ids);
-    const c = wgc.clients.get(id);
+    const c = tpwc.clients.get(id);
     const r = rnd();
-    if (r < 0.08) wgc.setOffline(id, !c.offline);
-    else if (r < 0.16) wgc.setLatency(id, Math.floor(rnd() * 300));
+    if (r < 0.08) tpwc.setOffline(id, !c.offline);
+    else if (r < 0.16) tpwc.setLatency(id, Math.floor(rnd() * 300));
     else {
       // Edits land inside leaves, as a user's would: never on a sentinel.
       const leaves = c.view.leaves;
@@ -616,12 +616,12 @@ FUZZ = """async (seed) => {
       const to = Math.min(l.start + l.len, from + (rnd() < 0.3 ? Math.floor(rnd() * 5) : 0));
       const text = pick(words);
       if (from === to && !text) continue;
-      wgc.edit(id, from, to, text);
+      tpwc.edit(id, from, to, text);
       if (rnd() < 0.3) c.view.setSelection(from);
     }
     await new Promise((res) => setTimeout(res, rnd() * 40));
   }
-  for (const id of ids) if (wgc.clients.get(id).offline) wgc.setOffline(id, false);
+  for (const id of ids) if (tpwc.clients.get(id).offline) tpwc.setOffline(id, false);
 }"""
 
 
@@ -635,7 +635,7 @@ def fuzzed_concurrent_edits_converge_and_render_the_model(ed):
         wait_converged(p, timeout=20000)
         bad = p.evaluate("""(() => {
           const out = [];
-          for (const [id, c] of wgc.clients) {
+          for (const [id, c] of tpwc.clients) {
             for (const r of c.view.leaves) {
               const dom = r.el.textContent;
               if (dom !== r.text) out.push([id, r.text, dom]);
@@ -655,7 +655,7 @@ def call(page, client, js):
     """Runs `js`, a function of (editor, author, view), as `client`'s own
     edit: applied to its editor, drawn, and sent like one the view made."""
     return page.evaluate("""([id, fn]) => {
-      const c = wgc.clients.get(id);
+      const c = tpwc.clients.get(id);
       const out = (0, eval)(fn)(c.editor, c.author, c.view);
       c.view.refresh();
       c.onLocalChange();
@@ -670,7 +670,7 @@ def dom_text(page, client):
 def table_shape(page, client):
     """What the model holds that no view draws, and each table's depth."""
     return page.evaluate("""([id, TABLE, ROW, CELL]) => {
-      const e = wgc.clients.get(id).editor;
+      const e = tpwc.clients.get(id).editor;
       const all = e.blocks(0, e.blockCount());
       const bad = [];
       const tables = [];
@@ -709,7 +709,7 @@ def text_typed_into_a_row_a_peer_deletes_stays_visible_to_both(ed):
 
         # Whoever is offline meanwhile is the one who rebases and repairs.
         away = 'alice' if deleter_rebases else 'bob'
-        p.evaluate("(id) => wgc.setOffline(id, true)", away)
+        p.evaluate("(id) => tpwc.setOffline(id, true)", away)
         call(p, 'alice', """(e, a) => {
           const t = e.blocks(0, e.blockCount()).find((b) => b.kind === 11);
           e.tableDeleteRow(t.pos, 0, a, Date.now());
@@ -719,8 +719,8 @@ def text_typed_into_a_row_a_peer_deletes_stays_visible_to_both(ed):
         assert 'typed' not in dom_text(p, 'alice')
         # The other one's edit is on the server before this one returns.
         here = 'bob' if deleter_rebases else 'alice'
-        p.wait_for_function("(id) => wgc.clients.get(id).editor.collabSendable() == null", arg=here, timeout=5000)
-        p.evaluate("(id) => wgc.setOffline(id, false)", away)
+        p.wait_for_function("(id) => tpwc.clients.get(id).editor.collabSendable() == null", arg=here, timeout=5000)
+        p.evaluate("(id) => tpwc.setOffline(id, false)", away)
         wait_converged(p)
 
         for who in ('alice', 'bob'):
@@ -731,10 +731,10 @@ def text_typed_into_a_row_a_peer_deletes_stays_visible_to_both(ed):
             # One word in one cell, however many batches it arrived in.
             shown = [r for r in texts(p, who) if 'typed' in r]
             eq(shown, ['typed'], f'{who}: the typing stays together')
-            eq(p.evaluate("(id) => wgc.clients.get(id).view.leaves.find((r) => r.text === 'typed').el.closest('td') !== null", who),
+            eq(p.evaluate("(id) => tpwc.clients.get(id).view.leaves.find((r) => r.text === 'typed').el.closest('td') !== null", who),
                True, f'{who}: in a table cell')
             # Every leaf the model has is on screen with its text.
-            eq(p.evaluate("(id) => wgc.clients.get(id).view.leaves.filter((r) => r.el.textContent !== r.text).length", who), 0)
+            eq(p.evaluate("(id) => tpwc.clients.get(id).view.leaves.filter((r) => r.el.textContent !== r.text).length", who), 0)
         eq(texts(p, 'alice'), texts(p, 'bob'))
         assert 'W' not in texts(p, 'alice') and 'Y' in texts(p, 'alice')
 
@@ -748,18 +748,18 @@ def a_table_inserted_on_a_paragraph_a_peer_backspaces_keeps_the_text_above_visib
     wait_converged(p)
     above = leaf(p, 'bob', PARA2)['text']
     assert len(above) > 20, above
-    empty = p.evaluate("wgc.clients.get('alice').view.getSelection().head")
-    eq(p.evaluate("(pos) => wgc.clients.get('bob').view.leaves.find((r) => r.start === pos).text", empty), '')
+    empty = p.evaluate("tpwc.clients.get('alice').view.getSelection().head")
+    eq(p.evaluate("(pos) => tpwc.clients.get('bob').view.leaves.find((r) => r.start === pos).text", empty), '')
 
-    p.evaluate("wgc.setOffline('bob', true)")
+    p.evaluate("tpwc.setOffline('bob', true)")
     # Alice puts a table on the empty paragraph ...
-    p.evaluate("(pos) => { const v = wgc.clients.get('alice').view; v.focus(); v.setSelection(pos, pos); v.insertTable(2, 2); }", empty)
+    p.evaluate("(pos) => { const v = tpwc.clients.get('alice').view; v.focus(); v.setSelection(pos, pos); v.insertTable(2, 2); }", empty)
     # ... while Bob backspaces that paragraph away.
-    p.evaluate("(pos) => { const v = wgc.clients.get('bob').view; v.focus(); v.setSelection(pos, pos); }", empty)
+    p.evaluate("(pos) => { const v = tpwc.clients.get('bob').view; v.focus(); v.setSelection(pos, pos); }", empty)
     p.keyboard.press('Backspace')
     eq(leaf(p, 'bob', PARA2)['text'], above)
-    p.wait_for_function("wgc.clients.get('alice').editor.collabSendable() == null", timeout=5000)
-    p.evaluate("wgc.setOffline('bob', false)")
+    p.wait_for_function("tpwc.clients.get('alice').editor.collabSendable() == null", timeout=5000)
+    p.evaluate("tpwc.setOffline('bob', false)")
     wait_converged(p)
 
     for who in ('alice', 'bob'):
@@ -768,14 +768,14 @@ def a_table_inserted_on_a_paragraph_a_peer_backspaces_keeps_the_text_above_visib
         eq(leaf(p, who, PARA2)['text'], above)
         eq(table_shape(p, who), {'bad': [], 'tables': [0]}, who)
         eq(p.evaluate("(id) => document.querySelectorAll('#' + id + '-editor table').length", who), 1)
-        eq(p.evaluate("(id) => wgc.clients.get(id).view.leaves.filter((r) => r.el.textContent !== r.text).length", who), 0)
+        eq(p.evaluate("(id) => tpwc.clients.get(id).view.leaves.filter((r) => r.el.textContent !== r.text).length", who), 0)
     eq(texts(p, 'alice'), texts(p, 'bob'))
 
 
 def start_server():
     if not os.path.exists(SERVER):
         env = dict(os.environ, SDKROOT=os.environ.get('SDKROOT', '/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk'))
-        subprocess.run(['cargo', 'build', '-q', '-p', 'wordgard-server'], cwd=REPO, env=env, check=True)
+        subprocess.run(['cargo', 'build', '-q', '-p', 'treapwriter-server'], cwd=REPO, env=env, check=True)
     proc = subprocess.Popen([SERVER, '--port', '0', '--web', os.path.join(REPO, 'web')], stdout=subprocess.PIPE, text=True)
     line = proc.stdout.readline()
     m = re.search(r'http://([\d.]+:\d+)', line)
@@ -794,34 +794,34 @@ def two_pages_over_the_server_converge(ed):
             pg = ed.page if i == 0 else ed.page.context.new_page()
             pg.on('pageerror', lambda e: ed.errors.append(str(e)))
             pg.goto(f'http://{host}/dom-collab.html?{q}&author={10 + i}&name={name}')
-            pg.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+            pg.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
             pages.append(pg)
         a, b = pages
-        a.wait_for_function('wgc.clients.get("c0").view.leaves.length > 0')
+        a.wait_for_function('tpwc.clients.get("c0").view.leaves.length > 0')
         # Both type at the end of the seed text at the same time.
-        a.evaluate("""(() => { const v = wgc.clients.get('c0').view; v.focus(); const l = v.leaves[v.leaves.length - 1]; v.setSelection(l.start + l.len); })()""")
-        b.evaluate("""(() => { const v = wgc.clients.get('c0').view; v.focus(); const l = v.leaves[0]; v.setSelection(l.start); })()""")
+        a.evaluate("""(() => { const v = tpwc.clients.get('c0').view; v.focus(); const l = v.leaves[v.leaves.length - 1]; v.setSelection(l.start + l.len); })()""")
+        b.evaluate("""(() => { const v = tpwc.clients.get('c0').view; v.focus(); const l = v.leaves[0]; v.setSelection(l.start); })()""")
         for k in range(6):
             a.keyboard.type(f'a{k}')
             b.keyboard.type(f'b{k}')
         for pg in pages:
-            pg.wait_for_function('wgc.converged()', timeout=10000)
-        ha, hb = a.evaluate('wgc.hashes()[0]'), b.evaluate('wgc.hashes()[0]')
+            pg.wait_for_function('tpwc.converged()', timeout=10000)
+        ha, hb = a.evaluate('tpwc.hashes()[0]'), b.evaluate('tpwc.hashes()[0]')
         eq(ha, hb, 'both pages hold the same document')
-        ta = a.evaluate("wgc.clients.get('c0').view.leaves.map((r) => r.text).join('\\n')")
+        ta = a.evaluate("tpwc.clients.get('c0').view.leaves.map((r) => r.text).join('\\n')")
         assert 'a0a1a2a3a4a5' in ta and 'b0b1b2b3b4b5' in ta, ta
         # The peer's caret is drawn in each page.
         for pg in pages:
-            pg.wait_for_function("wgc.clients.get('c0').cursors.els.size === 1 && ![...wgc.clients.get('c0').cursors.els.values()][0].box.hidden", timeout=5000)
+            pg.wait_for_function("tpwc.clients.get('c0').cursors.els.size === 1 && ![...tpwc.clients.get('c0').cursors.els.values()][0].box.hidden", timeout=5000)
         # Ben goes offline, both edit, Ben comes back.
-        b.evaluate("wgc.setOffline('c0', true)")
+        b.evaluate("tpwc.setOffline('c0', true)")
         a.keyboard.type(' online')
         b.keyboard.type(' offline')
         time.sleep(0.3)
-        b.evaluate("wgc.setOffline('c0', false)")
+        b.evaluate("tpwc.setOffline('c0', false)")
         for pg in pages:
-            pg.wait_for_function('wgc.converged()', timeout=10000)
-        eq(a.evaluate('wgc.hashes()[0]'), b.evaluate('wgc.hashes()[0]'))
+            pg.wait_for_function('tpwc.converged()', timeout=10000)
+        eq(a.evaluate('tpwc.hashes()[0]'), b.evaluate('tpwc.hashes()[0]'))
     finally:
         proc.terminate()
         proc.wait(timeout=5)
@@ -835,17 +835,17 @@ def canvas_collab_ws_page_still_syncs_with_the_dom_page(ed):
         doc = f'e2e-canvas-{int(time.time() * 1000)}'
         canvas = ed.page
         canvas.goto(f'http://{host}/collab-ws.html?doc={doc}&author=20')
-        canvas.wait_for_function('window.wgView && window.wgTransport && window.wgTransport.joined', timeout=15000)
+        canvas.wait_for_function('window.tpwView && window.tpwTransport && window.tpwTransport.joined', timeout=15000)
         dom = ed.page.context.new_page()
         dom.on('pageerror', lambda e: ed.errors.append(str(e)))
         dom.goto(f'http://{host}/dom-collab.html?clients=1&ws=ws://{host}/ws&doc={doc}&author=21')
-        dom.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
-        dom.evaluate("""(() => { const v = wgc.clients.get('c0').view; v.focus(); v.setSelection(v.leaves[0].start); })()""")
+        dom.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
+        dom.evaluate("""(() => { const v = tpwc.clients.get('c0').view; v.focus(); v.setSelection(v.leaves[0].start); })()""")
         dom.keyboard.type('From the DOM view. ')
-        canvas.wait_for_function("wgEditor.textContent(0, wgEditor.len()).includes('From the DOM view. ')", timeout=10000)
+        canvas.wait_for_function("tpwEditor.textContent(0, tpwEditor.len()).includes('From the DOM view. ')", timeout=10000)
         canvas.wait_for_function("document.getElementById('sync-badge').textContent === 'in sync with server'", timeout=10000)
-        dom.wait_for_function('wgc.converged()', timeout=10000)
-        eq(canvas.evaluate('wgEditor.docHash()'), dom.evaluate('wgc.hashes()[0]'))
+        dom.wait_for_function('tpwc.converged()', timeout=10000)
+        eq(canvas.evaluate('tpwEditor.docHash()'), dom.evaluate('tpwc.hashes()[0]'))
     finally:
         proc.terminate()
         proc.wait(timeout=5)
@@ -867,9 +867,9 @@ def a_phone_shows_one_persons_column_at_a_time(ed):
        [['Alice', 'false'], ['Bob', 'true']])
     # Alice's caret is drawn where she types, on a page that was not showing.
     p.wait_for_function("""() => {
-      const { view } = wgc.clients.get('bob');
+      const { view } = tpwc.clients.get('bob');
       const leaf = view.leaves.find((r) => r.text.startsWith('Each hello '));
-      const mark = document.querySelector('.collab-client.shown .wg-remote-caret').getBoundingClientRect();
+      const mark = document.querySelector('.collab-client.shown .tpw-remote-caret').getBoundingClientRect();
       const at = view._caretRect(leaf, leaf.start + 11);
       return mark.height > 0 && Math.abs(mark.left + 1 - at.left) < 2 && Math.abs(mark.top - at.top) < 2;
     }""", timeout=5000)
@@ -888,7 +888,7 @@ def a_peers_caret_is_never_past_the_table_they_put_it_in(ed):
     # Where bob's page has alice's caret, each time that changes: 'before',
     # 'in' or 'after' the table.
     seen = p.evaluate("""async () => {
-      const [alice, bob] = ['alice', 'bob'].map((n) => wgc.clients.get(n));
+      const [alice, bob] = ['alice', 'bob'].map((n) => tpwc.clients.get(n));
       const out = [];
       const look = () => {
         const table = tables(bob)[nth];
@@ -921,10 +921,10 @@ def a_peers_caret_shows_on_the_empty_line_it_is_on(ed):
     wait_converged(p)
     p.wait_for_timeout(200)
     y = p.evaluate("""() => {
-      const c = wgc.clients.get('bob');
+      const c = tpwc.clients.get('bob');
       const el = c.view.leaves.find((r) => r.text.startsWith('Each ')).el;
       const line = parseFloat(getComputedStyle(el).lineHeight);
-      const mark = c.view.root.parentElement.querySelector('.wg-remote-caret').getBoundingClientRect();
+      const mark = c.view.root.parentElement.querySelector('.tpw-remote-caret').getBoundingClientRect();
       return (mark.top + mark.height / 2 - el.getBoundingClientRect().top) / line;
     }""")
     assert 1 < y < 2, f'on line {y:.2f}'
@@ -940,14 +940,14 @@ def typing_goes_on_while_a_long_time_offline_is_caught_up_on(ed):
             pg = ed.page if i == 0 else ed.page.context.new_page()
             pg.on('pageerror', lambda e: ed.errors.append(str(e)))
             pg.goto(f'http://{host}/dom-collab.html?clients=1&ws=ws://{host}/ws&doc={doc}&author={10 + i}')
-            pg.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+            pg.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
             pages.append(pg)
         a, b = pages
-        b.wait_for_function('wgc.converged()', timeout=10000)
-        b.evaluate("wgc.setOffline('c0', true)")
+        b.wait_for_function('tpwc.converged()', timeout=10000)
+        b.evaluate("tpwc.setOffline('c0', true)")
         # A key a batch from one, and edits all over from the other.
         a.evaluate("""async () => {
-          const c = wgc.clients.get('c0'), e = c.editor;
+          const c = tpwc.clients.get('c0'), e = c.editor;
           for (let i = 0; i < 600; i++) {
             const all = e.blocks(0, e.blockCount()), at = all[i % all.length].pos;
             c.view.applyUntracked((core) => core.applyEdit(at, at, 'p', 10, i * 1000));
@@ -955,9 +955,9 @@ def typing_goes_on_while_a_long_time_offline_is_caught_up_on(ed):
             if (i % 50 === 0) await new Promise((r) => setTimeout(r));
           }
         }""")
-        a.wait_for_function('wgc.converged()', timeout=30000)
+        a.wait_for_function('tpwc.converged()', timeout=30000)
         b.evaluate("""() => {
-          const { view } = wgc.clients.get('c0');
+          const { view } = tpwc.clients.get('c0');
           view.focus();
           for (let i = 0; i < 300; i++) {
             view.setSelection(view.leaves[i % view.leaves.length].start + 1);
@@ -967,30 +967,30 @@ def typing_goes_on_while_a_long_time_offline_is_caught_up_on(ed):
           view.setSelection(last.start + last.len);
         }""")
         b.evaluate("""() => {
-          const c = wgc.clients.get('c0'), receive = c.view.applyRemote;
+          const c = tpwc.clients.get('c0'), receive = c.view.applyRemote;
           window.turns = 0;
           c.view.applyRemote = function (...args) { window.turns++; return receive.apply(this, args); };
         }""")
-        b.evaluate("wgc.setOffline('c0', false)")
+        b.evaluate("tpwc.setOffline('c0', false)")
         word = 'written while the rest came in'
         b.keyboard.type(word, delay=5)
         for pg in pages:
-            pg.wait_for_function('wgc.converged()', timeout=30000)
-        eq(a.evaluate('wgc.hashes()[0]'), b.evaluate('wgc.hashes()[0]'))
+            pg.wait_for_function('tpwc.converged()', timeout=30000)
+        eq(a.evaluate('tpwc.hashes()[0]'), b.evaluate('tpwc.hashes()[0]'))
         for pg in pages:
-            assert word in pg.evaluate("wgc.clients.get('c0').view.leaves.map((r) => r.el.textContent).join('|')")
+            assert word in pg.evaluate("tpwc.clients.get('c0').view.leaves.map((r) => r.el.textContent).join('|')")
         assert 1 < b.evaluate('turns') < 500, f"drawn {b.evaluate('turns')} times"
         # What was typed is undone in one piece, and nobody else's goes with it.
         b.keyboard.press(f'{MOD}+z')
-        b.wait_for_function('(w) => !wgc.clients.get("c0").view.leaves.some((r) => r.text.includes(w))', arg=word[-6:], timeout=5000)
-        eq(b.evaluate("wgc.clients.get('c0').view.leaves.map((r) => r.text).join('').split('p').length") >= 600, True)
+        b.wait_for_function('(w) => !tpwc.clients.get("c0").view.leaves.some((r) => r.text.includes(w))', arg=word[-6:], timeout=5000)
+        eq(b.evaluate("tpwc.clients.get('c0').view.leaves.map((r) => r.text).join('').split('p').length") >= 600, True)
     finally:
         proc.terminate()
         proc.wait(timeout=5)
 
 
 CATCH_UP = """({ text, seed, together }) => {
-  const { view, editor } = wg;
+  const { view, editor } = tpw;
   const peer = new editor.constructor();
   peer.load(text, 1);
   let s = seed * 7919 + 1;

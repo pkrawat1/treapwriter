@@ -2,42 +2,42 @@
    place of the text (src/dom/versions-ui.js). */
 
 /* The scroller of the document and the earlier version share the first column. */
-.wg-stage {
+.tpw-stage {
   flex: 1;
   position: relative;
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto;
   min-width: 0;
   min-height: 0;
-  container: wg-stage / inline-size;
+  container: tpw-stage / inline-size;
 }
 
-.wg-stage > .wg-scroller,
-.wg-version {
+.tpw-stage > .tpw-scroller,
+.tpw-version {
   grid-area: 1 / 1;
   min-width: 0;
 }
 
 /* It keeps its size and its place, and goes on being drawn for what peers do. */
-.wg-stage.wg-shows-version > .wg-scroller {
+.tpw-stage.tpw-shows-version > .tpw-scroller {
   visibility: hidden;
 }
 
-.wg-version {
+.tpw-version {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  color: var(--wg-text);
+  color: var(--tpw-text);
   font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
-.wg-version[hidden],
-.wg-versions[hidden],
-.wg-stage :is(.wg-versions, .wg-version-bar) [hidden] {
+.tpw-version[hidden],
+.tpw-versions[hidden],
+.tpw-stage :is(.tpw-versions, .tpw-version-bar) [hidden] {
   display: none;
 }
 
-.wg-version-bar {
+.tpw-version-bar {
   position: sticky;
   z-index: 25;
   top: 0;
@@ -46,23 +46,23 @@
   align-items: center;
   gap: 6px 8px;
   padding: 6px 12px;
-  background: var(--wg-active-bg);
-  border-bottom: 1px solid var(--wg-border);
+  background: var(--tpw-active-bg);
+  border-bottom: 1px solid var(--tpw-border);
 }
 
-.wg-version-title {
+.tpw-version-title {
   flex: 1 1 180px;
   min-width: 0;
   overflow-wrap: anywhere;
   unicode-bidi: plaintext;
 }
 
-.wg-version-title > span {
+.tpw-version-title > span {
   margin-inline: 8px;
-  color: var(--wg-text-muted);
+  color: var(--tpw-text-muted);
 }
 
-.wg-version-changes {
+.tpw-version-changes {
   display: flex;
   flex: 1 1 100%;
   flex-wrap: wrap;
@@ -71,27 +71,27 @@
   min-width: 0;
 }
 
-.wg-version-changes select {
+.tpw-version-changes select {
   max-width: 100%;
   min-height: 28px;
-  border: 1px solid var(--wg-field-border);
+  border: 1px solid var(--tpw-field-border);
   border-radius: 4px;
-  background: var(--wg-surface);
+  background: var(--tpw-surface);
   color: inherit;
   font: inherit;
 }
 
-.wg-version-steps {
+.tpw-version-steps {
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
-.wg-version-steps > span {
+.tpw-version-steps > span {
   unicode-bidi: plaintext;
 }
 
-.wg-version-change {
+.tpw-version-change {
   flex: 1 1 200px;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -99,62 +99,62 @@
 
 /* What is different (src/version-diff.js), in the colour of its author. Half
    ink for the same reason as in suggest.css. */
-.wg-version [data-x-wg-diff] {
-  --wg-diff-ink: light-dark(color-mix(in srgb, var(--wg-diff-color) 50%, #000), color-mix(in srgb, var(--wg-diff-color) 50%, #fff));
+.tpw-version [data-x-tpw-diff] {
+  --tpw-diff-ink: light-dark(color-mix(in srgb, var(--tpw-diff-color) 50%, #000), color-mix(in srgb, var(--tpw-diff-color) 50%, #fff));
 }
 
-.wg-version [data-x-wg-diff^='ins'],
-.wg-version [data-x-wg-diff^='mov'] {
-  --wg-diff-color: var(--wg-diff, #188038);
+.tpw-version [data-x-tpw-diff^='ins'],
+.tpw-version [data-x-tpw-diff^='mov'] {
+  --tpw-diff-color: var(--tpw-diff, #188038);
 }
 
-.wg-version [data-x-wg-diff^='del'],
-.wg-version [data-x-wg-diff^='off'] {
-  --wg-diff-color: var(--wg-diff, #d93025);
+.tpw-version [data-x-tpw-diff^='del'],
+.tpw-version [data-x-tpw-diff^='off'] {
+  --tpw-diff-color: var(--tpw-diff, #d93025);
 }
 
-.wg-version [data-x-wg-diff^='fmt'] {
-  --wg-diff-color: light-dark(#6e40c9, #b392f0);
+.tpw-version [data-x-tpw-diff^='fmt'] {
+  --tpw-diff-color: light-dark(#6e40c9, #b392f0);
 }
 
-.wg-version span[data-x-wg-diff]:not([data-x-wg-diff^='fmt']),
-.wg-version span[data-x-wg-diff]:not([data-x-wg-diff^='fmt']) * {
-  color: var(--wg-diff-ink);
-  text-decoration-color: var(--wg-diff-ink);
+.tpw-version span[data-x-tpw-diff]:not([data-x-tpw-diff^='fmt']),
+.tpw-version span[data-x-tpw-diff]:not([data-x-tpw-diff^='fmt']) * {
+  color: var(--tpw-diff-ink);
+  text-decoration-color: var(--tpw-diff-ink);
 }
 
-.wg-version span:is([data-x-wg-diff^='ins'], [data-x-wg-diff^='mov']) {
+.tpw-version span:is([data-x-tpw-diff^='ins'], [data-x-tpw-diff^='mov']) {
   text-decoration-line: underline;
-  background: color-mix(in srgb, var(--wg-diff-color) 16%, transparent);
+  background: color-mix(in srgb, var(--tpw-diff-color) 16%, transparent);
 }
 
-.wg-version span[data-x-wg-diff^='mov'] {
+.tpw-version span[data-x-tpw-diff^='mov'] {
   text-decoration-style: double;
 }
 
-.wg-version span:is([data-x-wg-diff^='del'], [data-x-wg-diff^='off']) {
+.tpw-version span:is([data-x-tpw-diff^='del'], [data-x-tpw-diff^='off']) {
   text-decoration-line: line-through;
 }
 
-.wg-version span[data-x-wg-diff^='off'] {
+.tpw-version span[data-x-tpw-diff^='off'] {
   text-decoration-style: double;
 }
 
-.wg-version span[data-x-wg-diff^='fmt'] {
-  border-bottom: 2px dotted var(--wg-diff-color);
+.tpw-version span[data-x-tpw-diff^='fmt'] {
+  border-bottom: 2px dotted var(--tpw-diff-color);
 }
 
-.wg-version span.wg-diff-now {
-  outline: 2px solid var(--wg-diff-color);
+.tpw-version span.tpw-diff-now {
+  outline: 2px solid var(--tpw-diff-color);
   outline-offset: 1px;
 }
 
 /* A bar beside a block that came, went or looks different. */
-.wg-version :is(p, h1, h2, h3, h4, h5, h6, li, pre, blockquote, div)[data-x-wg-diff] {
+.tpw-version :is(p, h1, h2, h3, h4, h5, h6, li, pre, blockquote, div)[data-x-tpw-diff] {
   position: relative;
 }
 
-.wg-version :is(p, h1, h2, h3, h4, h5, h6, li, pre, blockquote, div)[data-x-wg-diff]::after {
+.tpw-version :is(p, h1, h2, h3, h4, h5, h6, li, pre, blockquote, div)[data-x-tpw-diff]::after {
   content: '';
   position: absolute;
   top: 0;
@@ -162,39 +162,39 @@
   inset-inline-start: -14px;
   width: 3px;
   border-radius: 2px;
-  background: var(--wg-diff-color);
+  background: var(--tpw-diff-color);
 }
 
-.wg-version li[data-x-wg-diff]:not([data-kind='14'])::after {
+.tpw-version li[data-x-tpw-diff]:not([data-kind='14'])::after {
   inset-inline-start: calc(-14px - 1.6em);
 }
 
-.wg-version td [data-x-wg-diff]::after {
+.tpw-version td [data-x-tpw-diff]::after {
   inset-inline-start: -6px;
 }
 
-.wg-version .wg-diff-now::after {
+.tpw-version .tpw-diff-now::after {
   width: 5px;
 }
 
-.wg-version .wg-atom-block:is([data-x-wg-diff^='ins'], [data-x-wg-diff^='mov']) > [data-wg-atom] {
-  outline: 2px solid var(--wg-diff-color);
+.tpw-version .tpw-atom-block:is([data-x-tpw-diff^='ins'], [data-x-tpw-diff^='mov']) > [data-tpw-atom] {
+  outline: 2px solid var(--tpw-diff-color);
   outline-offset: 2px;
 }
 
-.wg-version .wg-atom-block:is([data-x-wg-diff^='del'], [data-x-wg-diff^='off']) > [data-wg-atom] {
+.tpw-version .tpw-atom-block:is([data-x-tpw-diff^='del'], [data-x-tpw-diff^='off']) > [data-tpw-atom] {
   opacity: 0.45;
-  outline: 2px dashed var(--wg-diff-color);
+  outline: 2px dashed var(--tpw-diff-color);
   outline-offset: 2px;
 }
 
-.wg-version-bar .wg-versions-form {
+.tpw-version-bar .tpw-versions-form {
   flex-basis: 100%;
 }
 
-.wg-versions {
+.tpw-versions {
   /* Read by versions-ui.js: whether it lies over the text. */
-  --wg-versions-over: 0;
+  --tpw-versions-over: 0;
   grid-area: 1 / 2;
   position: sticky;
   top: 0;
@@ -208,57 +208,57 @@
   max-height: 100dvh;
   padding: 12px 8px;
   overflow-y: auto;
-  background: var(--wg-surface);
-  border-inline-start: 1px solid var(--wg-border);
-  color: var(--wg-text);
+  background: var(--tpw-surface);
+  border-inline-start: 1px solid var(--tpw-border);
+  color: var(--tpw-text);
   font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
-@container wg-stage (max-width: 700px) {
-  .wg-versions {
-    --wg-versions-over: 1;
+@container tpw-stage (max-width: 700px) {
+  .tpw-versions {
+    --tpw-versions-over: 1;
     grid-area: 1 / 1;
     z-index: 40;
     justify-self: end;
     width: min(320px, 100%);
-    box-shadow: 0 4px 16px var(--wg-shadow);
+    box-shadow: 0 4px 16px var(--tpw-shadow);
   }
 }
 
-.wg-versions-head {
+.tpw-versions-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding-inline-start: 8px;
 }
 
-.wg-versions-head h2 {
+.tpw-versions-head h2 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
 }
 
-.wg-stage :is(.wg-versions, .wg-version-bar) button {
+.tpw-stage :is(.tpw-versions, .tpw-version-bar) button {
   min-height: 28px;
   padding: 3px 10px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--tpw-border);
   border-radius: 4px;
-  background: var(--wg-control-bg);
+  background: var(--tpw-control-bg);
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
 
-.wg-stage :is(.wg-versions, .wg-version-bar) button:hover {
-  background: var(--wg-hover-bg);
+.tpw-stage :is(.tpw-versions, .tpw-version-bar) button:hover {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-stage :is(.wg-versions, .wg-version-bar) button:disabled {
+.tpw-stage :is(.tpw-versions, .tpw-version-bar) button:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-.wg-stage .wg-versions-close.wg-versions-close {
+.tpw-stage .tpw-versions-close.tpw-versions-close {
   min-width: 28px;
   padding: 0;
   border: 0;
@@ -266,118 +266,118 @@
   font-size: 18px;
 }
 
-.wg-stage .wg-version-back.wg-version-back,
-.wg-stage .wg-versions-ok.wg-versions-ok {
-  border-color: var(--wg-check);
-  background: var(--wg-check);
+.tpw-stage .tpw-version-back.tpw-version-back,
+.tpw-stage .tpw-versions-ok.tpw-versions-ok {
+  border-color: var(--tpw-check);
+  background: var(--tpw-check);
   color: #fff;
 }
 
-.wg-stage :is(.wg-versions, .wg-version-bar) :is(button, input, select, [role='option']):focus-visible {
-  outline: 2px solid var(--wg-focus);
+.tpw-stage :is(.tpw-versions, .tpw-version-bar) :is(button, input, select, [role='option']):focus-visible {
+  outline: 2px solid var(--tpw-focus);
   outline-offset: -2px;
 }
 
-.wg-versions-note,
-.wg-versions-failed {
+.tpw-versions-note,
+.tpw-versions-failed {
   margin: 0;
   padding: 0 8px;
 }
 
-.wg-versions-note {
-  color: var(--wg-text-muted);
+.tpw-versions-note {
+  color: var(--tpw-text-muted);
 }
 
-.wg-versions-failed {
-  color: var(--wg-danger);
+.tpw-versions-failed {
+  color: var(--tpw-danger);
 }
 
-.wg-versions-failed:empty {
+.tpw-versions-failed:empty {
   display: none;
 }
 
-.wg-versions-form {
+.tpw-versions-form {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 0 8px;
 }
 
-.wg-versions-form label {
+.tpw-versions-form label {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.wg-versions-form input {
+.tpw-versions-form input {
   box-sizing: border-box;
   width: 100%;
   max-width: 420px;
   min-height: 30px;
   padding: 4px 6px;
-  border: 1px solid var(--wg-field-border);
+  border: 1px solid var(--tpw-field-border);
   border-radius: 4px;
-  background: var(--wg-surface);
+  background: var(--tpw-surface);
   color: inherit;
   font: inherit;
   unicode-bidi: plaintext;
 }
 
-.wg-versions-ends {
+.tpw-versions-ends {
   display: flex;
   gap: 8px;
 }
 
-.wg-versions-list {
+.tpw-versions-list {
   position: relative;
   flex: 1 1 auto;
   min-height: 80px;
   overflow-y: auto;
 }
 
-.wg-versions-date {
+.tpw-versions-date {
   padding: 10px 8px 4px;
-  color: var(--wg-text-muted);
+  color: var(--tpw-text-muted);
   font-weight: 600;
 }
 
-.wg-versions-item {
+.tpw-versions-item {
   padding: 6px 8px;
   border-inline-start: 3px solid transparent;
   border-radius: 4px;
   cursor: pointer;
 }
 
-.wg-versions-item:hover {
-  background: var(--wg-hover-bg);
+.tpw-versions-item:hover {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-versions-item[aria-selected='true'] {
-  background: var(--wg-active-bg);
-  border-inline-start-color: var(--wg-accent);
+.tpw-versions-item[aria-selected='true'] {
+  background: var(--tpw-active-bg);
+  border-inline-start-color: var(--tpw-accent);
 }
 
-.wg-versions-item[aria-busy='true'] {
+.tpw-versions-item[aria-busy='true'] {
   opacity: 0.6;
 }
 
-.wg-versions-main {
+.tpw-versions-main {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.wg-versions-more-text,
-.wg-versions-people {
-  color: var(--wg-text-muted);
+.tpw-versions-more-text,
+.tpw-versions-people {
+  color: var(--tpw-text-muted);
 }
 
-.wg-versions-people {
+.tpw-versions-people {
   display: flex;
   flex-wrap: wrap;
   gap: 0 10px;
 }
 
-.wg-versions-dot {
+.tpw-versions-dot {
   display: inline-block;
   width: 8px;
   height: 8px;
@@ -386,7 +386,7 @@
 }
 
 /* Heard, not seen. */
-.wg-versions-status {
+.tpw-versions-status {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -396,43 +396,43 @@
 }
 
 @media (pointer: coarse) {
-  .wg-stage :is(.wg-versions, .wg-version-bar) :is(button, input, select) {
+  .tpw-stage :is(.tpw-versions, .tpw-version-bar) :is(button, input, select) {
     min-height: 40px;
   }
 
-  .wg-versions-item {
+  .tpw-versions-item {
     padding-block: 10px;
   }
 }
 
 @media (forced-colors: active) {
-  .wg-versions-item {
+  .tpw-versions-item {
     border-inline-start-color: Canvas;
   }
 
-  .wg-versions-item[aria-selected='true'] {
+  .tpw-versions-item[aria-selected='true'] {
     border-inline-start-color: Highlight;
   }
 
-  .wg-versions-dot {
+  .tpw-versions-dot {
     display: none;
   }
 }
 
 @media print {
-  .wg-versions,
-  .wg-version-bar,
-  .wg-stage.wg-shows-version > .wg-scroller {
+  .tpw-versions,
+  .tpw-version-bar,
+  .tpw-stage.tpw-shows-version > .tpw-scroller {
     display: none;
   }
 
-  .wg-stage,
-  .wg-version {
+  .tpw-stage,
+  .tpw-version {
     display: block;
   }
 
-  .wg-version span[data-x-wg-diff],
-  .wg-version span[data-x-wg-diff] * {
+  .tpw-version span[data-x-tpw-diff],
+  .tpw-version span[data-x-tpw-diff] * {
     color: inherit;
     text-decoration-color: currentColor;
     background: none;

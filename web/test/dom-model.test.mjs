@@ -17,8 +17,8 @@ function assertLeavesLineUp(editor, rows) {
   }
 }
 
-function withTable(WgEditor) {
-  const e = buildRichDoc(WgEditor);
+function withTable(TpwEditor) {
+  const e = buildRichDoc(TpwEditor);
   const at = e.len();
   // A separating empty paragraph first, so the mock's table does not glue
   // onto the code line (see seed.js).
@@ -35,9 +35,9 @@ function withTable(WgEditor) {
   return e;
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`${name}: fetchRows starts line up with every leaf's text`, () => {
-    const e = withTable(WgEditor);
+    const e = withTable(TpwEditor);
     const rows = fetchRows(e, 0, e.blockCount());
     assert.ok(rows.some((r) => r.kind === TABLE));
     assertLeavesLineUp(e, rows);
@@ -46,7 +46,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a window starting mid-document lines up too`, () => {
-    const e = withTable(WgEditor);
+    const e = withTable(TpwEditor);
     const all = fetchRows(e, 0, e.blockCount());
     for (let from = 0; from < all.length; from++) {
       if (all[from].depth !== 0) continue;
@@ -56,14 +56,14 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: atoms are detected on math and image paragraphs only`, () => {
-    const e = withTable(WgEditor);
+    const e = withTable(TpwEditor);
     const rows = fetchRows(e, 0, e.blockCount()).filter((r) => r.leaf);
     const atoms = rows.filter((r) => r.atom).map((r) => r.atom.type);
     assert.deepEqual(atoms, ['math', 'image']);
   });
 
   test(`${name}: ModelIndex.leafAt resolves every content position`, () => {
-    const e = withTable(WgEditor);
+    const e = withTable(TpwEditor);
     const index = new ModelIndex(e);
     const rows = fetchRows(e, 0, e.blockCount()).filter((r) => r.leaf);
     for (const r of rows) {
@@ -122,7 +122,7 @@ test('bisectLeaf finds the last leaf starting at or before pos', () => {
   assert.equal(bisectLeaf(leaves, 99), 2);
 });
 
-const wasm = backends.find((b) => b.name === 'wasm')?.WgEditor;
+const wasm = backends.find((b) => b.name === 'wasm')?.TpwEditor;
 const onCore = { skip: !wasm && 'needs the node wasm build' };
 
 test('a row a merged cell covers whole is neither text nor a place for the caret', onCore, () => {

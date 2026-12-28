@@ -16,8 +16,8 @@ import { NOTE_KEY, REF, noteId, noteLabels, refsIn, splitNotes } from '../src/no
 // A document and what a view does with it. `show` has a reference as [1], or
 // (1) when it is struck, and a line of note 1 as "1> text"; "?>" is a note
 // whose reference is gone and [1!] a reference whose note is.
-function world(WgEditor, text = 'One two\nThree four') {
-  const editor = new WgEditor();
+function world(TpwEditor, text = 'One two\nThree four') {
+  const editor = new TpwEditor();
   editor.load(text, 0);
   const index = new ModelIndex(editor);
   const w = { editor, index, time: 1000, author: 1, suggest: false, gone: 0, refused: [] };
@@ -67,7 +67,7 @@ function world(WgEditor, text = 'One two\nThree four') {
 }
 
 const each = (name, fn) => {
-  for (const { name: backend, WgEditor } of backends) test(`${name} (${backend})`, () => fn(WgEditor));
+  for (const { name: backend, TpwEditor } of backends) test(`${name} (${backend})`, () => fn(TpwEditor));
 };
 
 test('the numbers of notes', () => {
@@ -79,8 +79,8 @@ test('the numbers of notes', () => {
   assert.deepEqual(refsIn(`a${REF}b`, [[1, 0, 0, null], [1, 0, 0, { [NOTE_KEY]: 'nope' }], [1, 0, 0, null]]), []);
 });
 
-each('a note goes in behind the reference before it, and the numbers follow', (WgEditor) => {
-  const w = world(WgEditor);
+each('a note goes in behind the reference before it, and the numbers follow', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('four', 'about four');
   assert.equal(w.show(), 'One two\nThree four[1]\n1> about four');
   w.note('One', 'about one');
@@ -91,8 +91,8 @@ each('a note goes in behind the reference before it, and the numbers follow', (W
   assert.equal(w.show(), 'One[1] two[2]\nThree[3][i] four[4]\n1> about one\n2> about two\n3> about three\n4> about four\ni> an endnote');
 });
 
-each('adding a note is one undo step and typing in it another', (WgEditor) => {
-  const w = world(WgEditor);
+each('adding a note is one undo step and typing in it another', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'said');
   w.undo();
   assert.equal(w.show(), 'One[1] two\nThree four\n1> ');
@@ -103,8 +103,8 @@ each('adding a note is one undo step and typing in it another', (WgEditor) => {
   assert.equal(w.show(), 'One[1] two\nThree four\n1> said');
 });
 
-each('text beside a reference is not part of it', (WgEditor) => {
-  const w = world(WgEditor);
+each('text beside a reference is not part of it', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One');
   const at = w.ref(0);
   w.do(insertText, at + 1, at + 1, 'b');
@@ -113,8 +113,8 @@ each('text beside a reference is not part of it', (WgEditor) => {
   assert.equal(w.editor.markAttrsAt(w.ref(0) + 2)[NOTE_KEY], undefined);
 });
 
-each('a note goes with its last reference, in the same undo step', (WgEditor) => {
-  const w = world(WgEditor);
+each('a note goes with its last reference, in the same undo step', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   w.note('four', 'second');
   w.do(deleteBackward, w.ref(0) + 1);
@@ -126,8 +126,8 @@ each('a note goes with its last reference, in the same undo step', (WgEditor) =>
   assert.equal(w.show(), 'One two\nThree four[1]\n1> second');
 });
 
-each('letters typed over a selection with a reference are one step', (WgEditor) => {
-  const w = world(WgEditor);
+each('letters typed over a selection with a reference are one step', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   w.editor.setUndoCoalesceMs(500);
   const { head } = w.do(insertText, w.at('One', false), w.at(' two'), 'a');
@@ -138,8 +138,8 @@ each('letters typed over a selection with a reference are one step', (WgEditor) 
   assert.equal(w.show(), 'One[1] two\nThree four\n1> first');
 });
 
-each('Backspace in an empty note takes the reference too', (WgEditor) => {
-  const w = world(WgEditor);
+each('Backspace in an empty note takes the reference too', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'x');
   const start = w.at('x', false);
   assert.equal(w.do(deleteBackward, start).selectOnly, true);
@@ -150,8 +150,8 @@ each('Backspace in an empty note takes the reference too', (WgEditor) => {
   assert.equal(w.gone, 0);
 });
 
-each('a note never runs into the text or into another note', (WgEditor) => {
-  const w = world(WgEditor);
+each('a note never runs into the text or into another note', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   w.note('four', 'second');
   const all = w.show();
@@ -168,8 +168,8 @@ each('a note never runs into the text or into another note', (WgEditor) => {
   assert.equal(w.show(), 'One[1] two\nThree Z\n1> r');
 });
 
-each('a note of several paragraphs', (WgEditor) => {
-  const w = world(WgEditor);
+each('a note of several paragraphs', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'firstsecond');
   const at = w.at('first');
   w.do(splitBlock, at, at);
@@ -181,8 +181,8 @@ each('a note of several paragraphs', (WgEditor) => {
   assert.equal(w.show(), 'One two\nThree four');
 });
 
-each('everything deleted', (WgEditor) => {
-  const w = world(WgEditor);
+each('everything deleted', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   w.note('four', 'second');
   const rows = w.rows();
@@ -193,8 +193,8 @@ each('everything deleted', (WgEditor) => {
   assert.equal(w.show(), 'One[1] two\nThree four[2]\n1> first\n2> second');
 });
 
-each('where a note cannot go', (WgEditor) => {
-  const w = world(WgEditor, 'code\ntext');
+each('where a note cannot go', (TpwEditor) => {
+  const w = world(TpwEditor, 'code\ntext');
   w.editor.setBlockKind(w.at('code'), w.at('code'), 8, 0, 0);
   assert.equal(w.do(insertNote, w.at('code'), w.at('code')), null);
   w.note('text', 'said');
@@ -204,8 +204,8 @@ each('where a note cannot go', (WgEditor) => {
   assert.equal(w.show(), 'code\ntext[1]\n1> said');
 });
 
-each('a copy brings its notes, with ids of their own', (WgEditor) => {
-  const w = world(WgEditor);
+each('a copy brings its notes, with ids of their own', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   w.note('two', 'second');
   const ir = w.copy(w.at('One', false), w.ref(0) + 1);
@@ -222,21 +222,21 @@ each('a copy brings its notes, with ids of their own', (WgEditor) => {
   assert.equal(w.show(), 'One[1] two[2]\nThree four\n1> first\n2> second');
 });
 
-each('all of it copied', (WgEditor) => {
-  const w = world(WgEditor);
+each('all of it copied', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('four', 'second');
   w.note('One', 'first');
   const rows = w.rows();
   const last = rows[rows.length - 1];
   const ir = w.copy(rows[0].start, last.start + last.len);
-  const to = world(WgEditor, '');
+  const to = world(TpwEditor, '');
   const at = to.rows()[0].start;
   to.do(pasteIR, at, at, ir);
   assert.equal(to.show(), 'One[1] two\nThree four[2]\n1> first\n2> second');
 });
 
-each('the text of a note copied without its reference is only text', (WgEditor) => {
-  const w = world(WgEditor);
+each('the text of a note copied without its reference is only text', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   const row = w.rows()[2];
   const ir = w.copy(row.start, row.start + row.len);
@@ -246,8 +246,8 @@ each('the text of a note copied without its reference is only text', (WgEditor) 
   assert.equal(w.show(), 'first\nOne[1] two\nThree four\n1> first');
 });
 
-each('pasted into a note', (WgEditor) => {
-  const w = world(WgEditor);
+each('pasted into a note', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   w.note('four', 'second');
   const ir = w.copy(w.at('One', false), w.ref(0) + 1);
@@ -256,8 +256,8 @@ each('pasted into a note', (WgEditor) => {
   assert.equal(w.show(), 'One[1] two\nThree four[2]\n1> first\n2> secondOne[first]\n2> more');
 });
 
-each('cut and pasted, and moved in one command', (WgEditor) => {
-  const w = world(WgEditor);
+each('cut and pasted, and moved in one command', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   w.note('four', 'second');
   const [from, to] = [w.at('One', false), w.ref(0) + 1];
@@ -280,8 +280,8 @@ each('cut and pasted, and moved in one command', (WgEditor) => {
   assert.deepEqual(noteIndexFor(w.editor).readNow().refs().map((r) => r.id), ids);
 });
 
-each('a copy by an editor that does not know notes', (WgEditor) => {
-  const w = world(WgEditor);
+each('a copy by an editor that does not know notes', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   const id = noteIndexFor(w.editor).readNow().refs()[0].id;
   const end = w.at('four');
@@ -289,9 +289,9 @@ each('a copy by an editor that does not know notes', (WgEditor) => {
   assert.equal(w.show(), 'One[1] two\nThree four[2]\n1> first\n2> first');
 });
 
-each('suggesting a note, and answering', (WgEditor) => {
+each('suggesting a note, and answering', (TpwEditor) => {
   for (const accept of [true, false]) {
-    const w = world(WgEditor);
+    const w = world(TpwEditor);
     w.note('four', 'here before');
     const was = w.show();
     w.suggest = true;
@@ -308,8 +308,8 @@ each('suggesting a note, and answering', (WgEditor) => {
   }
 });
 
-each('suggesting to delete a reference', (WgEditor) => {
-  const w = world(WgEditor);
+each('suggesting to delete a reference', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   const was = w.show();
   w.suggest = true;
@@ -327,8 +327,8 @@ each('suggesting to delete a reference', (WgEditor) => {
   assert.equal(w.show(), 'One(1) two\nThree four\n1> first');
 });
 
-each('taking back a note one suggested', (WgEditor) => {
-  const w = world(WgEditor);
+each('taking back a note one suggested', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.suggest = true;
   w.note('One');
   w.do(deleteBackward, w.sel.head);
@@ -336,8 +336,8 @@ each('taking back a note one suggested', (WgEditor) => {
   assert.equal(w.rows().some((r) => r.attrs.ins || r.attrs.join), false);
 });
 
-each('what is typed at the end of the text is no part of a suggested note', (WgEditor) => {
-  const w = world(WgEditor);
+each('what is typed at the end of the text is no part of a suggested note', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.suggest = true;
   w.note('One', 'said');
   const end = w.at('four');
@@ -348,8 +348,8 @@ each('what is typed at the end of the text is no part of a suggested note', (WgE
   assert.equal(w.show(), 'One two\nThree four five');
 });
 
-each('typed over text and notes while suggesting', (WgEditor) => {
-  const w = world(WgEditor);
+each('typed over text and notes while suggesting', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('four', 'second');
   w.suggest = true;
   w.do(insertText, w.at('Three '), w.at('sec'), 'Z');
@@ -359,8 +359,8 @@ each('typed over text and notes while suggesting', (WgEditor) => {
   assert.equal(w.show(), 'One two\nThree Z');
 });
 
-each('a paste of notes while suggesting', (WgEditor) => {
-  const w = world(WgEditor);
+each('a paste of notes while suggesting', (TpwEditor) => {
+  const w = world(TpwEditor);
   w.note('One', 'first');
   const was = w.show();
   const ir = w.copy(w.at('One', false), w.at(' two'));
@@ -394,8 +394,8 @@ test('a heading, a title and a comment have the words and not the number', () =>
   assert.equal(documentTitle([heading('On bees')]), 'On bees');
   const mine = heading('a real \u2020 dagger');
   assert.equal(documentTitle([mine]), 'a real \u2020 dagger');
-  for (const { WgEditor } of backends) {
-    const w = world(WgEditor);
+  for (const { TpwEditor } of backends) {
+    const w = world(TpwEditor);
     w.do(insertNote, 4, 4);
     const [row] = w.rows();
     addAnchor(w.ctx(), row.start, row.start + 8, 't1');

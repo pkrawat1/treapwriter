@@ -8,16 +8,16 @@ MAC = sys.platform == 'darwin'
 def load_big(ed):
     ed.open()
     ed.page.click('#big-btn')
-    ed.page.wait_for_function('window.wg.bigLoadMs', timeout=60000)
-    return ed.js('wg.bigLoadMs')
+    ed.page.wait_for_function('window.tpw.bigLoadMs', timeout=60000)
+    return ed.js('tpw.bigLoadMs')
 
 
 def rendered(ed):
     return ed.js("""(() => ({
-      leaves: document.querySelectorAll('#editor [data-wg-leaf], #editor p, #editor li, #editor h1, #editor h2, #editor h3, #editor blockquote, #editor pre').length,
-      spacers: document.querySelectorAll('#editor > .wg-spacer').length,
-      blocks: wg.editor.blockCount(),
-      first: wg.view.leaves[0]?.idx, last: wg.view.leaves[wg.view.leaves.length - 1]?.idx,
+      leaves: document.querySelectorAll('#editor [data-tpw-leaf], #editor p, #editor li, #editor h1, #editor h2, #editor h3, #editor blockquote, #editor pre').length,
+      spacers: document.querySelectorAll('#editor > .tpw-spacer').length,
+      blocks: tpw.editor.blockCount(),
+      first: tpw.view.leaves[0]?.idx, last: tpw.view.leaves[tpw.view.leaves.length - 1]?.idx,
     }))()""")
 
 
@@ -28,7 +28,7 @@ def wait_frames(ed, n=3):
 @test
 def seed_doc_is_not_virtualized(ed):
     ed.open()
-    eq(ed.js("document.querySelectorAll('#editor > .wg-spacer').length"), 0)
+    eq(ed.js("document.querySelectorAll('#editor > .tpw-spacer').length"), 0)
 
 
 @test
@@ -48,12 +48,12 @@ def big_doc_loads_virtualized(ed):
 @test(backends=['wasm'])
 def big_doc_typing_speed(ed):
     load_big(ed)
-    ed.js('wg.view.focus()')
-    ed.caret(ed.js('wg.view.leaves[3].text.slice(0, 3)'), 2, nth=0)
+    ed.js('tpw.view.focus()')
+    ed.caret(ed.js('tpw.view.leaves[3].text.slice(0, 3)'), 2, nth=0)
     ed.type('warm')
-    ed.js('wg.view.stats.inputMs.length = 0')
+    ed.js('tpw.view.stats.inputMs.length = 0')
     ed.type('typing into a ten megabyte document ' * 2)
-    times = sorted(ed.js('wg.view.stats.inputMs.slice()'))
+    times = sorted(ed.js('tpw.view.stats.inputMs.slice()'))
     median = times[len(times) // 2]
     p95 = times[int(len(times) * 0.95)]
     assert p95 < 16, f'p95 {p95:.2f} ms'
@@ -71,7 +71,7 @@ def scrolling_renders_the_viewport(ed):
     # paragraphs, so the probe takes the nearest line within a few pixels.
     box = ed.page.wait_for_function("""(() => {
       const box = document.getElementById('scroller').getBoundingClientRect();
-      const x = wg.view.leaves[0].el.getBoundingClientRect().left + 20;
+      const x = tpw.view.leaves[0].el.getBoundingClientRect().left + 20;
       const mid = box.top + box.height / 2;
       for (const dy of [0, -4, 4, -8, 8, -12, 12]) {
         const el = document.elementFromPoint(x, mid + dy);
@@ -80,7 +80,7 @@ def scrolling_renders_the_viewport(ed):
       return null;
     })()""", timeout=5000).json_value()
     r = rendered(ed)
-    mid = ed.js("wg.view.leaves.filter((l) => l.idx > 10000).length")
+    mid = ed.js("tpw.view.leaves.filter((l) => l.idx > 10000).length")
     assert mid > 20, (mid, r)
     assert r['leaves'] < 500, r
     # Typing where the user clicked in the middle of the document.
@@ -89,19 +89,19 @@ def scrolling_renders_the_viewport(ed):
     ed.type('mid')
     after = ed.sel()['head']
     eq(after, before + 3)
-    leaf = ed.js(f"wg.view.leaves.find((r) => r.start <= {after} && {after} <= r.start + r.len)")
+    leaf = ed.js(f"tpw.view.leaves.find((r) => r.start <= {after} && {after} <= r.start + r.len)")
     assert 'mid' in leaf['text'], leaf['text']
 
 
 @test
 def caret_block_stays_rendered(ed):
     load_big(ed)
-    ed.js('wg.view.focus()')
-    ed.caret(ed.js('wg.view.leaves[2].text.slice(0, 3)'), 1)
+    ed.js('tpw.view.focus()')
+    ed.caret(ed.js('tpw.view.leaves[2].text.slice(0, 3)'), 1)
     pos = ed.sel()['head']
     ed.js("document.getElementById('scroller').scrollTop = document.getElementById('scroller').scrollHeight / 3")
     wait_frames(ed, 4)
-    still = ed.js(f"wg.view.leaves.some((r) => r.start <= {pos} && {pos} <= r.start + r.len)")
+    still = ed.js(f"tpw.view.leaves.some((r) => r.start <= {pos} && {pos} <= r.start + r.len)")
     assert still, 'the caret block stays in the DOM while scrolled away'
     eq(ed.dom_sel()['head'], pos)
     ed.type('Q')
@@ -111,31 +111,31 @@ def caret_block_stays_rendered(ed):
 @test
 def doc_end_and_start_keys(ed):
     load_big(ed)
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     ed.press('Meta+ArrowDown' if MAC else 'Control+End')
-    end = ed.js('wg.editor.len()')
-    last = ed.js('wg.view.index.lastLeaf()')
+    end = ed.js('tpw.editor.len()')
+    last = ed.js('tpw.view.index.lastLeaf()')
     eq(ed.sel()['head'], last['start'] + last['len'])
     assert ed.sel()['head'] >= end - 2
     ed.type('END')
-    assert ed.js('wg.view.index.lastLeaf().text').endswith('END')
+    assert ed.js('tpw.view.index.lastLeaf().text').endswith('END')
     ed.press('Meta+ArrowUp' if MAC else 'Control+Home')
-    first = ed.js('wg.view.index.firstLeaf()')
+    first = ed.js('tpw.view.index.firstLeaf()')
     eq(ed.sel()['head'], first['start'])
 
 
 @test
 def selecting_to_either_end_of_a_big_document(ed):
     load_big(ed)
-    ed.js("""(() => { const l = wg.view.leaves[5]; wg.view.focus(); wg.view.setCaret(l.start + 1); })()""")
+    ed.js("""(() => { const l = tpw.view.leaves[5]; tpw.view.focus(); tpw.view.setCaret(l.start + 1); })()""")
     at = ed.sel()['head']
     ed.press('Meta+Shift+ArrowDown' if MAC else 'Control+Shift+End')
     wait_frames(ed)
-    eq(ed.sel(), {'anchor': at, 'head': ed.js('(() => { const l = wg.view.index.lastLeaf(); return l.start + l.len; })()')})
-    eq(ed.js('wg.view.leaves.at(-1).idx === wg.view.index.lastLeaf().idx'), True, 'the end is on screen')
+    eq(ed.sel(), {'anchor': at, 'head': ed.js('(() => { const l = tpw.view.index.lastLeaf(); return l.start + l.len; })()')})
+    eq(ed.js('tpw.view.leaves.at(-1).idx === tpw.view.index.lastLeaf().idx'), True, 'the end is on screen')
     ed.press('Meta+Shift+ArrowUp' if MAC else 'Control+Shift+Home')
     wait_frames(ed)
-    eq(ed.sel(), {'anchor': at, 'head': ed.js('wg.view.index.firstLeaf().start')})
+    eq(ed.sel(), {'anchor': at, 'head': ed.js('tpw.view.index.firstLeaf().start')})
 
 
 def to_middle(ed):
@@ -155,13 +155,13 @@ def top_of(ed):
 def line_at(ed, y):
     """The leaf nearest window height `y`: [idx, top]."""
     return ed.js("""(y) => {
-      const rows = wg.view.leaves.map((l) => [l.idx, l.el.getBoundingClientRect().top]);
+      const rows = tpw.view.leaves.map((l) => [l.idx, l.el.getBoundingClientRect().top]);
       return rows.reduce((a, b) => (Math.abs(b[1] - y) < Math.abs(a[1] - y) ? b : a));
     }""", y)
 
 
 def top_of_leaf(ed, idx):
-    return ed.js("(i) => wg.view.leaves.find((l) => l.idx === i)?.el.getBoundingClientRect().top", idx)
+    return ed.js("(i) => tpw.view.leaves.find((l) => l.idx === i)?.el.getBoundingClientRect().top", idx)
 
 
 def wheel(ed, dy, ticks):
@@ -213,7 +213,7 @@ def a_click_in_a_big_document_leaves_the_caret_under_the_pointer(ed):
         ed.page.mouse.click(box['x'], 450)
         ed.page.wait_for_timeout(800)
         r = ed.js("""(() => {
-          const v = wg.view, r = v._caretRect(v._leafRowAt(v.sel.head), v.sel.head);
+          const v = tpw.view, r = v._caretRect(v._leafRowAt(v.sel.head), v.sel.head);
           return [r.top, r.bottom];
         })()""")
         assert r[0] - 10 <= 450 <= r[1] + 10, (turn, r)
@@ -238,7 +238,7 @@ def the_place_in_a_big_document_survives_another_width(ed):
         ed.page.wait_for_timeout(400)
         # The toolbar wraps too, so the text's own box moves down.
         box = ed.js("document.getElementById('scroller').getBoundingClientRect().top")
-        first = ed.js("(t) => wg.view.leaves.find((l) => l.el.getBoundingClientRect().bottom > t + 1).idx", box)
+        first = ed.js("(t) => tpw.view.leaves.find((l) => l.el.getBoundingClientRect().bottom > t + 1).idx", box)
         assert abs(first - idx) <= 3, (width, first, idx)
 
 
@@ -249,7 +249,7 @@ def the_place_survives_a_width_that_changes_in_the_frame_of_a_scroll(ed):
     to_middle(ed)
     first = """() => {
       const top = document.getElementById('scroller').getBoundingClientRect().top;
-      return wg.view.leaves.find((l) => l.el.getBoundingClientRect().bottom > top + 1).idx;
+      return tpw.view.leaves.find((l) => l.el.getBoundingClientRect().bottom > top + 1).idx;
     }"""
     was = ed.js(first)
     for width in (500, 900, 420, 1000, 600):
@@ -267,7 +267,7 @@ def the_place_survives_a_width_that_changes_in_the_frame_of_a_scroll(ed):
 def tables_scroll_past_by_their_own_height(ed):
     ed.open()
     ed.js("""(() => {
-      const v = wg.view, e = wg.editor;
+      const v = tpw.view, e = tpw.editor;
       const lines = Array.from({ length: 2400 }, (_, i) => `paragraph ${i} \U0001F600` + ' some more words'.repeat(i % 9));
       v.setSelection(0, e.len());
       e.load(lines.join('\\n'), 1);
@@ -283,7 +283,7 @@ def tables_scroll_past_by_their_own_height(ed):
       }
       v.setCaret(v.index.firstLeaf().start);
     })()""")
-    ed.js("(() => { const s = document.getElementById('scroller'); s.scrollTop = wg.view._heights.yOfBlock(700); })()")
+    ed.js("(() => { const s = document.getElementById('scroller'); s.scrollTop = tpw.view._heights.yOfBlock(700); })()")
     ed.page.wait_for_timeout(400)
     ed.page.mouse.move(600, 450)
     tables = 0
@@ -305,21 +305,21 @@ def tables_scroll_past_by_their_own_height(ed):
 def find_next_goes_on_while_someone_else_types_in_a_big_document(ed):
     to_middle(ed)
     ed.js("""(() => {
-      for (const p of [600, 400, 200]) wg.editor.applyEdit(p, p, 'needle ', 1, 0);
-      wg.view.refresh();
-      wg.view.setCaret(1);
-      wg.find.open();
+      for (const p of [600, 400, 200]) tpw.editor.applyEdit(p, p, 'needle ', 1, 0);
+      tpw.view.refresh();
+      tpw.view.setCaret(1);
+      tpw.find.open();
     })()""")
     ed.type('needle')
-    ed.page.wait_for_function('wg.find.res?.starts.length === 3 && !wg.find._run && !wg.find._stale', timeout=20000)
+    ed.page.wait_for_function('tpw.find.res?.starts.length === 3 && !tpw.find._run && !tpw.find._stale', timeout=20000)
     ed.page.wait_for_timeout(1500)
-    at = ed.js('wg.find.index')
+    at = ed.js('tpw.find.index')
     for steps, key in ((1, 'Enter'), (0, 'Shift+Enter')):
-        stale = ed.js("(() => { wg.view.applyUntracked((ed) => { ed.applyEdit(1, 1, 'x', 2, 0); }); return wg.find._stale; })()")
+        stale = ed.js("(() => { tpw.view.applyUntracked((ed) => { ed.applyEdit(1, 1, 'x', 2, 0); }); return tpw.find._stale; })()")
         eq(stale, True)
         ed.press(key)
-        ed.page.wait_for_function('!wg.find._stale', timeout=20000)
-        eq(ed.js('wg.find.index'), (at + steps) % 3, key)
+        ed.page.wait_for_function('!tpw.find._stale', timeout=20000)
+        eq(ed.js('tpw.find.index'), (at + steps) % 3, key)
 
 
 @test(backends=['wasm'])
@@ -327,26 +327,26 @@ def find_next_shows_every_match_in_a_big_document(ed):
     to_middle(ed)
     # Far apart, one of them in a table.
     ed.js("""(() => {
-      const n = wg.editor.blockCount();
-      const at = (i) => { let lo = 0, hi = wg.editor.len(); while (lo < hi) { const m = (lo + hi) >> 1; if (wg.editor.blockAt(m) < i) lo = m + 1; else hi = m; } return lo + 1; };
-      for (let k = 11; k > 0; k--) { const p = at(Math.floor((n * k) / 12)); wg.editor.applyEdit(p, p, 'needle\U0001F600 ', 1, 0); }
-      wg.view.refresh();
-      wg.view.setCaret(at(Math.floor(n / 3)));
-      wg.view.insertTable(2, 2);
-      const c = wg.view.sel.head; wg.editor.applyEdit(c, c, 'needle\U0001F600 in a cell', 1, 0);
-      wg.view.refresh();
-      wg.view.setCaret(1);
-      wg.find.open();
+      const n = tpw.editor.blockCount();
+      const at = (i) => { let lo = 0, hi = tpw.editor.len(); while (lo < hi) { const m = (lo + hi) >> 1; if (tpw.editor.blockAt(m) < i) lo = m + 1; else hi = m; } return lo + 1; };
+      for (let k = 11; k > 0; k--) { const p = at(Math.floor((n * k) / 12)); tpw.editor.applyEdit(p, p, 'needle\U0001F600 ', 1, 0); }
+      tpw.view.refresh();
+      tpw.view.setCaret(at(Math.floor(n / 3)));
+      tpw.view.insertTable(2, 2);
+      const c = tpw.view.sel.head; tpw.editor.applyEdit(c, c, 'needle\U0001F600 in a cell', 1, 0);
+      tpw.view.refresh();
+      tpw.view.setCaret(1);
+      tpw.find.open();
     })()""")
     ed.type('needle\U0001F600')
-    ed.page.wait_for_function('wg.find.res?.starts.length === 12 && !wg.find._run && !wg.find._stale', timeout=20000)
+    ed.page.wait_for_function('tpw.find.res?.starts.length === 12 && !tpw.find._run && !tpw.find._stale', timeout=20000)
     seen = set()
     for step in range(12):
         ed.press('Enter')
         ed.page.wait_for_timeout(500)
         r = ed.js("""(() => {
           // The bar shows the match without moving the editor's selection.
-          const v = wg.view, at = wg.find.res.starts[wg.find.index], leaf = v._leafRowAt(at);
+          const v = tpw.view, at = tpw.find.res.starts[tpw.find.index], leaf = v._leafRowAt(at);
           if (!leaf) return { at, text: null };
           const r = v._caretRect(leaf, at), s = document.getElementById('scroller').getBoundingClientRect();
           return { at, text: leaf.text.slice(at - leaf.start, at - leaf.start + 8), in: r.top >= s.top && r.bottom <= s.bottom, y: r.top };
@@ -363,32 +363,32 @@ def one_comment_does_not_slow_typing_in_a_big_document(ed):
     out = {}
     for name in ('without', 'with'):
         idx, _ = line_at(ed, 450)
-        ed.js("(i) => { const l = wg.view.leaves.find((x) => x.idx >= i && x.len > 12); wg.view.focus(); wg.view.setCaret(l.start + 1); wg.at = l.start; }", idx)
+        ed.js("(i) => { const l = tpw.view.leaves.find((x) => x.idx >= i && x.len > 12); tpw.view.focus(); tpw.view.setCaret(l.start + 1); tpw.at = l.start; }", idx)
         if name == 'with':
-            ed.js("wg.comments.addComment('here', wg.at + 2, wg.at + 9); wg.view.setCaret(wg.at + 1)")
-            ed.page.wait_for_function('wg.comments.index.ready', timeout=10000)
+            ed.js("tpw.comments.addComment('here', tpw.at + 2, tpw.at + 9); tpw.view.setCaret(tpw.at + 1)")
+            ed.page.wait_for_function('tpw.comments.index.ready', timeout=10000)
         # From the key event to the end of the frame that shows it.
         ed.js("""(() => {
-          wg.frames = [];
-          if (wg.timer) return;
-          wg.timer = true;
+          tpw.frames = [];
+          if (tpw.timer) return;
+          tpw.timer = true;
           document.addEventListener('keydown', () => {
             const t = performance.now();
             requestAnimationFrame(() => {
               const c = new MessageChannel();
               const waited = performance.now();
-              c.port1.onmessage = () => wg.frames.push({ work: performance.now() - waited, input: wg.view.stats.lastInputMs, all: performance.now() - t });
+              c.port1.onmessage = () => tpw.frames.push({ work: performance.now() - waited, input: tpw.view.stats.lastInputMs, all: performance.now() - t });
               c.port2.postMessage(0);
             });
           }, true);
         })()""")
         ed.type('typing beside a comment, forty letters', delay=30)
         ed.page.wait_for_timeout(200)
-        frames = ed.js('wg.frames')
+        frames = ed.js('tpw.frames')
         times = sorted(f['work'] + f['input'] for f in frames)
         out[name] = round(times[len(times) // 2], 2)
         out[name + '_all'] = round(sorted(f['all'] for f in frames)[len(frames) // 2], 2)
-    a = ed.js("(() => { const a = [...wg.comments.anchors.values()][0]; return wg.editor.text(a.from, a.to); })()")
+    a = ed.js("(() => { const a = [...tpw.comments.anchors.values()][0]; return tpw.editor.text(a.from, a.to); })()")
     eq(len(a), 7)
     assert out['with'] < 16, out
     return out
@@ -397,40 +397,40 @@ def one_comment_does_not_slow_typing_in_a_big_document(ed):
 @test(backends=['wasm'])
 def one_suggestion_does_not_slow_typing_in_a_big_document(ed):
     to_middle(ed)
-    ed.page.wait_for_function('wg.suggestions.ready', timeout=60000)
+    ed.page.wait_for_function('tpw.suggestions.ready', timeout=60000)
     out = {}
     for name in ('edit', 'suggest'):
         idx, _ = line_at(ed, 450)
-        ed.js("(i) => { const l = wg.view.leaves.find((x) => x.idx >= i && x.len > 12); wg.view.focus(); wg.view.setCaret(l.start + 1); wg.at = l.start; }", idx)
+        ed.js("(i) => { const l = tpw.view.leaves.find((x) => x.idx >= i && x.len > 12); tpw.view.focus(); tpw.view.setCaret(l.start + 1); tpw.at = l.start; }", idx)
         if name == 'suggest':
             # One suggestion beside the caret, and every key typed adds to it.
-            ed.js("wg.view.setMode('suggest'); wg.view.setSelection(wg.at + 3, wg.at + 8)")
+            ed.js("tpw.view.setMode('suggest'); tpw.view.setSelection(tpw.at + 3, tpw.at + 8)")
             ed.press('Delete')
-            ed.js('wg.view.setCaret(wg.at + 3)')
+            ed.js('tpw.view.setCaret(tpw.at + 3)')
         # From the key event to the end of the frame that shows it.
         ed.js("""(() => {
-          wg.frames = [];
-          if (wg.timer) return;
-          wg.timer = true;
+          tpw.frames = [];
+          if (tpw.timer) return;
+          tpw.timer = true;
           document.addEventListener('keydown', () => {
             const t = performance.now();
             requestAnimationFrame(() => {
               const c = new MessageChannel();
               const waited = performance.now();
-              c.port1.onmessage = () => wg.frames.push({ work: performance.now() - waited, input: wg.view.stats.lastInputMs, all: performance.now() - t });
+              c.port1.onmessage = () => tpw.frames.push({ work: performance.now() - waited, input: tpw.view.stats.lastInputMs, all: performance.now() - t });
               c.port2.postMessage(0);
             });
           }, true);
         })()""")
         ed.type('typing beside a suggestion, forty letters', delay=30)
         ed.page.wait_for_timeout(200)
-        frames = ed.js('wg.frames')
+        frames = ed.js('tpw.frames')
         times = sorted(f['work'] + f['input'] for f in frames)
         out[name] = round(times[len(times) // 2], 2)
         out[name + '_all'] = round(sorted(f['all'] for f in frames)[len(frames) // 2], 2)
-    eq(ed.js('wg.suggestions.count()'), 1)
-    eq(ed.js("[...wg.suggestions.suggestions.values()][0].ins.length"), 41)
-    assert ed.js("document.querySelectorAll('.wg-suggestions .wg-sug-card').length") == 1
+    eq(ed.js('tpw.suggestions.count()'), 1)
+    eq(ed.js("[...tpw.suggestions.suggestions.values()][0].ins.length"), 41)
+    assert ed.js("document.querySelectorAll('.tpw-suggestions .tpw-sug-card').length") == 1
     assert out['suggest'] < 16, out
     return out
 
@@ -438,7 +438,7 @@ def one_suggestion_does_not_slow_typing_in_a_big_document(ed):
 # A long document of short and wrapped lines, a peer that edits it, and a
 # reader somewhere in the middle. `top()` is the line at the window's top.
 READING = r"""async ({ n, kind }) => {
-  const v = wg.view, e = wg.editor;
+  const v = tpw.view, e = tpw.editor;
   const text = Array.from({ length: n }, (_, i) => `line ${i} ` + (i % 7 === 3 ? 'wrapped words here '.repeat(25) : 'short')).join('\n');
   const peer = new e.constructor();
   for (const ed of [e, peer]) { ed.load(text, 0); if (kind) ed.setBlockKind(0, ed.len(), kind, 1, 0); }

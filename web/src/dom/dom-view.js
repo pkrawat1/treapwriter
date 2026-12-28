@@ -1,4 +1,4 @@
-// contentEditable editing surface over the wordgard core (see
+// contentEditable editing surface over the treapwriter core (see
 // docs/superpowers/specs/2026-12-20-dom-view-design.md). The core is the only
 // source of truth: cancellable input is prevented and applied to it, then
 // the touched blocks re-render and the DOM selection is put back from the
@@ -85,7 +85,7 @@ const NAV_KEY = /^(Mod-)?(Shift-)?(Alt-)?(ArrowUp|ArrowDown|ArrowLeft|ArrowRight
 // A field or button a host drew inside an atom: its keys, clicks and input
 // are its own, not edits of the document around it.
 function inWidgetControl(node) {
-  return Boolean(node?.closest?.('[data-wg-atom] :is(input, textarea, select, button, [contenteditable="true"])'));
+  return Boolean(node?.closest?.('[data-tpw-atom] :is(input, textarea, select, button, [contenteditable="true"])'));
 }
 
 // Whether a peer's batch may add, take or change a block. A step that is not
@@ -168,7 +168,7 @@ export class DomView {
     // that does, the others would take the order of their columns and the side
     // of their bullets, unlike what peers see and the arrow keys go by.
     root.dir = 'ltr';
-    root.classList.add('wg-dom');
+    root.classList.add('tpw-dom');
     this._applyReadOnly();
     this._announcer = new Announcer(root);
 
@@ -302,7 +302,7 @@ export class DomView {
   // change the text for good: they leave suggestions for someone to accept or
   // reject (see suggest.js), and so do table rows, columns and header rows.
   // Merged cells, column widths and a host's own applyUntracked edits apply
-  // directly, as in 'edit', the first two with a 'wg-unmarked-change' event on
+  // directly, as in 'edit', the first two with a 'tpw-unmarked-change' event on
   // the root whose detail.what names them. 'view' is read-only, and a view
   // unlocked with setReadOnly(false) is back in the mode it was in. A word
   // being composed belongs to the mode it is committed in, so one begun
@@ -698,7 +698,7 @@ export class DomView {
     } else {
       // Another document was loaded: nothing from the last one has a place in
       // it, and its undo steps are counted from the start again.
-      if (c?.el?.wgRow) c.el.wgRow.sig = '';
+      if (c?.el?.tpwRow) c.el.tpwRow.sig = '';
       this.composing = null;
       this.history = new SelectionHistory(this.editor);
       this.cells._clear();
@@ -747,7 +747,7 @@ export class DomView {
       if (value === null) root.removeAttribute(name);
       else root.setAttribute(name, value);
     }
-    root.classList.remove('wg-dom', 'wg-cellsel', 'wg-focused');
+    root.classList.remove('tpw-dom', 'tpw-cellsel', 'tpw-focused');
     root.textContent = '';
     this.rows = [];
     this.leaves = [];
@@ -907,7 +907,7 @@ export class DomView {
   tableShape() {
     const { editor } = this;
     const td = this._leafRowAt(this.sel.head)?.el.closest('td');
-    const at = td?.wgRow?.idx;
+    const at = td?.tpwRow?.idx;
     if (at === undefined || typeof editor.tableAt !== 'function') return null;
     if (this._shape?.seq !== this.shapeSeq || !this._shape.cells.has(at)) {
       const grid = editor.tableAt(this.sel.head);
@@ -1052,8 +1052,8 @@ export class DomView {
     if (this._hidden()) return;
     const width = this.root.clientWidth;
     const tables = this._tables();
-    // One without `wgRoom` came while the editor was hidden.
-    if (width !== this._width || tables.some((t) => !t.wgRoom)) fitTables(tables, this.root);
+    // One without `tpwRoom` came while the editor was hidden.
+    if (width !== this._width || tables.some((t) => !t.tpwRoom)) fitTables(tables, this.root);
     this._width = width;
     if (!this._heights) return;
     if (this._place) this._keepInView(this._place);
@@ -1072,7 +1072,7 @@ export class DomView {
   }
 
   _onFocus() {
-    this.root.classList.add('wg-focused');
+    this.root.classList.add('tpw-focused');
     // After this event the browser puts the caret at the document start,
     // unless a press chose where it goes.
     if (!this._pressing && performance.now() - (this._pressedAt ?? -Infinity) > PRESS_FOCUS_MS) {
@@ -1083,7 +1083,7 @@ export class DomView {
   }
 
   _onBlur() {
-    this.root.classList.remove('wg-focused');
+    this.root.classList.remove('tpw-focused');
     this._pressedAt = undefined;
     this._pressing = false;
     this._keyAt = null;
@@ -1165,7 +1165,7 @@ export class DomView {
     const time = this._now();
     const author = this.authorId();
     const suggest = this._suggesting ? suggestContext(author, time) : null;
-    const tell = (what) => this.root.dispatchEvent(new CustomEvent('wg-unmarked-change', { detail: { what } }));
+    const tell = (what) => this.root.dispatchEvent(new CustomEvent('tpw-unmarked-change', { detail: { what } }));
     if (suggest) suggest.unmarked = tell;
     return { editor: this.editor, index: this.index, author, time, now: () => time, suggest, tell, refuse: (why) => this._sayOfNotes(t(why)) };
   }
@@ -1591,10 +1591,10 @@ export class DomView {
     if (e.button !== 0) return;
     if (e.shiftKey) this._keepAnchor(!this._pickedWord && !this._selectedAtom);
     else this._pickedWord = e.detail > 1;
-    const row = this._leafElFor(e.target)?.wgRow;
+    const row = this._leafElFor(e.target)?.tpwRow;
     if (!row) return;
     if (row.atom) {
-      if (e.shiftKey || !e.target.closest('[data-wg-atom]')) return;
+      if (e.shiftKey || !e.target.closest('[data-tpw-atom]')) return;
       // Prevented, the press could not become a drag.
       if (!this._offer('handleAtomPress', e)) e.preventDefault();
       this.root.focus({ preventScroll: true });
@@ -1799,7 +1799,7 @@ export class DomView {
 
   _rejectFiles(rejected) {
     if (!rejected.length) return;
-    this.root.dispatchEvent(new CustomEvent('wg-paste-rejected', { bubbles: true, detail: { rejected, maxBytes: MAX_IMAGE_BYTES } }));
+    this.root.dispatchEvent(new CustomEvent('tpw-paste-rejected', { bubbles: true, detail: { rejected, maxBytes: MAX_IMAGE_BYTES } }));
   }
 
   // Pictures that came as an address only the program they are from can read.
@@ -1810,12 +1810,12 @@ export class DomView {
 
   // What came in but looks different here, as a Map of names to counts.
   _tellChanged(changed) {
-    if (changed?.size) this.root.dispatchEvent(new CustomEvent('wg-paste-changed', { bubbles: true, detail: { changed } }));
+    if (changed?.size) this.root.dispatchEvent(new CustomEvent('tpw-paste-changed', { bubbles: true, detail: { changed } }));
   }
 
   // Images are read asynchronously and go in once they are ready (see
   // _forLater); with an uploader a placeholder goes in at once.
-  // Files that cannot go in are reported through a `wg-paste-rejected` event
+  // Files that cannot go in are reported through a `tpw-paste-rejected` event
   // for the host page to show. `alt` describes a single file, whose name does
   // so otherwise.
   async _insertImageFiles(files, { alt = '' } = {}) {
@@ -2033,7 +2033,7 @@ export class DomView {
   // per offset so applyRemote can carry every offset through the batches.
   // `carets` has them for text that is only put in.
   _captureCompositionBase(c) {
-    const row = c.el?.wgRow;
+    const row = c.el?.tpwRow;
     if (!row?.leaf || !c.el.isConnected) return;
     const probes = new Array(row.len + 1);
     for (let k = 0; k <= row.len; k++) probes[k] = row.start + k;
@@ -2048,7 +2048,7 @@ export class DomView {
     const { text, probes, carets } = c.base;
     const el = c.el;
     const delta = el?.isConnected && this._canEdit() ? this._delta(el, text) : null;
-    if (el?.wgRow) el.wgRow.sig = '';
+    if (el?.tpwRow) el.tpwRow.sig = '';
     let before = null;
     let done = null;
     if (delta) {
@@ -2146,16 +2146,16 @@ export class DomView {
   // also later, when a picture or a preview it waited for arrives.
   _inAtom(node) {
     const el = node.nodeType === 1 ? node : node.parentElement;
-    return Boolean(el?.closest('[data-wg-atom]'));
+    return Boolean(el?.closest('[data-tpw-atom]'));
   }
 
   _isSpacer(node) {
-    return node.nodeType === 1 && node.classList.contains('wg-spacer');
+    return node.nodeType === 1 && node.classList.contains('tpw-spacer');
   }
 
   _leafElFor(node) {
     for (let n = node; n && n !== this.root; n = n.parentNode) {
-      if (n.wgRow) return n.wgRow.leaf ? n : null;
+      if (n.tpwRow) return n.tpwRow.leaf ? n : null;
     }
     return null;
   }
@@ -2170,7 +2170,7 @@ export class DomView {
     const edits = [];
     const read = new Set();
     for (const el of els) {
-      const row = el.wgRow;
+      const row = el.tpwRow;
       if (!row || !row.leaf || !el.isConnected || read.has(el)) continue;
       read.add(el);
       const delta = this._delta(el, row.text);
@@ -2183,7 +2183,7 @@ export class DomView {
     const point = (node, offset) => {
       const el = node && this.root.contains(node) ? this._leafElFor(node) : null;
       if (!el || !(adoptSel || read.has(el))) return null;
-      return { row: el.wgRow, off: offsetInLeaf(el, node, offset) };
+      return { row: el.tpwRow, off: offsetInLeaf(el, node, offset) };
     };
     const ds = selectionBy(this.root);
     const focus = ds && ds.rangeCount ? point(ds.focusNode, ds.focusOffset) : null;
@@ -2219,7 +2219,7 @@ export class DomView {
     }
     // Rebuild these leaves even when their text matched: the browser may
     // have left markup behind that the model does not have.
-    for (const el of els) if (el.wgRow) el.wgRow.sig = '';
+    for (const el of els) if (el.tpwRow) el.tpwRow.sig = '';
     if (structural) for (const r of this.rows) r.sig = '';
     this._sync();
     this.sel = this._normalizeSel(this.sel);
@@ -2620,7 +2620,7 @@ export class DomView {
   _posFromDom(node, offset) {
     if (!node || !this.root.contains(node)) return null;
     for (let n = node; n && n !== this.root; n = n.parentNode) {
-      const row = n.wgRow;
+      const row = n.tpwRow;
       if (row && row.leaf) return row.start + Math.min(row.len, offsetInLeaf(n, node, offset));
     }
     // A boundary between blocks (root, list, table, row, cell or spacer):
@@ -2632,7 +2632,7 @@ export class DomView {
   }
 
   _edgeLeafIn(n, last) {
-    if (n.wgRow?.leaf) return n.wgRow;
+    if (n.tpwRow?.leaf) return n.tpwRow;
     for (let c = last ? n.lastChild : n.firstChild; c; c = last ? c.previousSibling : c.nextSibling) {
       if (c.nodeType !== 1) continue;
       const r = this._edgeLeafIn(c, last);
@@ -2693,7 +2693,7 @@ export class DomView {
       place = this._reading();
       this._followEdits(count);
       place = this._placeNow(place);
-      for (const t of this._tables()) this._across.set(t.wgRow.idx, t.scrollLeft);
+      for (const t of this._tables()) this._across.set(t.tpwRow.idx, t.scrollLeft);
       this._across = new Map([...this._across].map(([idx, x]) => [this._idxNow(idx), x]).filter(([idx, x]) => idx < count && x));
     }
     this._seenSeq = this.editor.changeSeq();
@@ -2769,7 +2769,7 @@ export class DomView {
         this._rendering = false;
       }
     }
-    row.el.wgRow = row;
+    row.el.tpwRow = row;
     this.leaves[at] = row;
     // A table, row or cell around the block keeps the text it was read with,
     // which nothing takes from a drawn row.
@@ -2864,7 +2864,7 @@ export class DomView {
         }
       }
       for (const r of next) {
-        r.el.wgRow = r;
+        r.el.tpwRow = r;
         if (r.spacer) r.el.style.height = `${r.height}px`;
       }
       placeRows(this.root, next, {
@@ -2873,9 +2873,9 @@ export class DomView {
         listsBefore: (idx, resume) => this.editor.listsBefore(idx, resume),
       });
       const tables = this._tables(next);
-      if (tables.some((t) => !t.wgRoom)) fitTables(tables, this.root);
+      if (tables.some((t) => !t.tpwRoom)) fitTables(tables, this.root);
       for (const { el, idx } of fresh) {
-        if (!el.classList.contains('wg-table-wide')) continue;
+        if (!el.classList.contains('tpw-table-wide')) continue;
         el.scrollLeft = this._across.get(idx) ?? 0;
         markMore(el);
       }
@@ -3155,7 +3155,7 @@ export class DomView {
   }
 
   _onScroll(e) {
-    if (e.target.wgRow?.kind === TABLE) {
+    if (e.target.tpwRow?.kind === TABLE) {
       markMore(e.target);
       this.cells.scrolledAcross();
     }

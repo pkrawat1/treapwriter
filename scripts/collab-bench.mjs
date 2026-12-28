@@ -1,10 +1,10 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { WgEditor, WgServer } = require(process.env.WG_PKG + '/wordgard_wasm.js');
+const { TpwEditor, TpwServer } = require(process.env.TPW_PKG + '/treapwriter_wasm.js');
 const { generate } = await import(process.env.REPO + '/web/src/bigdoc.js');
 const text = generate(10);
-const server = new WgServer();
-const mk = () => { const e = new WgEditor(); e.load(text, 0); return e; };
+const server = new TpwServer();
+const mk = () => { const e = new TpwEditor(); e.load(text, 0); return e; };
 const a = mk(), b = mk();
 const inbox = { a: [], b: [] };
 function push(ed, name) {

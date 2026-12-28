@@ -6,7 +6,7 @@ from test_composition import cdp, comp, commit
 CODE = ['const a = 1; // \U0001F600', '/* over', 'two lines */', "return 'x'", '日本 let']
 
 SETUP = """async (a) => {
-  const v = wg.view, e = wg.editor;
+  const v = tpw.view, e = tpw.editor;
   e.load(a.lines.join('\\n'), 0);
   if (a.lang) {
     const last = e.blockCount() - 1;
@@ -31,7 +31,7 @@ def settle(ed):
 
 
 def shown(ed, name):
-    return ed.js("(n) => [...(CSS.highlights.get(wg.view.highlights.nameOf(n)) ?? [])].map((r) => r.toString())", name)
+    return ed.js("(n) => [...(CSS.highlights.get(tpw.view.highlights.nameOf(n)) ?? [])].map((r) => r.toString())", name)
 
 
 @test
@@ -42,13 +42,13 @@ def code_is_coloured_without_a_node(ed):
     eq(shown(ed, 'code-string'), ["'x'"])
     eq(shown(ed, 'code-comment'), ['// \U0001F600', '/* over', 'two lines */'])
     eq(ed.js("document.querySelectorAll('#editor pre *:not(code)').length"), 0, 'no extra DOM nodes')
-    colour = ed.js("getComputedStyle(document.querySelector('#editor pre'), `::highlight(${wg.view.highlights.nameOf('code-keyword')})`).color")
+    colour = ed.js("getComputedStyle(document.querySelector('#editor pre'), `::highlight(${tpw.view.highlights.nameOf('code-keyword')})`).color")
     eq(colour, 'rgb(207, 34, 46)')
     ed.caret('const a', 9)
     ed.type('0 + `')
     settle(ed)
     eq(shown(ed, 'code-number'), ['0'], 'repainted after an edit')
-    ed.js('wg.offCode()')
+    ed.js('tpw.offCode()')
     settle(ed)
     eq(ed.js('CSS.highlights.size'), 0, 'gone with the plugin')
 
@@ -60,14 +60,14 @@ def an_ime_commits_inside_coloured_code(ed):
     s = cdp(ed)
     comp(s, 'に')
     comp(s, 'にほ')
-    assert ed.js('!!wg.view.composing')
+    assert ed.js('!!tpw.view.composing')
     # A render for another reason must not disturb the word being composed.
-    ed.js("wg.view.redecorate()")
+    ed.js("tpw.view.redecorate()")
     settle(ed)
     eq(sorted(shown(ed, 'code-keyword')), ['const', 'let', 'return'], 'the line keeps its colours')
-    assert ed.js('!!wg.view.composing'), 'still composing'
+    assert ed.js('!!tpw.view.composing'), 'still composing'
     commit(s, '日本')
-    ed.page.wait_for_function('!wg.view.composing')
+    ed.page.wait_for_function('!tpw.view.composing')
     settle(ed)
     eq(ed.leaf('return')['text'], "return 'x'日本")
     eq(shown(ed, 'code-keyword'), ['const', 'return', 'let'])
@@ -80,13 +80,13 @@ def an_ime_commits_inside_coloured_code(ed):
 def a_peers_edit_recolours(ed):
     code(ed)
     ed.js("""(() => {
-      const e = wg.editor, own = e.collabSendable();
+      const e = tpw.editor, own = e.collabSendable();
       if (own) e.collabReceive(own.batch, true, []);
       const p = new e.constructor();
       p.fromJSON(e.toJSON());
-      const at = wg.view.leaves[3].start;
+      const at = tpw.view.leaves[3].start;
       p.applyEdit(at, at, 'if ', 7, 1);
-      wg.view.applyRemote(p.collabSendable().batch, false);
+      tpw.view.applyRemote(p.collabSendable().batch, false);
     })()""")
     settle(ed)
     eq(shown(ed, 'code-keyword'), ['const', 'if', 'return', 'let'])
@@ -97,8 +97,8 @@ def a_plugin_paints_what_is_near_the_window(ed):
     """10000 lines, of which only those about to be seen are asked for."""
     ed.open()
     ed.js("""(() => {
-      const v = wg.view;
-      wg.editor.load(Array.from({ length: 10000 }, (_, i) => `row ${i} \\u{1F600} todo`).join('\\n'), 0);
+      const v = tpw.view;
+      tpw.editor.load(Array.from({ length: 10000 }, (_, i) => `row ${i} \\u{1F600} todo`).join('\\n'), 0);
       v.refresh();
       window.asked = [];
       v.use({
@@ -117,8 +117,8 @@ def a_plugin_paints_what_is_near_the_window(ed):
     ed.page.wait_for_timeout(300)
     seen = ed.js("""(() => {
       const box = document.getElementById('scroller').getBoundingClientRect();
-      const marks = [...CSS.highlights.get(wg.view.highlights.nameOf('todo'))].map((r) => r.startContainer.parentElement);
-      const visible = wg.view.leaves.filter((l) => { const r = l.el.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
+      const marks = [...CSS.highlights.get(tpw.view.highlights.nameOf('todo'))].map((r) => r.startContainer.parentElement);
+      const visible = tpw.view.leaves.filter((l) => { const r = l.el.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
       return { visible: visible.length, bare: visible.filter((l) => !marks.includes(l.el)).length };
     })()""")
     assert seen['visible'] > 5, seen
@@ -130,9 +130,9 @@ def a_plugin_paints_what_is_near_the_window(ed):
 def scrolling_a_page_drawn_whole_paints_on(ed):
     ed.open()
     ed.js("""(() => {
-      wg.editor.load(Array.from({ length: 1500 }, (_, i) => `row ${i}`).join('\\n'), 0);
-      wg.view.refresh();
-      wg.view.use({ highlights: { all: 'color: red' }, decorate: (v, { from, to }) => [{ from, to, name: 'all' }] });
+      tpw.editor.load(Array.from({ length: 1500 }, (_, i) => `row ${i}`).join('\\n'), 0);
+      tpw.view.refresh();
+      tpw.view.use({ highlights: { all: 'color: red' }, decorate: (v, { from, to }) => [{ from, to, name: 'all' }] });
     })()""")
     settle(ed)
     before = shown(ed, 'all')
@@ -147,11 +147,11 @@ def scrolling_a_page_drawn_whole_paints_on(ed):
 def a_decoration_spans_formats_and_skips_atoms(ed):
     ed.open()
     ed.js("""(() => {
-      const v = wg.view;
+      const v = tpw.view;
       v.use({ highlights: { all: 'color: red' }, decorate: (view, { from, to }) => [{ from, to, name: 'all' }, { from: 0, to: 9, name: 'bad name' }] });
     })()""")
     settle(ed)
-    drawn = ed.js("wg.view.leaves.filter((l) => !l.atom && l.len).map((l) => l.text.replace(/\\u2028/g, '\\n'))")
+    drawn = ed.js("tpw.view.leaves.filter((l) => !l.atom && l.len).map((l) => l.text.replace(/\\u2028/g, '\\n'))")
     eq(shown(ed, 'all'), drawn, 'one range per block, table cells too')
 
 
@@ -160,7 +160,7 @@ def a_broken_decorator_is_said_once_and_harms_nothing(ed):
     code(ed)
     errors = []
     ed.page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
-    ed.js("void wg.view.use({ name: 'broken', decorate() { throw new Error('x'); } })")
+    ed.js("void tpw.view.use({ name: 'broken', decorate() { throw new Error('x'); } })")
     settle(ed)
     ed.caret('return', None)
     ed.type('if')
@@ -179,7 +179,7 @@ def two_editors_keep_their_own_find(ed):
         const box = document.createElement('div');
         box.innerHTML = '<div><div></div></div>';
         document.body.append(box);
-        const editor = new wg.editor.constructor();
+        const editor = new tpw.editor.constructor();
         editor.load(text, 0);
         const view = new DomView(box.querySelector('div > div'), editor);
         const find = new FindBar({ container: box, scope: box });
@@ -213,7 +213,7 @@ def destroying_the_view_clears_its_highlights(ed):
     # browser that has no such sheets (dom/style.js).
     count = "document.querySelectorAll('style').length + document.adoptedStyleSheets.length"
     styles = ed.js(count)
-    ed.js('wg.view.destroy()')
+    ed.js('tpw.view.destroy()')
     settle(ed)
     eq(ed.js('CSS.highlights.size'), 0)
     assert ed.js(count) < styles, 'and its style'
@@ -227,7 +227,7 @@ def an_atom_may_redraw_itself_and_hold_a_field(ed):
       const box = document.createElement('div');
       box.innerHTML = '<div><div id="host"></div></div>';
       document.body.append(box);
-      const editor = new wg.editor.constructor();
+      const editor = new tpw.editor.constructor();
       editor.load('before\\n[[poll]]\\nafter', 0);
       const view = window.v2 = new DomView(document.getElementById('host'), editor, { atoms: { poll: {
         match: ({ text }) => text === '[[poll]]' && { votes: 3 },

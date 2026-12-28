@@ -8,7 +8,7 @@ def grid(ed):
 
 
 def toolbar(ed, label):
-    ed.page.click(f'.wg-table-toolbar button:text-is("{label}")')
+    ed.page.click(f'.tpw-table-toolbar button:text-is("{label}")')
 
 
 @test
@@ -37,7 +37,7 @@ def tab_moves_between_cells(ed):
     eq(ed.sel(), {'anchor': notes['start'], 'head': notes['start'] + 5})
     # Tab in the last cell adds a row.
     ed.caret('', 0, nth=0)
-    cells = ed.js("wg.view.leaves.filter((r) => r.depth > 0).map((r) => r.start)")
+    cells = ed.js("tpw.view.leaves.filter((r) => r.depth > 0).map((r) => r.start)")
     ed.select(cells[-1], cells[-1])
     ed.press('Tab')
     eq(len(grid(ed)), 4)
@@ -65,7 +65,7 @@ def enter_in_cell_stays_in_cell(ed):
 def toolbar_row_and_column_ops(ed):
     ed.open()
     ed.caret('Role', 1)
-    ed.page.wait_for_selector('.wg-table-toolbar:not([hidden])')
+    ed.page.wait_for_selector('.tpw-table-toolbar:not([hidden])')
     toolbar(ed, 'Row below')
     eq(len(grid(ed)), 4)
     eq(grid(ed)[0], ['Name', 'Role', 'Notes'])
@@ -97,7 +97,7 @@ def toolbar_ops_keep_marks(ed):
     bold = "[...document.querySelectorAll('#editor > table strong')].map((e) => e.textContent)"
     eq(ed.js(bold), ['Name'])
     ed.caret('Role', 1)
-    ed.page.wait_for_selector('.wg-table-toolbar:not([hidden])')
+    ed.page.wait_for_selector('.tpw-table-toolbar:not([hidden])')
     toolbar(ed, 'Row above')
     toolbar(ed, 'Col left')
     eq([len(r) for r in grid(ed)], [4, 4, 4, 4])
@@ -114,13 +114,13 @@ def toolbar_ops_keep_marks(ed):
 def toolbar_never_covers_text(ed):
     ed.open()
     ed.caret('Name', 1)
-    ed.page.wait_for_selector('.wg-table-toolbar:not([hidden])')
+    ed.page.wait_for_selector('.tpw-table-toolbar:not([hidden])')
     boxes = ed.js("""(() => {
-      const bar = document.querySelector('.wg-table-toolbar').getBoundingClientRect();
+      const bar = document.querySelector('.tpw-table-toolbar').getBoundingClientRect();
       const texts = [...document.querySelectorAll('#editor p, #editor li, #editor h1, #editor h2, #editor blockquote, #editor pre')]
         .map((e) => e.getBoundingClientRect()).filter((r) => r.height > 0);
       const hit = texts.filter((r) => r.left < bar.right && r.right > bar.left && r.top < bar.bottom && r.bottom > bar.top);
-      return { hit: hit.length, editable: document.querySelector('.wg-table-toolbar').getAttribute('contenteditable') };
+      return { hit: hit.length, editable: document.querySelector('.tpw-table-toolbar').getAttribute('contenteditable') };
     })()""")
     eq(boxes['hit'], 0, 'the toolbar overlaps no text block')
     eq(boxes['editable'], 'false')
@@ -171,7 +171,7 @@ def insert_table_from_toolbar(ed):
 # --- table UX: cell selection, merge and split, context menu, resizing ---
 
 FILL = """(() => {
-  const v = wg.view, e = wg.editor;
+  const v = tpw.view, e = tpw.editor;
   const name = v.leaves.find((r) => r.text === 'Name');
   const g = e.tableAt(name.start);
   for (let i = g.cells.length - 1; i >= 0; i--) {
@@ -189,11 +189,11 @@ def fill(ed):
 
 
 def selected(ed, root='#editor'):
-    return ed.js(f"[...document.querySelectorAll('{root} td.wg-cell-selected')].map((td) => td.textContent)")
+    return ed.js(f"[...document.querySelectorAll('{root} td.tpw-cell-selected')].map((td) => td.textContent)")
 
 
 def cellsel_on(ed):
-    return ed.js("document.getElementById('editor').classList.contains('wg-cellsel')")
+    return ed.js("document.getElementById('editor').classList.contains('tpw-cellsel')")
 
 
 def cell_center(ed, text):
@@ -210,7 +210,7 @@ def col_widths(ed):
 
 
 def table_attrs(ed):
-    return ed.js("(() => { const n = wg.view.leaves.find((r) => r.text === 'Name'); return wg.editor.tableAt(n.start).attrs; })()")
+    return ed.js("(() => { const n = tpw.view.leaves.find((r) => r.text === 'Name'); return tpw.editor.tableAt(n.start).attrs; })()")
 
 
 def copy(ed, kind='copy'):
@@ -237,7 +237,7 @@ def shift_arrows_select_a_rectangle_of_cells(ed):
     ed.press('Shift+ArrowLeft')
     eq(selected(ed), ['Name', 'b1'])
     ed.press('Shift+ArrowRight')
-    shadow = ed.js("getComputedStyle(document.querySelector('#editor td.wg-cell-selected')).boxShadow")
+    shadow = ed.js("getComputedStyle(document.querySelector('#editor td.tpw-cell-selected')).boxShadow")
     assert shadow != 'none', 'selected cells are tinted'
     # Delete empties the cells and keeps them selected.
     ed.press('Backspace')
@@ -323,7 +323,7 @@ def merge_and_split_cells(ed):
     ed.press('Shift+ArrowRight')
     ed.press('Shift+ArrowDown')
     eq(len(selected(ed)), 4)
-    merge = '.wg-table-toolbar button[data-action="merge"]'
+    merge = '.tpw-table-toolbar button[data-action="merge"]'
     if ed.backend == 'mock':
         assert ed.page.is_hidden(merge), 'the mock cannot merge, so the bar does not offer it'
         return
@@ -332,7 +332,7 @@ def merge_and_split_cells(ed):
     eq(grid(ed), [['Name|Role|b1|b2', 'Notes'], ['b3'], ['c1', 'c2', 'c3']])
     spans = ed.js("[...document.querySelectorAll('#editor > table td')].map((td) => [td.colSpan, td.rowSpan])")
     eq(spans[0], [2, 2])
-    eq(ed.js('wg.editor.tablesValid()'), True)
+    eq(ed.js('tpw.editor.tablesValid()'), True)
     lay = ed.js("""(() => {
       const t = document.querySelector('#editor > table').getBoundingClientRect();
       const tds = [...document.querySelectorAll('#editor > table td')].map((td) => td.getBoundingClientRect());
@@ -340,7 +340,7 @@ def merge_and_split_cells(ed):
     })()""")
     assert abs(lay['right']) < 1, 'merged cells stay inside the table'
     eq(lay['rows'], 3)
-    ed.page.wait_for_selector('.wg-table-toolbar button[data-action="split"]:not([hidden])')
+    ed.page.wait_for_selector('.tpw-table-toolbar button[data-action="split"]:not([hidden])')
     toolbar(ed, 'Split')
     eq(grid(ed), [['Name|Role|b1|b2', '', 'Notes'], ['', '', 'b3'], ['c1', 'c2', 'c3']])
     ed.press('Mod+z')
@@ -355,25 +355,25 @@ def context_menu_offers_the_table_ops(ed):
     fill(ed)
     x, y = cell_center(ed, 'b2')
     ed.page.mouse.click(x, y, button='right')
-    ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
-    labels = ed.js("[...document.querySelectorAll('.wg-table-menu button')].map((b) => b.textContent)")
+    ed.page.wait_for_selector('.tpw-table-menu:not([hidden])')
+    labels = ed.js("[...document.querySelectorAll('.tpw-table-menu button')].map((b) => b.textContent)")
     want = ['Insert row above', 'Insert row below', 'Insert column left', 'Insert column right',
             'Insert paragraph above', 'Insert paragraph below', 'Delete row', 'Delete column', 'Delete table']
     if ed.backend == 'wasm':
         want += ['Merge cells', 'Split cell']
     eq(labels, want + ['Header row', 'Make column wider', 'Make column narrower'])
-    menu = ed.js("document.querySelector('.wg-table-menu').getBoundingClientRect().toJSON()")
+    menu = ed.js("document.querySelector('.tpw-table-menu').getBoundingClientRect().toJSON()")
     top = y if y + menu['height'] <= 900 else y - menu['height']
     assert abs(menu['left'] - x) < 2 and abs(menu['top'] - top) < 2, (menu, x, y)
-    ed.page.click('.wg-table-menu button:text-is("Insert row below")')
-    assert ed.page.is_hidden('.wg-table-menu')
+    ed.page.click('.tpw-table-menu button:text-is("Insert row below")')
+    assert ed.page.is_hidden('.tpw-table-menu')
     eq(grid(ed), [['Name', 'Role', 'Notes'], ['b1', 'b2', 'b3'], ['', '', ''], ['c1', 'c2', 'c3']])
     eq(ed.js("document.activeElement.id"), 'editor')
     # Escape closes it without acting.
     ed.page.mouse.click(x, y, button='right')
-    ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
+    ed.page.wait_for_selector('.tpw-table-menu:not([hidden])')
     ed.press('Escape')
-    assert ed.page.is_hidden('.wg-table-menu')
+    assert ed.page.is_hidden('.tpw-table-menu')
     eq(len(grid(ed)), 4)
     # A right click inside a cell selection keeps it, and the deletes take
     # every row it covers.
@@ -381,9 +381,9 @@ def context_menu_offers_the_table_ops(ed):
     ed.press('Shift+ArrowDown')
     eq(selected(ed), ['b1', ''])
     ed.page.mouse.click(*cell_center(ed, 'b1'), button='right')
-    ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
+    ed.page.wait_for_selector('.tpw-table-menu:not([hidden])')
     eq(selected(ed), ['b1', ''])
-    ed.page.click('.wg-table-menu button:text-is("Delete rows")')
+    ed.page.click('.tpw-table-menu button:text-is("Delete rows")')
     eq(grid(ed), [['Name', 'Role', 'Notes'], ['c1', 'c2', 'c3']])
     ed.press('Mod+z')
     eq(len(grid(ed)), 4, 'both rows come back with one undo')
@@ -399,7 +399,7 @@ def the_toolbar_follows_a_caret_the_menu_moved(ed):
     pressed = "document.querySelector('[data-cmd=bold]').getAttribute('aria-pressed')"
     eq(ed.js(pressed), 'true')
     ed.page.mouse.click(*cell_center(ed, 'b3'), button='right')
-    ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
+    ed.page.wait_for_selector('.tpw-table-menu:not([hidden])')
     ed.page.wait_for_timeout(50)
     eq(ed.js(pressed), 'false')
 
@@ -407,10 +407,10 @@ def the_toolbar_follows_a_caret_the_menu_moved(ed):
 @test
 def reading_the_selection_early_does_not_hide_the_move(ed):
     ed.open()
-    ed.caret('Wordgard DOM view', 3)
+    ed.caret('Treapwriter DOM view', 3)
     ed.press('Mod+b')
     out = ed.js("""(async () => {
-      const { view } = wg;
+      const { view } = tpw;
       const seen = [];
       const orig = view.onSelectionChange;
       view.onSelectionChange = (s) => { seen.push(s.head); return orig.call(view, s); };
@@ -427,7 +427,7 @@ def reading_the_selection_early_does_not_hide_the_move(ed):
 @test(backends=['wasm'])
 def a_click_in_the_middle_of_a_merged_cell_puts_the_caret_there(ed):
     ed.open()
-    ed.js("wg.ed.setHTML('<p>above</p><table><tr><td colspan=2>Region and town</td></tr><tr><td>one</td><td>two</td></tr></table>')")
+    ed.js("tpw.ed.setHTML('<p>above</p><table><tr><td colspan=2>Region and town</td></tr><tr><td>one</td><td>two</td></tr></table>')")
     x, middle, below = ed.js("""(() => {
       const [wide, one] = [...document.querySelectorAll('#editor td')].map((c) => c.getBoundingClientRect());
       return [one.right, wide.top + wide.height / 2, one.top + one.height / 2];
@@ -435,9 +435,9 @@ def a_click_in_the_middle_of_a_merged_cell_puts_the_caret_there(ed):
     # On the border of the cells below there is something to drag, and none above.
     ed.page.mouse.move(x - 60, below)
     ed.page.mouse.move(x, below)
-    ed.page.wait_for_selector('.wg-col-handle:not([hidden])')
+    ed.page.wait_for_selector('.tpw-col-handle:not([hidden])')
     ed.page.mouse.move(x, middle)
-    eq(ed.js("document.querySelector('.wg-col-handle').hidden"), True)
+    eq(ed.js("document.querySelector('.tpw-col-handle').hidden"), True)
     ed.page.mouse.click(x, middle)
     ed.type('!')
     text = ed.js("document.querySelector('#editor td').textContent")
@@ -454,7 +454,7 @@ def dragging_a_column_border_resizes_columns(ed):
     })()""")
     m = ed.page.mouse
     m.move(edge[0] - 1, edge[1])
-    ed.page.wait_for_selector('.wg-col-handle:not([hidden])')
+    ed.page.wait_for_selector('.tpw-col-handle:not([hidden])')
     m.down()
     m.move(edge[0] + 40, edge[1], steps=3)
     m.move(edge[0] + 80, edge[1], steps=3)
@@ -475,7 +475,7 @@ def dragging_a_column_border_resizes_columns(ed):
     # The widths survive edits and re-renders elsewhere.
     ed.caret('Numbered', 3)
     ed.type('xyz')
-    ed.js("wg.view.rows.forEach((r) => { r.sig = ''; }); wg.view.refresh()")
+    ed.js("tpw.view.rows.forEach((r) => { r.sig = ''; }); tpw.view.refresh()")
     assert abs(col_widths(ed)[0] - after[0]) < 1
 
 
@@ -484,7 +484,7 @@ def a_right_to_left_table_starts_at_the_right(ed):
     ed.open()
     fill(ed)
     ed.js("""() => {
-      const { view, editor } = wg;
+      const { view, editor } = tpw;
       const at = editor.tableAt(view.leaves.find((l) => l.text === 'b2').start).index;
       view.applyUntracked((e, ctx) => e.setBlockAttrAt(at, 'dir', 'rtl', ctx.author, ctx.now()));
     }""")
@@ -507,7 +507,7 @@ def a_right_to_left_table_starts_at_the_right(ed):
     })()""")
     m = ed.page.mouse
     m.move(x + 1, y)
-    ed.page.wait_for_selector('.wg-col-handle:not([hidden])')
+    ed.page.wait_for_selector('.tpw-col-handle:not([hidden])')
     m.down()
     m.move(x - 30, y, steps=3)
     m.move(x - 60, y, steps=3)
@@ -518,7 +518,7 @@ def a_right_to_left_table_starts_at_the_right(ed):
     ed.caret('b2', 1)
     for label, want in (('Insert column left', ['b1', 'b2', '', 'b3']), ('Insert column right', ['b1', '', 'b2', '', 'b3'])):
         ed.page.mouse.click(*cell_center(ed, 'b2'), button='right')
-        ed.page.click(f'.wg-table-menu button:text-is("{label}")')
+        ed.page.click(f'.tpw-table-menu button:text-is("{label}")')
         eq(grid(ed)[1], want)
 
 
@@ -541,12 +541,12 @@ def shift_and_an_arrow_leave_a_cell_where_its_text_ends(ed):
 def header_row_toggles_from_the_toolbar(ed):
     ed.open()
     ed.caret('Role', 1)
-    ed.page.wait_for_selector('.wg-table-toolbar:not([hidden])')
+    ed.page.wait_for_selector('.tpw-table-toolbar:not([hidden])')
     toolbar(ed, 'Header')
     eq(table_attrs(ed).get('headerrow'), 'true')
     eq(ed.js("document.querySelector('#editor > table').dataset.headerRow"), 'true')
     eq(ed.js("getComputedStyle(document.querySelector('#editor > table td')).fontWeight"), '600')
-    eq(ed.js("document.querySelector('.wg-table-toolbar button[data-action=header]').getAttribute('aria-pressed')"), 'true')
+    eq(ed.js("document.querySelector('.tpw-table-toolbar button[data-action=header]').getAttribute('aria-pressed')"), 'true')
     ed.press('Mod+z')
     eq(ed.js("document.querySelector('#editor > table').dataset.headerRow ?? null"), None)
 
@@ -558,9 +558,9 @@ def toolbar_never_covers_cells_or_text(ed):
     ed.caret('Name', None)
     ed.press('Shift+ArrowRight')
     ed.press('Shift+ArrowDown')
-    ed.page.wait_for_selector('.wg-table-toolbar:not([hidden])')
+    ed.page.wait_for_selector('.tpw-table-toolbar:not([hidden])')
     hits = ed.js("""(() => {
-      const bar = document.querySelector('.wg-table-toolbar').getBoundingClientRect();
+      const bar = document.querySelector('.tpw-table-toolbar').getBoundingClientRect();
       const els = [...document.querySelectorAll('#editor td, #editor p, #editor li, #editor h1, #editor h2, #editor blockquote, #editor pre')];
       const over = els.map((e) => e.getBoundingClientRect())
         .filter((r) => r.height > 0 && r.left < bar.right && r.right > bar.left && r.top < bar.bottom && r.bottom > bar.top);
@@ -574,18 +574,18 @@ def toolbar_never_covers_cells_or_text(ed):
 def column_widths_survive_virtualization(ed):
     ed.open()
     ed.page.click('#big-btn')
-    ed.page.wait_for_function('window.wg.bigLoadMs', timeout=60000)
+    ed.page.wait_for_function('window.tpw.bigLoadMs', timeout=60000)
     ed.js("""(() => {
-      const v = wg.view, first = v.leaves[0];
+      const v = tpw.view, first = v.leaves[0];
       v.setSelection(first.start + first.len);
       v.insertTable(2, 2);
-      const g = wg.editor.tableAt(v.getSelection().head);
-      wg.editor.tableSetColumnWidths(g.cells[0].pos, [300, 100], 1, 0);
+      const g = tpw.editor.tableAt(v.getSelection().head);
+      tpw.editor.tableSetColumnWidths(g.cells[0].pos, [300, 100], 1, 0);
       v.refresh();
     })()""")
     ratio = "(() => { const c = [...document.querySelectorAll('#editor table col')].map((c) => c.getBoundingClientRect().width); return c.length ? c[0] / c[1] : null; })()"
     assert abs(ed.js(ratio) - 3) < 0.05, ed.js(ratio)
-    ed.js("wg.view.setSelection(wg.editor.len())")
+    ed.js("tpw.view.setSelection(tpw.editor.len())")
     ed.js("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
     eq(ed.js("document.querySelectorAll('#editor table').length"), 0, 'the table is virtualized away')
     ed.js("document.getElementById('scroller').scrollTop = 0")
@@ -600,7 +600,7 @@ def lay_out(ed, cells, above='above', below='below', merge=None):
     [row, col, last row, last col]. No line above or below for None."""
     ed.open()
     ed.js("""async ({ cells, above, below, merge }) => {
-      const { editor: e, view: v } = wg;
+      const { editor: e, view: v } = tpw;
       const { insertTableAt, insertText } = await import('./src/dom/commands.js');
       const ctx = { editor: e, index: v.index, author: 0, now: () => 0 };
       const leaves = () => v.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf);
@@ -630,8 +630,8 @@ def lay_out(ed, cells, above='above', below='below', merge=None):
 def at(ed):
     """[text of the block the caret is in, offset in it]"""
     return ed.js("""(() => {
-      const s = wg.view.getSelection();
-      const r = wg.view.index.leafAt(s.head);
+      const s = tpw.view.getSelection();
+      const r = tpw.view.index.leafAt(s.head);
       return s.anchor === s.head ? [r.text, s.head - r.start] : [r.text, 'range'];
     })()""")
 
@@ -676,11 +676,11 @@ def entering_a_table_keeps_the_column(ed):
         x, _ = cell_center(ed, f'{col}1')
         for key, nth, row in (('ArrowDown', 0, 1), ('ArrowUp', 1, 2)):
             ed.js("""([x, nth]) => {
-              const r = wg.view.leaves.filter((l) => l.text.startsWith('word'))[nth];
+              const r = tpw.view.leaves.filter((l) => l.text.startsWith('word'))[nth];
               const box = r.el.getBoundingClientRect();
               const p = document.caretRangeFromPoint(x, nth ? box.top + 8 : box.bottom - 8);
-              wg.view.focus();
-              wg.view.setCaret(wg.view.domToPos(p.startContainer, p.startOffset));
+              tpw.view.focus();
+              tpw.view.setCaret(tpw.view.domToPos(p.startContainer, p.startOffset));
             }""", [x - 200 if col == 'c' else x, nth])
             ed.press(key)
             want = {'a': 'a', 'b': 'b', 'c': 'b'}[col]
@@ -744,12 +744,12 @@ def releasing_a_drag_over_text_keeps_the_cells(ed):
         eq(grid(ed)[0], ['Name|Role', 'Notes'])
         ed.press('Mod+z')
     else:
-        eq(ed.page.is_hidden('.wg-table-toolbar button:text-is("Merge")'), True)
+        eq(ed.page.is_hidden('.tpw-table-toolbar button:text-is("Merge")'), True)
     # Pressing elsewhere ends it, and the bar no longer offers to merge.
     m.move(*cell_center(ed, 'b1'))
     m.down()
     eq(selected(ed), [])
-    assert ed.page.is_hidden('.wg-table-toolbar button:text-is("Merge")')
+    assert ed.page.is_hidden('.tpw-table-toolbar button:text-is("Merge")')
     m.up()
 
 
@@ -759,8 +759,8 @@ def enter_above_a_pasted_first_table(ed):
     ed.open()
     ed.press('Mod+a')
     ed.js("""() => {
-      wg.view.focus();
-      wg.view.setSelection(0, wg.editor.len());
+      tpw.view.focus();
+      tpw.view.setSelection(0, tpw.editor.len());
       const dt = new DataTransfer();
       dt.setData('text/html', '<table><tr><td colspan="2">a1</td></tr><tr><td>a2</td><td>b2</td></tr></table>');
       document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
@@ -801,7 +801,7 @@ def the_menu_adds_paragraphs_beside_the_table(ed):
     lay_out(ed, [['a1', 'b1'], ['a2', 'b2']])
     for label, typed in (('Insert paragraph above', 'over'), ('Insert paragraph below', 'under')):
         ed.page.mouse.click(*cell_center(ed, 'b2'), button='right')
-        ed.page.click(f'.wg-table-menu button:text-is("{label}")')
+        ed.page.click(f'.tpw-table-menu button:text-is("{label}")')
         ed.type(typed)
     eq(ed.texts(), ['above', 'over', 'a1', 'b1', 'a2', 'b2', 'under', 'below'])
     for _ in range(4):
@@ -810,7 +810,7 @@ def the_menu_adds_paragraphs_beside_the_table(ed):
 
 
 def host_types_above(ed):
-    ed.js("wg.view.applyUntracked((e) => e.applyEdit(wg.view.leaves[0].start, wg.view.leaves[0].start, 'H'.repeat(40), 9, Date.now(), 0))")
+    ed.js("tpw.view.applyUntracked((e) => e.applyEdit(tpw.view.leaves[0].start, tpw.view.leaves[0].start, 'H'.repeat(40), 9, Date.now(), 0))")
 
 
 @test
@@ -822,9 +822,9 @@ def the_menu_acts_on_its_table_after_someone_else_edited(ed):
     ):
         lay_out(ed, [['a1', 'b1'], ['a2', 'b2']])
         ed.page.mouse.click(*cell_center(ed, 'b2'), button='right')
-        ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
+        ed.page.wait_for_selector('.tpw-table-menu:not([hidden])')
         host_types_above(ed)
-        ed.page.click(f'.wg-table-menu button:text-is("{label}")')
+        ed.page.click(f'.tpw-table-menu button:text-is("{label}")')
         eq([t.replace('H', '') for t in ed.texts()], want, label)
 
 
@@ -832,10 +832,10 @@ def the_menu_acts_on_its_table_after_someone_else_edited(ed):
 def the_menu_does_nothing_once_its_table_is_gone(ed):
     lay_out(ed, [['a1', 'b1'], ['a2', 'b2']])
     ed.page.mouse.click(*cell_center(ed, 'b2'), button='right')
-    ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
-    ed.js("wg.view.applyUntracked((e) => e.tableDelete(wg.view.leaves[1].start, 9, Date.now()))")
-    if ed.page.is_visible('.wg-table-menu'):
-        ed.page.click('.wg-table-menu button:text-is("Insert paragraph below")')
+    ed.page.wait_for_selector('.tpw-table-menu:not([hidden])')
+    ed.js("tpw.view.applyUntracked((e) => e.tableDelete(tpw.view.leaves[1].start, 9, Date.now()))")
+    if ed.page.is_visible('.tpw-table-menu'):
+        ed.page.click('.tpw-table-menu button:text-is("Insert paragraph below")')
     eq(ed.texts(), ['above', 'below'])
 
 
@@ -849,7 +849,7 @@ def a_column_drag_lands_after_someone_else_edited(ed):
     })()""")
     m = ed.page.mouse
     m.move(edge[0] - 1, edge[1])
-    ed.page.wait_for_selector('.wg-col-handle:not([hidden])')
+    ed.page.wait_for_selector('.tpw-col-handle:not([hidden])')
     m.down()
     m.move(edge[0] + 40, edge[1], steps=3)
     host_types_above(ed)
@@ -865,14 +865,14 @@ def a_column_drag_lands_after_someone_else_edited(ed):
 def open_collab(ed):
     q = 'backend=mock&latency=50' if ed.backend == 'mock' else 'latency=50'
     ed.page.goto(f'{BASE}/dom-collab.html?{q}')
-    ed.page.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
-    ed.page.wait_for_function('wgc.converged()', timeout=10000)
+    ed.page.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
+    ed.page.wait_for_function('tpwc.converged()', timeout=10000)
     return ed.page
 
 
 def cell_leaf(p, client, text):
     row = p.evaluate("""(a) => {
-      const r = wgc.clients.get(a.client).view.leaves.find((r) => r.text === a.text);
+      const r = tpwc.clients.get(a.client).view.leaves.find((r) => r.text === a.text);
       return r ? { start: r.start, len: r.len } : null;
     }""", {'client': client, 'text': text})
     assert row, f'{client}: no leaf {text!r}'
@@ -886,7 +886,7 @@ def remote_edits_keep_cell_selection_and_caret(ed):
     p = open_collab(ed)
     # Alice adds a 3x3 table holding a1..c3 at the end of her first paragraph.
     p.evaluate("""(() => {
-      const c = wgc.clients.get('alice'), v = c.view, first = v.leaves[0];
+      const c = tpwc.clients.get('alice'), v = c.view, first = v.leaves[0];
       v.focus();
       v.setSelection(first.start + first.len);
       v.insertTable(3, 3);
@@ -898,62 +898,62 @@ def remote_edits_keep_cell_selection_and_caret(ed):
       v.refresh();
       c.onLocalChange();
     })()""")
-    p.wait_for_function("wgc.converged() && wgc.clients.get('bob').view.leaves.some((r) => r.text === 'c3')", timeout=15000)
+    p.wait_for_function("tpwc.converged() && tpwc.clients.get('bob').view.leaves.some((r) => r.text === 'c3')", timeout=15000)
     # Bob selects a1..b2 with Shift+arrows.
     a1 = cell_leaf(p, 'bob', 'a1')
-    p.evaluate("(a) => { const v = wgc.clients.get('bob').view; v.focus(); v.setSelection(a.pos, a.pos); }", {'pos': a1['start'] + 2})
+    p.evaluate("(a) => { const v = tpwc.clients.get('bob').view; v.focus(); v.setSelection(a.pos, a.pos); }", {'pos': a1['start'] + 2})
     p.keyboard.press('Shift+ArrowRight')
     p.keyboard.press('Shift+ArrowDown')
     eq(selected(ed, '#bob-editor'), ['a1', 'a2', 'b1', 'b2'])
     # Alice types into a selected cell and into one outside the selection.
     for text, add in (('c3', '!'), ('b2', 'X')):
         r = cell_leaf(p, 'alice', text)
-        p.evaluate("(a) => wgc.edit('alice', a.at, a.at, a.add)", {'at': r['start'], 'add': add})
+        p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, a.add)", {'at': r['start'], 'add': add})
     # And adds a row above the table's first row, straight through her core:
     # the page has one DOM selection, which Bob's typing below needs.
     p.evaluate("""(() => {
-      const c = wgc.clients.get('alice'), r = c.view.leaves.find((r) => r.text === 'a1');
+      const c = tpwc.clients.get('alice'), r = c.view.leaves.find((r) => r.text === 'a1');
       c.editor.tableInsertRow(r.start, 0, false, c.author, Date.now());
       c.view.refresh();
       c.onLocalChange();
     })()""")
-    p.wait_for_function("wgc.converged() && wgc.clients.get('bob').view.leaves.some((r) => r.text === 'Xb2')", timeout=15000)
+    p.wait_for_function("tpwc.converged() && tpwc.clients.get('bob').view.leaves.some((r) => r.text === 'Xb2')", timeout=15000)
     eq(selected(ed, '#bob-editor'), ['a1', 'a2', 'b1', 'Xb2'], 'the same cells stay selected')
-    eq(p.evaluate("document.getElementById('bob-editor').classList.contains('wg-cellsel')"), True)
+    eq(p.evaluate("document.getElementById('bob-editor').classList.contains('tpw-cellsel')"), True)
     eq(p.evaluate("document.querySelectorAll('#bob-editor table tr').length"), 4)
     eq(p.evaluate("document.activeElement.id"), 'bob-editor')
     # Bob's typing still replaces his anchor cell.
     p.keyboard.type('Q')
-    p.wait_for_function("wgc.converged() && wgc.clients.get('alice').view.leaves.some((r) => r.text === 'Q')", timeout=15000)
+    p.wait_for_function("tpwc.converged() && tpwc.clients.get('alice').view.leaves.some((r) => r.text === 'Q')", timeout=15000)
     eq(selected(ed, '#bob-editor'), [])
-    texts = p.evaluate("wgc.clients.get('bob').view.leaves.map((r) => r.text)")
+    texts = p.evaluate("tpwc.clients.get('bob').view.leaves.map((r) => r.text)")
     for t in ('Q', 'a2', 'b1', 'Xb2', '!c3'):
         assert t in texts, (t, texts)
     # A caret in a cell stays on its character when a peer types before it.
     c2 = cell_leaf(p, 'bob', 'c2')
-    p.evaluate("(a) => { const v = wgc.clients.get('bob').view; v.focus(); v.setSelection(a.pos, a.pos); }", {'pos': c2['start'] + 1})
+    p.evaluate("(a) => { const v = tpwc.clients.get('bob').view; v.focus(); v.setSelection(a.pos, a.pos); }", {'pos': c2['start'] + 1})
     r = cell_leaf(p, 'alice', 'c2')
-    p.evaluate("(a) => wgc.edit('alice', a.at, a.at, 'YY')", {'at': r['start']})
-    p.wait_for_function("wgc.clients.get('bob').view.leaves.some((r) => r.text === 'YYc2')", timeout=15000)
+    p.evaluate("(a) => tpwc.edit('alice', a.at, a.at, 'YY')", {'at': r['start']})
+    p.wait_for_function("tpwc.clients.get('bob').view.leaves.some((r) => r.text === 'YYc2')", timeout=15000)
     c2 = cell_leaf(p, 'bob', 'YYc2')
-    eq(p.evaluate("wgc.clients.get('bob').view.getSelection()"), {'anchor': c2['start'] + 3, 'head': c2['start'] + 3})
+    eq(p.evaluate("tpwc.clients.get('bob').view.getSelection()"), {'anchor': c2['start'] + 3, 'head': c2['start'] + 3})
     caret = p.evaluate("""(() => {
       const s = document.getSelection();
-      return wgc.clients.get('bob').view.domToPos(s.focusNode, s.focusOffset);
+      return tpwc.clients.get('bob').view.domToPos(s.focusNode, s.focusOffset);
     })()""")
     eq(caret, c2['start'] + 3)
-    p.wait_for_function('wgc.converged()', timeout=15000)
+    p.wait_for_function('tpwc.converged()', timeout=15000)
 
 
 @test(backends=['wasm'])
 def a_table_bar_that_does_not_fit_says_so_and_the_wheel_moves_it(ed):
     ed.page.set_viewport_size({'width': 700, 'height': 900})
     ed.page.goto(f'{BASE}/dom-collab.html')
-    ed.page.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
-    ed.js("""(() => { const { view } = [...wgc.clients.values()][0];
+    ed.page.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
+    ed.js("""(() => { const { view } = [...tpwc.clients.values()][0];
       const l = view.leaves[2]; view.setSelection(l.start, l.start); view.insertTable(2, 3); view.focus(); })()""")
-    ed.page.wait_for_selector('.wg-table-toolbar:not([hidden])')
-    ed.js("window.bar = document.querySelector('.wg-table-toolbar:not([hidden])')")
+    ed.page.wait_for_selector('.tpw-table-toolbar:not([hidden])')
+    ed.js("window.bar = document.querySelector('.tpw-table-toolbar:not([hidden])')")
     eq(ed.js("[getComputedStyle(bar).maskImage !== 'none', bar.dataset.more]"), [True, 'end'])
     x, y = ed.js("(() => { const r = bar.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()")
     ed.page.mouse.move(x, y)

@@ -5,7 +5,7 @@ each line's opening `\n`; `\n` is still the line separator; positions are conten
 positions). It is simple and collab-convergent, but a line *is* a block — it **cannot
 nest**. Tables/figures are nested containers (table ▸ row ▸ cell ▸ blocks), so they
 require migrating to the **sentinel-token model** the tree-design spec prescribes
-(docs/superpowers/specs/2026-07-17-wordgard-rust-v1-tree-design.md §1). This is a
+(docs/superpowers/specs/2026-07-17-treapwriter-v1-tree-design.md §1). This is a
 foundational core change that partly supersedes the opening-newline mechanism, so it
 gets a dedicated, fresh-context effort with staged green checkpoints — never a
 half-migrated red tree.

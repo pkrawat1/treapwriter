@@ -16,13 +16,13 @@ const colorOf = (p) => safeColor(p.color, '#888');
 
 export function attachRemoteCarets(view, getPeers) {
   const layer = document.createElement('div');
-  layer.className = 'wg-remote-carets';
+  layer.className = 'tpw-remote-carets';
   view.scrollEl.append(layer);
   const styled = new Set();
   let peers = [];
   let raf = 0;
 
-  const clsFor = (p) => `wg-remote-sel-${p.client}`;
+  const clsFor = (p) => `tpw-remote-sel-${p.client}`;
 
   view.use({
     name: 'remote-carets',
@@ -58,10 +58,10 @@ export function attachRemoteCarets(view, getPeers) {
       let el = layer.querySelector(`[data-client="${CSS.escape(p.client)}"]`);
       if (!el) {
         el = document.createElement('div');
-        el.className = 'wg-remote-caret';
+        el.className = 'tpw-remote-caret';
         el.dataset.client = p.client;
         const label = document.createElement('span');
-        label.className = 'wg-remote-caret-label';
+        label.className = 'tpw-remote-caret-label';
         el.append(label);
         layer.append(el);
       }

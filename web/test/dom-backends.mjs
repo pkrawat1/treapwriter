@@ -4,20 +4,20 @@
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { WgEditor as MockEditor } from '../src/mock-editor.js';
+import { TpwEditor as MockEditor } from '../src/mock-editor.js';
 
 const require = createRequire(import.meta.url);
-const pkgPath = fileURLToPath(new URL('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js', import.meta.url));
+const pkgPath = fileURLToPath(new URL('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js', import.meta.url));
 
-export const backends = [{ name: 'mock', WgEditor: MockEditor }];
+export const backends = [{ name: 'mock', TpwEditor: MockEditor }];
 if (existsSync(pkgPath)) {
-  backends.push({ name: 'wasm', WgEditor: require(pkgPath).WgEditor });
+  backends.push({ name: 'wasm', TpwEditor: require(pkgPath).TpwEditor });
 }
 
 // A document with every shape the view draws: heading, marks, list run,
 // quote, code, a 2x2 table with text, a math and an image paragraph.
-export function buildRichDoc(WgEditor) {
-  const e = new WgEditor();
+export function buildRichDoc(TpwEditor) {
+  const e = new TpwEditor();
   e.load('Title\nplain bold\none\ntwo\nquote\ncode', 0);
   const idx = (n) => n; // top-level blocks before the table are 1:1 with lines
   const start = (n) => {

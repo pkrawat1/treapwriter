@@ -22,7 +22,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-BINARY = os.environ.get('WG_FIREFOX', '/Applications/Firefox.app/Contents/MacOS/firefox')
+BINARY = os.environ.get('TPW_FIREFOX', '/Applications/Firefox.app/Contents/MacOS/firefox')
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Two clicks closer than this count as a double click. Playwright's Chrome is
@@ -140,7 +140,7 @@ class Bidi:
     """One Firefox process on a temporary profile, spoken to over the bridge."""
 
     def __init__(self):
-        self.dir = tempfile.mkdtemp(prefix='wg-firefox-')
+        self.dir = tempfile.mkdtemp(prefix='tpw-firefox-')
         profile = os.path.join(self.dir, 'profile')
         os.mkdir(profile)
         with open(os.path.join(profile, 'user.js'), 'w') as f:
@@ -698,7 +698,7 @@ class Ime:
 
     def _tip(self, body):
         self.page.bidi.in_chrome(f"""
-          const tip = window.wgTip ??= Cc['@mozilla.org/text-input-processor;1'].createInstance(Ci.nsITextInputProcessor);
+          const tip = window.tpwTip ??= Cc['@mozilla.org/text-input-processor;1'].createInstance(Ci.nsITextInputProcessor);
           if (!tip.beginInputTransactionForTests(window)) throw new Error('no input transaction');
           {body}""")
         # Until the page has seen it: the browser passes input on as messages.

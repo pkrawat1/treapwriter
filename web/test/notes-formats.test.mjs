@@ -43,7 +43,7 @@ test('notes go through HTML, the clipboard and Markdown and come back', () => {
 
 test('a saved page has links both ways, and one id for a note with two references', () => {
   const html = irToHtmlDocument([line(['a', ref('fa'), ref('fa')]), line('said', 'fa')]);
-  assert.match(html, /<sup><a id="ref-fn1" href="#fn1" role="doc-noteref" data-wg-note="fa">1<\/a><\/sup><sup><a href="#fn1"/);
+  assert.match(html, /<sup><a id="ref-fn1" href="#fn1" role="doc-noteref" data-tpw-note="fa">1<\/a><\/sup><sup><a href="#fn1"/);
   assert.match(html, /<li id="fn1"><p>said<a href="#ref-fn1" role="doc-backlink"/);
   assert.match(html, /<title>Document<\/title>/);
 });
@@ -51,7 +51,7 @@ test('a saved page has links both ways, and one id for a note with two reference
 test('what a note says is only text', () => {
   const bad = '<img src=x onerror=alert(1)>';
   assert.doesNotMatch(irToHtml([line(['a', ref('fa')]), line(bad, 'fa')]), /<img/);
-  assert.deepEqual(read(`<p>a<a role="doc-noteref" href="#fn1" data-wg-note='"x'>1</a></p><ol><li id="fn1"><script>alert(1)</script>b</li></ol>`), ['a[1]', '1> b']);
+  assert.deepEqual(read(`<p>a<a role="doc-noteref" href="#fn1" data-tpw-note='"x'>1</a></p><ol><li id="fn1"><script>alert(1)</script>b</li></ol>`), ['a[1]', '1> b']);
 });
 
 test('the HTML of Word', () => {

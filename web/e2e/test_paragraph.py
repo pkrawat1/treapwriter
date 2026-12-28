@@ -12,13 +12,13 @@ from test_formatting import attrs, fresh, kinds
 HEBREW = 'שלום עולם 👋'
 
 # [line height over font size, margin above, margin below, direction] per leaf.
-LOOK = """() => wg.view.leaves.map((l) => {
+LOOK = """() => tpw.view.leaves.map((l) => {
   const s = getComputedStyle(l.el);
   return [Math.round(parseFloat(s.lineHeight) / parseFloat(s.fontSize) * 100) / 100,
     parseFloat(s.marginTop), parseFloat(s.marginBottom), s.direction];
 })"""
 
-NUMBERS = "() => wg.view.leaves.filter((l) => l.kind === 10).map((l) => l.el.value)"
+NUMBERS = "() => tpw.view.leaves.filter((l) => l.kind === 10).map((l) => l.el.value)"
 
 
 def look(ed):
@@ -43,16 +43,16 @@ def press_button(ed, button):
 
 def menu(ed, button, choice):
     press_button(ed, button)
-    ed.page.click(f'.wg-tb-menu:visible [data-choice="{choice}"]')
+    ed.page.click(f'.tpw-tb-menu:visible [data-choice="{choice}"]')
 
 
 def item_menu(ed, text, action, value=None, nth=0):
     """Right-clicks the item starting with `text` and picks `action`."""
     ed.page.locator('#editor li', has_text=text).nth(nth).click(button='right', position={'x': 20, 'y': 8})
-    ed.page.click(f'.wg-table-menu [data-action="{action}"]')
+    ed.page.click(f'.tpw-table-menu [data-action="{action}"]')
     if value is not None:
-        ed.page.fill('.wg-table-menu input', str(value))
-        ed.page.press('.wg-table-menu input', 'Enter')
+        ed.page.fill('.tpw-table-menu input', str(value))
+        ed.page.press('.tpw-table-menu input', 'Enter')
 
 
 def docx_part(ed, name='word/document.xml'):
@@ -154,9 +154,9 @@ def the_numbering_menu_opens_from_the_keyboard_and_not_when_read_only(ed):
     eq(ed.js('document.activeElement.dataset.action'), 'restart-numbering')
     ed.press('Enter')
     eq(numbers(ed), [1, 1])
-    ed.js('wg.view.setReadOnly(true)')
+    ed.js('tpw.view.setReadOnly(true)')
     ed.page.locator('#editor li', has_text='two').click(button='right')
-    eq(ed.page.locator('.wg-table-menu:visible').count(), 0)
+    eq(ed.page.locator('.tpw-table-menu:visible').count(), 0)
 
 
 @test
@@ -190,13 +190,13 @@ def backspace_right_after_a_typed_number_gives_the_text_back(ed):
 def lists_in_table_cells_are_restarted_and_continued(ed):
     fresh(ed, [[10, 'outer'], [0, '']])
     ed.caret('outer', None)
-    ed.js('wg.editor.insertTable(wg.view.sel.head, 1, 1, 0, Date.now()); wg.view.refresh()')
+    ed.js('tpw.editor.insertTable(tpw.view.sel.head, 1, 1, 0, Date.now()); tpw.view.refresh()')
     ed.js("""() => {
-      const cell = () => wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf && r.depth);
-      const e = wg.editor;
+      const cell = () => tpw.view.index.rowsBetween(0, tpw.editor.blockCount()).filter((r) => r.leaf && r.depth);
+      const e = tpw.editor;
       e.applyEdit(cell()[0].start, cell()[0].start, 'a\\nbetween\\nb', 0, 0);
       for (const i of [0, 2]) e.setBlockKind(cell()[i].start, cell()[i].start, 10, 0, 0);
-      wg.view.refresh();
+      tpw.view.refresh();
     }""")
     eq(numbers(ed), [1, 1, 1], 'a cell counts on its own')
     item_menu(ed, 'b', 'continue-numbering')
@@ -215,7 +215,7 @@ def lists_in_table_cells_are_restarted_and_continued(ed):
 def a_list_drawn_from_its_middle_is_numbered_as_a_whole(ed):
     ed.open()
     ed.js("""async () => {
-      const v = wg.view, e = wg.editor;
+      const v = tpw.view, e = tpw.editor;
       const { fetchRows } = await import('/src/dom/model.js');
       const lines = Array.from({ length: 3000 }, (_, i) => (i % 500 === 499 ? 'note' : `line ${i} `));
       e.load(lines.join('\\n'), 0);
@@ -233,10 +233,10 @@ def a_list_drawn_from_its_middle_is_numbered_as_a_whole(ed):
       S.scrollTop = top * S.scrollHeight;
       await wait(20);
       const want = (i) => (i < 1500 ? i + 1 - Math.floor(i / 500) : 10 + (i - 1500) - (Math.floor(i / 500) - 3));
-      const drawn = wg.view.leaves.filter((l) => l.kind === 10);
+      const drawn = tpw.view.leaves.filter((l) => l.kind === 10);
       return [drawn.length > 10, drawn.filter((l) => l.el.value !== want(l.idx)).map((l) => [l.idx, l.el.value, want(l.idx)]).slice(0, 3)];
     }"""
-    assert ed.js('Boolean(wg.view._heights)'), 'virtualized'
+    assert ed.js('Boolean(tpw.view._heights)'), 'virtualized'
     for place in (0.1, 0.34, 0.5, 0.67, 0.9, 0.2):
         eq(ed.js(wrong, place), [True, []], f'at {place}')
     # Someone else restarts an item out of the window.
@@ -244,16 +244,16 @@ def a_list_drawn_from_its_middle_is_numbered_as_a_whole(ed):
     seen = ed.js("""async () => {
       const { fetchRows } = await import('/src/dom/model.js');
       // The block with the caret stays drawn at the top, so look from the end.
-      const first = wg.view.leaves.filter((l) => l.kind === 10).at(-1);
+      const first = tpw.view.leaves.filter((l) => l.kind === 10).at(-1);
       // An item out of the window, two notes and more above it.
       let target = first.idx - 700;
       if (target % 500 === 499) target -= 1;
-      wg.view.applyUntracked((e) => {
+      tpw.view.applyUntracked((e) => {
         const at = fetchRows(e, target, target + 1)[0].start;
         e.setBlockAttr(at, at, 'start', '9000', 2, Date.now());
       });
       await wait(10);
-      const now = wg.view.leaves.find((l) => l.idx === first.idx);
+      const now = tpw.view.leaves.find((l) => l.idx === first.idx);
       return [target, first.idx, now.el.value];
     }""")
     target, first, value = seen
@@ -266,10 +266,10 @@ def a_list_drawn_from_its_middle_is_numbered_as_a_whole(ed):
 def start_at_lands_on_its_item_after_someone_else_edited(ed):
     fresh(ed, [[10, 'one 👋'], [10, 'two'], [10, 'three']])
     ed.page.locator('#editor li', has_text='two').click(button='right', position={'x': 20, 'y': 8})
-    ed.page.click('.wg-table-menu [data-action="start-at"]')
-    ed.page.fill('.wg-table-menu input', '7')
-    ed.js("wg.view.applyUntracked((e) => e.applyEdit(0, 0, 'zero 👋\\n', 2, Date.now()))")
-    ed.page.press('.wg-table-menu input', 'Enter')
+    ed.page.click('.tpw-table-menu [data-action="start-at"]')
+    ed.page.fill('.tpw-table-menu input', '7')
+    ed.js("tpw.view.applyUntracked((e) => e.applyEdit(0, 0, 'zero 👋\\n', 2, Date.now()))")
+    ed.page.press('.tpw-table-menu input', 'Enter')
     eq([ed.texts(), numbers(ed)], [['zero 👋', 'one 👋', 'two', 'three'], [1, 2, 7, 8]])
 
 
@@ -277,7 +277,7 @@ def start_at_lands_on_its_item_after_someone_else_edited(ed):
 def spacing_stays_in_the_selected_cells_and_read_only_is_left_alone(ed):
     fresh(ed, [[0, 'above'], [0, '']])
     ed.caret('above', None)
-    ed.js('wg.editor.insertTable(wg.view.sel.head, 2, 2, 0, Date.now()); wg.view.refresh()')
+    ed.js('tpw.editor.insertTable(tpw.view.sel.head, 2, 2, 0, Date.now()); tpw.view.refresh()')
     cells = ed.page.locator('#editor td')
     for i, word in enumerate(('aa', 'bb', 'cc', 'dd')):
         cells.nth(i).click()
@@ -285,9 +285,9 @@ def spacing_stays_in_the_selected_cells_and_read_only_is_left_alone(ed):
     cells.nth(0).click()
     cells.nth(2).click(modifiers=['Shift'])
     ed.press('Mod+2')
-    spaced = "() => wg.view.leaves.filter((l) => l.depth).map((l) => l.attrs.lineheight ?? null)"
+    spaced = "() => tpw.view.leaves.filter((l) => l.depth).map((l) => l.attrs.lineheight ?? null)"
     eq(ed.js(spaced), ['2', None, '2', None])
-    ed.js('wg.view.setReadOnly(true)')
+    ed.js('tpw.view.setReadOnly(true)')
     ed.press('Mod+1')
     eq(ed.js(spaced), ['2', None, '2', None])
 
@@ -296,7 +296,7 @@ def spacing_stays_in_the_selected_cells_and_read_only_is_left_alone(ed):
 def a_hebrew_paragraph_reads_from_the_right(ed):
     fresh(ed, [[0, 'left to right'], [0, HEBREW], [9, HEBREW], [14, HEBREW]])
     eq([row[3] for row in look(ed)], ['ltr', 'rtl', 'rtl', 'rtl'])
-    edges = ed.js("""() => wg.view.leaves.map((l) => {
+    edges = ed.js("""() => tpw.view.leaves.map((l) => {
       const r = document.createRange();
       r.selectNodeContents(l.el);
       const text = r.getBoundingClientRect();
@@ -306,7 +306,7 @@ def a_hebrew_paragraph_reads_from_the_right(ed):
     eq(edges[0][0], 0, 'left to right starts at the left')
     eq(edges[1][1], 0, 'Hebrew ends at the right edge')
     assert edges[1][0] > 50, edges
-    eq(ed.js("wg.view.leaves.slice(2).map((l) => l.el.parentNode.dir)"), ['rtl', 'rtl'], 'lists take their side')
+    eq(ed.js("tpw.view.leaves.slice(2).map((l) => l.el.parentNode.dir)"), ['rtl', 'rtl'], 'lists take their side')
     # The checkbox is on the right, and a press there ticks it.
     box = ed.page.locator('#editor li[data-kind="14"]').bounding_box()
     ed.page.mouse.click(box['x'] + box['width'] - 8, box['y'] + 10)
@@ -315,7 +315,7 @@ def a_hebrew_paragraph_reads_from_the_right(ed):
     ed.caret(HEBREW)
     eq(ed.js('document.querySelector(\'#format-toolbar [data-cmd="align-right"]\').getAttribute("aria-pressed")'), 'true')
     ed.page.click('#format-toolbar [data-cmd="align-left"]')
-    eq(ed.js('getComputedStyle(wg.view.leaves[1].el).textAlign'), 'left')
+    eq(ed.js('getComputedStyle(tpw.view.leaves[1].el).textAlign'), 'left')
 
 
 @test
@@ -334,7 +334,7 @@ def a_new_line_after_a_hebrew_one_starts_at_the_right(ed):
     pressed = lambda side: ed.js(f'document.querySelector(\'#format-toolbar [data-cmd="align-{side}"]\').getAttribute("aria-pressed")')
     eq([pressed('right'), pressed('left')], ['true', 'false'])
     ed.page.click('#format-toolbar [data-cmd="align-left"]')
-    eq(ed.js('getComputedStyle(wg.view.leaves[3].el).textAlign'), 'left')
+    eq(ed.js('getComputedStyle(tpw.view.leaves[3].el).textAlign'), 'left')
     ed.press('Mod+z')
     ed.type('2024 ')
     eq(dirs()[3], 'rtl', 'a number is no letter')
@@ -345,7 +345,7 @@ def a_new_line_after_a_hebrew_one_starts_at_the_right(ed):
     ed.caret(HEBREW, None, nth=1)
     ed.press('Enter')
     item = ed.js("""(() => {
-      const l = wg.view._leafRowAt(wg.view.sel.head);
+      const l = tpw.view._leafRowAt(tpw.view.sel.head);
       return [l.kind, l.text, getComputedStyle(l.el).direction, l.el.parentNode.dir];
     })()""")
     eq(item, [9, '', 'rtl', 'rtl'], 'a new item has its bullet on the right')
@@ -353,7 +353,7 @@ def a_new_line_after_a_hebrew_one_starts_at_the_right(ed):
     ed.press('Enter')
     eq(dirs()[:2], ['ltr', 'ltr'], 'after a line from the left, a line from the left')
     # A line somebody gave a direction keeps it, and gives it on.
-    ed.js("wg.view.applyUntracked((e, ctx) => e.setBlockAttr(wg.view.sel.head, wg.view.sel.head, 'dir', 'rtl', ctx.author, ctx.now()))")
+    ed.js("tpw.view.applyUntracked((e, ctx) => e.setBlockAttr(tpw.view.sel.head, tpw.view.sel.head, 'dir', 'rtl', ctx.author, ctx.now()))")
     ed.press('Enter')
     eq(dirs()[:3], ['ltr', 'rtl', 'rtl'])
 
@@ -364,7 +364,7 @@ def an_empty_line_drawn_from_the_right_is_left_both_ways(ed):
     On a line drawn from the right Right is back, as on the Hebrew line above
     it, so one of the two arrows has to lead back up there."""
     fresh(ed, [[0, HEBREW], [0, ''], [0, '$$x^2$$'], [0, 'end']])
-    above, empty, formula = ed.js('wg.view.leaves.slice(0, 3).map((l) => [l.start, l.start + l.len, getComputedStyle(l.el).direction, Boolean(l.atom)])')
+    above, empty, formula = ed.js('tpw.view.leaves.slice(0, 3).map((l) => [l.start, l.start + l.len, getComputedStyle(l.el).direction, Boolean(l.atom)])')
     eq([above[2], empty[2], formula[3]], ['rtl', 'rtl', True])
 
     def after(key):

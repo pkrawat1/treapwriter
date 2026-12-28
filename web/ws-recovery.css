@@ -1,27 +1,27 @@
 /* The offer to bring back what a reload from the server replaced
    (src/dom/ws-recovery.js). collab-ws.html loads this without dom.css, so
    each colour has its light value to fall back on. */
-.wg-kept-copy {
+.tpw-kept-copy {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  background: var(--wg-notice-bg, #fff8c5);
-  border-bottom: 1px solid var(--wg-notice-border, #d4a72c);
-  color: var(--wg-text, #1f2328);
+  background: var(--tpw-notice-bg, #fff8c5);
+  border-bottom: 1px solid var(--tpw-notice-border, #d4a72c);
+  color: var(--tpw-text, #1f2328);
   font-size: 13px;
 }
 
-.wg-kept-copy span {
+.tpw-kept-copy span {
   flex: 1 1 240px;
 }
 
-.wg-kept-copy button {
+.tpw-kept-copy button {
   font: inherit;
   padding: 3px 10px;
-  border: 1px solid var(--wg-notice-border, #d4a72c);
+  border: 1px solid var(--tpw-notice-border, #d4a72c);
   border-radius: 4px;
-  background: var(--wg-surface, #fff);
+  background: var(--tpw-surface, #fff);
   cursor: pointer;
 }

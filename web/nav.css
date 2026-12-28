@@ -1,30 +1,30 @@
 /* Links between the demo pages. The canvas pages load this without dom.css, so
    each colour has its light value to fall back on. */
-.wg-nav {
+.tpw-nav {
   display: inline-flex;
   gap: 2px;
   font-size: 12px;
 }
 
-.wg-nav a {
+.tpw-nav a {
   padding: 2px 8px;
   border-radius: 10px;
   color: inherit;
   text-decoration: none;
-  background: var(--wg-hover-bg, #eef0f3);
+  background: var(--tpw-hover-bg, #eef0f3);
 }
 
-.wg-nav a:hover {
-  background: var(--wg-active-bg, #dbe9ff);
+.tpw-nav a:hover {
+  background: var(--tpw-active-bg, #dbe9ff);
 }
 
-.wg-nav a[aria-current='page'] {
-  background: var(--wg-text, #1f2328);
-  color: var(--wg-surface, #fff);
+.tpw-nav a[aria-current='page'] {
+  background: var(--tpw-text, #1f2328);
+  color: var(--tpw-surface, #fff);
 }
 
 @media (pointer: coarse) {
-  .wg-nav a {
+  .tpw-nav a {
     min-height: 40px;
     align-content: center;
   }

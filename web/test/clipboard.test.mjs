@@ -7,7 +7,7 @@
 // zero-dep parser of the well-formed subset irToHtml emits.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { selectionToIR, irToHtml, irToText, htmlToIR, textToIR, applyIR } from '../src/clipboard.js';
 import { blockContentStart } from '../src/block-pos.js';
 
@@ -305,7 +305,7 @@ describe('textToIR', () => {
     ]);
   });
   test('applying textToIR reproduces the newlines as separate paragraph lines', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     applyIR(ed, 0, 0, textToIR('a\nb'), 1, 1);
     assert.equal(ed.text(0, ed.len()), 'a\nb');
@@ -316,7 +316,7 @@ describe('textToIR', () => {
 
 describe('selectionToIR', () => {
   function seed() {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('Title\nplain bold text', 1);
     ed.setBlockKind(0, 0, H1, 1, 1); // line 0 is an H1
     ed.toggleMark(12, 16, BOLD, true, 1, 1); // "bold" on line 1
@@ -352,7 +352,7 @@ describe('selectionToIR', () => {
   // nothing), so the probe bound is what catches the regression: keep it.
   test('a selection starting at an empty block: exact IR, and no rescan of the blank run', () => {
     const blanks = 40;
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load(`ab\n${'\n'.repeat(blanks)}cd`, 1);
     let probes = 0;
     const counted = new Proxy(ed, {
@@ -374,7 +374,7 @@ describe('selectionToIR', () => {
   });
 
   test('an empty block selected on its own yields one empty block, not a phantom inline', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('ab\n\ncd', 1);
     const at = blockContentStart(ed, 1);
     assert.deepEqual(selectionToIR(ed, at, at + 1), [{ kind: PARAGRAPH, inlines: [] }]);
@@ -383,7 +383,7 @@ describe('selectionToIR', () => {
 
 describe('applyIR', () => {
   test('a multi-block paste sets each line to its block kind', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     const end = applyIR(
       ed,
@@ -403,7 +403,7 @@ describe('applyIR', () => {
     assert.equal(end, ed.len(), 'returns the caret position at the end of the inserted content');
   });
   test('marks land on exactly the right ranges', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     applyIR(
       ed,
@@ -432,14 +432,14 @@ describe('applyIR', () => {
     ]);
   });
   test('pasting over a non-empty selection replaces it', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('aaabbbccc', 1); // select "bbb" at [3, 6)
     const end = applyIR(ed, 3, 6, [{ kind: PARAGRAPH, inlines: [{ text: 'X', marks: 0 }] }], 2, 2);
     assert.equal(ed.text(0, ed.len()), 'aaaXccc');
     assert.equal(end, 4);
   });
   test('a multi-block paste over a selection splits the surrounding line', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('aaabbbccc', 1);
     applyIR(
       ed,
@@ -457,7 +457,7 @@ describe('applyIR', () => {
     assert.equal(ed.blockKind(1), PARAGRAPH);
   });
   test('degrades to text-only when the backend lacks setBlockKind/toggleMark', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     const bareBackend = { applyEdit: (...args) => ed.applyEdit(...args) };
     applyIR(bareBackend, 0, 0, [{ kind: H1, inlines: [{ text: 'hi', marks: BOLD }] }], 1, 1);
@@ -466,7 +466,7 @@ describe('applyIR', () => {
     assert.equal(ed.marksAt(1), 0, 'marks were NOT applied (no toggleMark)');
   });
   test('a single undo() fully reverses a multi-block/multi-mark paste (one transaction)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x', 1);
     const before = ed.text(0, ed.len());
     applyIR(
@@ -522,7 +522,7 @@ describe('round-trip: IR -> irToHtml -> parse -> applyIR', () => {
     const html = irToHtml(original);
     const parsed = htmlToIR(parseHtml(html));
 
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('', 0);
     applyIR(ed, 0, 0, parsed, 1, 1);
 

@@ -16,7 +16,7 @@
 - **Green commits only:** every commit passes `cargo test --workspace` AND `node --test web/test/*.test.mjs`.
 - **Commit messages:** plain, `web:` prefix, no Claude attribution of any kind.
 - **Back-compat:** the existing plugin API (`inputRules`, `decorate`, `onTransaction`, `keymap`, string-valued `registerDecorationStyle`) and all three existing plugins keep working unchanged.
-- **Never run dev servers via Bash.** Browser verification only through the Browser-pane launch config `wordgard-demo` (port 8737).
+- **Never run dev servers via Bash.** Browser verification only through the Browser-pane launch config `treapwriter-demo` (port 8737).
 - **Perf invariant:** nothing added may do O(document) work per paint or per keystroke — claims, decorations, and widgets are viewport-scoped.
 - Block kinds / marks constants: import from `web/src/canvas/layout.js` (PARAGRAPH=0 … CELL=13, MARK_*), never re-declare new copies in new files.
 - `blocks()` entries are `{kind, text, spans, depth}`; TABLE/ROW wrappers are textless; a CELL entry is followed by a duplicate PARAGRAPH entry one depth deeper (skip rule: `isCellDuplicate` in layout.js).
@@ -90,12 +90,12 @@ export function resolveClaims({ editor, first, last, plugins, docRev, matchCtx =
   - Pure helper: `planWidgetSync({mounted, starts, focusedKey})` → `{mount: [claim], update: [{key, firstIdx}], destroy: [key], rebind: [{fromKey, to: claim}]}` where `mounted` is `Map<key, {firstIdx, name}>`.
 
 **View integration (implement in this order):**
-1. `_buildDom`: add `this.widgetLayer = div.wg-editor-widgets` appended to `scrollEl` (before `a11yEl`). CSS: `position:absolute; inset:0 0 auto 0; pointer-events:none;` and `.wg-editor-widgets > * { pointer-events:auto; position:absolute; }` — empty layer space must stay click-through to the canvas.
+1. `_buildDom`: add `this.widgetLayer = div.tpw-editor-widgets` appended to `scrollEl` (before `a11yEl`). CSS: `position:absolute; inset:0 0 auto 0; pointer-events:none;` and `.tpw-editor-widgets > * { pointer-events:auto; position:absolute; }` — empty layer space must stay click-through to the canvas.
 2. Constructor: `this._widgets = new Map()` (key → `{inst, firstIdx, span, name}`), `this._claims = null`, `this._widgetFocused = false`; `focusin`/`focusout` listeners on `widgetLayer` maintaining `_widgetFocused` and calling `_schedulePaint`.
 3. `_paint` measure pass becomes: `this._claims = resolveClaims({editor: this.editor, first, last, plugins: this._plugins, docRev: this._docRev, matchCtx: this})`; then two passes (shipped: `view.js:579-598` — review-driven deviation from a single visible-range loop, approved by the controller during Task 2's fix wave (`4287aa4`): `resolveClaims`'s backward/forward extension means `covered` can include indices outside `[first,last)`, which a visible-only loop would leave un-anchored). One over `this._claims.covered` (the full resolver window): if not a claim start → `heightMap.setMeasured(idx, 0)` (via the anchored path); if a claim start → height = mounted instance's `el.offsetHeight` or `span * lineHeight` estimate, written anchored. A second, separate loop over the visible `data` range calls `_ensureLayout` exactly as today for anything not covered. Extract the existing anchoring arithmetic from `_ensureLayout` into `_setMeasuredAnchored(idx, h)` and reuse it (do not duplicate it).
 4. Paint pass: claimed entries `continue` before any chrome/text painting (after the y-advance, like the `isCellDuplicate` skip). Caret paint condition gains `&& !this._widgetFocused`.
 5. After the entry loop: sync widgets via `planWidgetSync`, then for every live island set `el.style.top = ${heightMap.yOfBlock(firstIdx)}px` and call `inst.update({entries: sliceOf(claim), firstIdx, key})`. Mount = `create(this)` + append `el` to layer. Destroy = `inst.destroy()` + `el.remove()`.
-6. `_onMouseDown`/`_onDblClick`/`_onMouseMove` drag start: return early when `e.target.closest?.('.wg-editor-widgets')`.
+6. `_onMouseDown`/`_onDblClick`/`_onMouseMove` drag start: return early when `e.target.closest?.('.tpw-editor-widgets')`.
 7. a11y: the `mirrorMarkup(data)` call filters claimed entries: `mirrorMarkup(data.filter((e, i) => !this._claims.covered.has(first + i)))` (islands are real DOM and self-describing).
 8. `destroy()`: destroy all mounted widgets.
 
@@ -136,7 +136,7 @@ export function resolveClaims({ editor, first, last, plugins, docRev, matchCtx =
 1. `_moveByLines`: the wrapper-skip `continue` and the post-loop bail extend to claimed entries via a shared `passing(idx, e) = isWrapperEntry(e) || this._claimCovered(idx)` predicate. (Post-plan fix `6e71882`: the ROW-STEP branches — `rowIdx > 0`/`rowIdx < layout.rows.length - 1` — must be gated on `!passing(...)` too, not just the entry-step skips, or a multi-row island is a caret wall: stepping into it parks `rowIdx` at 0/last, the next iteration takes the row-step branch INSIDE the island instead of the entry-step `continue`, and `remaining` hits 0 there with no movement. Gated, crossing an island costs zero of the move's budget however many rows its text would otherwise lay out over.)
 2. `islandCharRange(firstIdx, span)`: the sentinel-inclusive char range that removes the island *and* its block separators, merging cleanly per opening-token semantics (shipped: `from = firstIdx === 0 ? 0 : bisectBlockOpen(editor, firstIdx) - 1` and `to = afterIdx >= editor.blockCount() ? editor.len() : bisectBlockOpen(editor, afterIdx) - 1`, where `afterIdx = firstIdx + span`, both clamped so `from`/`to` never go negative or invert — review-driven deviation from this plan's original `contentEnd`/`lastTextBlockOf` formula, which slid forward past an empty trailing entry into a neighbor's content on at least one derived case; the raw `bisectBlockOpen` bisection needs no wrapper/duplicate-skipping step at all, since `afterIdx` is a plain index one past the claim's span, empty or not — correct even when the island's own last entry is empty). Doc-start island (`firstIdx === 0`): after deleting `{from:0, to}`, the head block survives with the island's first kind — repair with `setBlockKind(0, 0, PARAGRAPH, author, Date.now())` when the remaining head block's kind is a table kind.
 3. Backspace with empty selection: if the position the deletion would consume falls in a covered block, select the island instead: `this.sel = {anchor: range.from, head: range.to}` + `_afterSelectionChange()`; a second Backspace goes down the existing non-empty-selection path and deletes it. Delete (forward) mirrors this.
-4. Selection ring: during widget sync (Task 2's step 5), toggle class `wg-widget-selected` on an island's `el` when `selFrom <= range.from && range.to <= selTo`. CSS: 2px accent outline.
+4. Selection ring: during widget sync (Task 2's step 5), toggle class `tpw-widget-selected` on an island's `el` when `selFrom <= range.from && range.to <= selTo`. CSS: 2px accent outline.
 5. Enter with an empty selection whose forward boundary crosses into a covered block (mirror of behavior 3's detection): instead of splitting, find the mounted island whose claim covers that block and call `inst.focusFirst?.()`; if the island isn't mounted or has no `focusFirst`, fall through to the default Enter. (Spec §1: "Enter when the caret sits immediately before it".)
 6. `Escape` handling stays widget-side (widgets call `view.exitWidget(pos)`); nothing to do in view.js beyond Task 2's API.
 
@@ -266,7 +266,7 @@ export function deleteTable(v, model, firstIdx)
 
 **Behavior contracts:**
 - `match(entries, i)`: `entries[i].kind === TABLE` → `{span: tableModel(entries, i).span, incomplete: tableModel(entries, i).incomplete}` (shipped: forwards `incomplete` too, per Task 5's return shape and Task 1's cap/windowing contract); else null.
-- `create(view)` island: `<table class="wg-table-island">` + `<colgroup>`; one `<td contenteditable="plaintext-only">` per cell (fallback `contenteditable="true"` when plaintext-only unsupported). `update(data)`: recompute `tableModel(data.entries, 0)`; rebuild DOM **only** when shape changed — wrapped in `_captureFocus()`/`_restoreFocus()` (shipped, added in `c76a4e3` after a HIGH review finding: the page's Undo button, or any other caller of `view.refresh()`, can trigger a shape-changing rebuild while a cell is focused, and an unguarded rebuild silently drops focus out of the table) — then refresh cell text only for cells whose text differs AND aren't `document.activeElement` (never clobber a focused cell mid-IME).
+- `create(view)` island: `<table class="tpw-table-island">` + `<colgroup>`; one `<td contenteditable="plaintext-only">` per cell (fallback `contenteditable="true"` when plaintext-only unsupported). `update(data)`: recompute `tableModel(data.entries, 0)`; rebuild DOM **only** when shape changed — wrapped in `_captureFocus()`/`_restoreFocus()` (shipped, added in `c76a4e3` after a HIGH review finding: the page's Undo button, or any other caller of `view.refresh()`, can trigger a shape-changing rebuild while a cell is focused, and an unguarded rebuild silently drops focus out of the table) — then refresh cell text only for cells whose text differs AND aren't `document.activeElement` (never clobber a focused cell mid-IME).
 - **Cell commit (the pure part — unit-test it):**
 
 ```js
@@ -339,7 +339,7 @@ export function matchMath(entries, i)                   // PARAGRAPH + regex -> 
 export function commitMathSource(view, entryIdxAbs, oldInner, newInner)
 ```
 
-- Rendering: build DOM from `parseMath(inner).nodes` with `document.createElement` — text via `textContent` only (no innerHTML anywhere near user text). frac = inline-flex column with a border-top rule between num/den; sqrt = `√` glyph + overlined arg span; sup/sub via `<sup>/<sub>`. Root gets `aria-label` = the raw LaTeX source. `ok:false` renders the source in a `<code>` with a `.wg-math-error` tint.
+- Rendering: build DOM from `parseMath(inner).nodes` with `document.createElement` — text via `textContent` only (no innerHTML anywhere near user text). frac = inline-flex column with a border-top rule between num/den; sqrt = `√` glyph + overlined arg span; sup/sub via `<sup>/<sub>`. Root gets `aria-label` = the raw LaTeX source. `ok:false` renders the source in a `<code>` with a `.tpw-math-error` tint.
 - Edit mode: click island → island swaps to `<textarea>` (value = inner source) + live preview div; every `input` → `commitMathSource` with the previous value + re-render preview; Escape or blur → static mode (`Escape` also `view.exitWidget(range.to)`). Instance implements `focusFirst()` = enter edit mode and focus the textarea (Task 3's Enter-to-enter). If an edit makes the paragraph no longer match `MATH_RE` (user deletes a `$`), the claim vanishes next paint and the block becomes plain text — acceptable, spec'd.
 - Toolbar `run(view)`: insert a new paragraph `$$E = mc^2$$` at the caret (shipped: `insertBlockLine(view, '$$E = mc^2$$')`, a shared helper in `web/src/toolbar-items.js` also used by the image plugin's toolbar item — post-`1f6ff3e` fix: derives leading/trailing `\n` separators from whether the caret sits strictly inside its owning block's own content range (`blockContentStart`), rather than this plan's original unconditional `'\n' + text + '\n'`, which left a stray empty block whenever the caret sat exactly at an existing block boundary, and — on the real wasm core's sentinel model only — wrongly treated doc start/end as already separated; portable across both backends) — assert exact doc text in the test with a recording fake.
 
@@ -390,7 +390,7 @@ export function imageWidget()             // plugin {name:'image-widget', widget
 **Interfaces:**
 
 ```js
-export function tokenizeCode(text) // -> [{from, to, cls}] cls ∈ 'wg-code-kw'|'wg-code-str'|'wg-code-num'|'wg-code-com'
+export function tokenizeCode(text) // -> [{from, to, cls}] cls ∈ 'tpw-code-kw'|'tpw-code-str'|'tpw-code-num'|'tpw-code-com'
 export function codeHighlight()    // plugin {name:'code-highlight', decorate(lineIndex, lineData), register(view)}
 ```
 
@@ -418,7 +418,7 @@ export function codeHighlight()    // plugin {name:'code-highlight', decorate(li
 3. Seed content: after the existing `appendAs` calls, programmatically add — one 3×3 table (first row filled `Name/Role/Notes` via cell content-start applyEdits), a paragraph `$$\frac{a+b}{2} \cdot x^2 = \alpha$$`, an image line using the same inline-SVG sample, and a CODE block `const greet = (name) => \`hi ${name}\`; // demo` (set kind via `setBlockKind`). Keep author 0 so it renders unhighlighted like the rest of the seed.
 4. `collab.html`/`collab-main.js`: untouched (spec: out of scope).
 
-**Browser verification (launch config `wordgard-demo`, never Bash) — full pass, fix-and-rerun until clean:**
+**Browser verification (launch config `treapwriter-demo`, never Bash) — full pass, fix-and-rerun until clean:**
 - [ ] Page loads clean (no console errors); seed shows a real table grid, rendered math, image, highlighted code.
 - [ ] Type in a table cell → text commits (change log updates, attribution color appears live); Tab/Shift-Tab cell nav; column drag-resize works.
 - [ ] Row/col insert + delete via affordances; **single** Ctrl/Cmd+Z undoes each op; delete table works; backspace-after-island selects (ring) then deletes.

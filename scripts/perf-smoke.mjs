@@ -1,16 +1,16 @@
 // Headless perf smoke against the real WASM build (spec §9 targets).
 // Build first: ./scripts/build-wasm.sh   Run: node scripts/perf-smoke.mjs
-// pkg-node is a dev-profile build; for release numbers point WG_PKG at a
+// pkg-node is a dev-profile build; for release numbers point TPW_PKG at a
 // `wasm-pack build --target nodejs --release` output dir.
 import { createRequire } from 'node:module';
 import path from 'node:path';
 const require = createRequire(import.meta.url);
-const pkgDir = process.env.WG_PKG
-  ? path.resolve(process.env.WG_PKG)
-  : new URL('../crates/wordgard-wasm/pkg-node', import.meta.url).pathname;
-const { WgEditor } = require(path.join(pkgDir, 'wordgard_wasm.js'));
+const pkgDir = process.env.TPW_PKG
+  ? path.resolve(process.env.TPW_PKG)
+  : new URL('../crates/treapwriter-wasm/pkg-node', import.meta.url).pathname;
+const { TpwEditor } = require(path.join(pkgDir, 'treapwriter_wasm.js'));
 
-const WORDS = ['lorem', 'ipsum', 'dolor', 'sit', 'amet🦀', 'wordgard', 'rust', 'editor', 'βeta'];
+const WORDS = ['lorem', 'ipsum', 'dolor', 'sit', 'amet🦀', 'treapwriter', 'rust', 'editor', 'βeta'];
 function genDoc(targetMb) {
   const lines = [];
   let bytes = 0;
@@ -30,7 +30,7 @@ const ms = (t0) => (performance.now() - t0).toFixed(1);
 const doc = genDoc(10);
 console.log(`doc: ${(doc.length / 1e6).toFixed(1)}M utf16 units, ~10 MB`);
 
-const ed = new WgEditor();
+const ed = new TpwEditor();
 let t = performance.now();
 ed.load(doc, 0);
 console.log(`load:            ${ms(t)} ms   (target < 1500)`);

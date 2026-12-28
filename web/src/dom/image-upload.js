@@ -1,6 +1,6 @@
 // Images on their way to the storage of a host whose plugin has uploadImage.
 // Each gets a placeholder in the document at once: an image whose address is
-// `wg-upload:<id>`, which no browser loads. When the upload ends the address
+// `tpw-upload:<id>`, which no browser loads. When the upload ends the address
 // is swapped for the real one, and when it fails the placeholder goes. Neither
 // is an edit of the user's, so one undo takes the image out whether or not it
 // has arrived.
@@ -8,7 +8,7 @@
 // Peers have the placeholder too, and only the view that is uploading can swap
 // it. That view takes its placeholders out when it goes, but a page can crash
 // or lose its connection. So it says from time to time that it is still at it,
-// with a count behind the id (`wg-upload:<id>_<n>`), and a placeholder that
+// with a count behind the id (`tpw-upload:<id>_<n>`), and a placeholder that
 // says nothing for `LEASE` is taken out by whoever has the document open. The
 // time runs from when a view first saw the address, so no two clocks have to
 // agree, and only while that view can hear its peers.
@@ -225,7 +225,7 @@ export class ImageUploads {
     job.url = null;
     console.error('Image upload failed', error);
     if (this.view._destroyed) return;
-    this.view.root.dispatchEvent(new CustomEvent('wg-upload-failed', { bubbles: true, detail: { name: job.file.name, error } }));
+    this.view.root.dispatchEvent(new CustomEvent('tpw-upload-failed', { bubbles: true, detail: { name: job.file.name, error } }));
   }
 
   _settle(job) {

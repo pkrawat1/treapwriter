@@ -47,7 +47,7 @@ function noOpResult(v, model, firstIdx, focus) {
 // mock-editor.js backs every block with exactly one line, so the leftmost
 // position whose blockAt() reaches a block's index (`bisectBlockOpen`) IS
 // that block's content start. The real wasm core instead wraps each block
-// in open/close sentinel tokens (see wordgard-core's editor.rs test
+// in open/close sentinel tokens (see treapwriter-core's editor.rs test
 // `typing_enter_inside_a_cell_splits_within_the_cell`), so that SAME
 // bisection lands on the OPEN token, one position before the actual
 // content — the identical institutionalized asymmetry view.js's `_posFromXY`

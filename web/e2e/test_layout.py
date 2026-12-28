@@ -34,32 +34,32 @@ def a_comment_box_leaves_the_text_its_width(ed):
         open_at(ed, width)
         before = column(ed)
         assert before['width'] > width * 0.5, before
-        row = ed.js("(() => { const r = wg.view.leaves.find((l) => l.kind === 0 && l.depth === 0 && l.len > 20); return { start: r.start, len: r.len }; })()")
+        row = ed.js("(() => { const r = tpw.view.leaves.find((l) => l.kind === 0 && l.depth === 0 && l.len > 20); return { start: r.start, len: r.len }; })()")
         ed.select(row['start'] + 3, row['start'] + 12)
         # The button is in the More menu on a phone.
         ed.press('Mod+Alt+KeyM')
         settle(ed)
-        eq(outside(ed, '.wg-comments button, .wg-comments textarea'), [], f'composer at {width}')
+        eq(outside(ed, '.tpw-comments button, .tpw-comments textarea'), [], f'composer at {width}')
         assert abs(column(ed)['width'] - before['width']) <= 8, (width, before, column(ed))
         ed.type('look \U0001F600')
-        ed.page.click('.wg-cc-submit')
+        ed.page.click('.tpw-cc-submit')
         settle(ed)
         after = column(ed)
         assert abs(after['width'] - before['width']) <= 8, (width, before, after)
-        eq(outside(ed, '.wg-comments button, .wg-comments textarea'), [], f'card at {width}')
+        eq(outside(ed, '.tpw-comments button, .tpw-comments textarea'), [], f'card at {width}')
         # The card lies below the text it is about, or beside it.
         over = ed.js("""(() => {
-          const c = document.querySelector('.wg-comment-card').getBoundingClientRect();
-          return [...document.querySelectorAll('.wg-comment-on')].some((s) => {
+          const c = document.querySelector('.tpw-comment-card').getBoundingClientRect();
+          return [...document.querySelectorAll('.tpw-comment-on')].some((s) => {
             const r = s.getBoundingClientRect();
             return r.left < c.right && r.right > c.left && r.top < c.bottom && r.bottom > c.top;
           });
         })()""")
         eq(over, False, f'the card covers its text at {width}')
-        ed.page.click('.wg-cc-reply-input')
+        ed.page.click('.tpw-cc-reply-input')
         ed.type('ok')
-        ed.page.click('.wg-cc-reply-send')
-        eq(ed.js('wg.comments.store.list()[0].replies.length'), 1)
+        ed.page.click('.tpw-cc-reply-send')
+        eq(ed.js('tpw.comments.store.list()[0].replies.length'), 1)
         out[width] = round(after['left'] - before['left'])
     return out
 
@@ -67,23 +67,23 @@ def a_comment_box_leaves_the_text_its_width(ed):
 @test
 def on_a_narrow_page_a_card_shows_while_its_text_is_in_use(ed):
     open_at(ed, 375)
-    row = ed.js("(() => { const r = wg.view.leaves.find((l) => l.kind === 0 && l.depth === 0 && l.len > 20); return { start: r.start, len: r.len }; })()")
-    ed.js("([a, b]) => wg.comments.addComment('one', a, b)", [row['start'] + 3, row['start'] + 12])
+    row = ed.js("(() => { const r = tpw.view.leaves.find((l) => l.kind === 0 && l.depth === 0 && l.len > 20); return { start: r.start, len: r.len }; })()")
+    ed.js("([a, b]) => tpw.comments.addComment('one', a, b)", [row['start'] + 3, row['start'] + 12])
     ed.select(row['start'], row['start'])
     settle(ed)
-    eq(ed.js("document.querySelectorAll('.wg-comment-card').length"), 0)
-    ed.page.click('.wg-comment-on')
+    eq(ed.js("document.querySelectorAll('.tpw-comment-card').length"), 0)
+    ed.page.click('.tpw-comment-on')
     settle(ed)
-    eq(ed.js("document.querySelectorAll('.wg-comment-card').length"), 1)
+    eq(ed.js("document.querySelectorAll('.tpw-comment-card').length"), 1)
     # With no line left below the text the card goes above it.
     ed.js("""(() => {
-      const s = document.querySelector('.wg-comment-on').getBoundingClientRect();
+      const s = document.querySelector('.tpw-comment-on').getBoundingClientRect();
       const sc = document.getElementById('scroller');
       sc.style.maxHeight = `${s.bottom + 10 - sc.getBoundingClientRect().top}px`;
       dispatchEvent(new Event('resize'));
     })()""")
     settle(ed)
-    eq(ed.js("document.querySelector('.wg-comment-card').getBoundingClientRect().top < document.querySelector('.wg-comment-on').getBoundingClientRect().top"), True)
+    eq(ed.js("document.querySelector('.tpw-comment-card').getBoundingClientRect().top < document.querySelector('.tpw-comment-on').getBoundingClientRect().top"), True)
 
 
 @test
@@ -92,12 +92,12 @@ def the_table_bar_stays_on_the_page(ed):
         open_at(ed, width)
         ed.js("""(() => {
           const t = document.querySelector('#editor td p');
-          wg.view.focus();
-          wg.view.setCaret(t.wgRow.start);
+          tpw.view.focus();
+          tpw.view.setCaret(t.tpwRow.start);
         })()""")
         settle(ed)
         r = ed.js("""(() => {
-          const bar = document.querySelector('.wg-table-toolbar');
+          const bar = document.querySelector('.tpw-table-toolbar');
           const b = bar.getBoundingClientRect(), p = document.getElementById('page').getBoundingClientRect();
           const buttons = [...bar.querySelectorAll('button:not([hidden])')];
           const table = document.querySelector('#editor table').getBoundingClientRect();
@@ -116,25 +116,25 @@ def the_table_bar_stays_on_the_page(ed):
 @test
 def print_has_the_text_and_nothing_the_editor_drew_on_it(ed):
     open_at(ed, 1200)
-    row = ed.js("(() => { const r = wg.view.leaves.find((l) => l.kind === 0 && l.depth === 0 && l.len > 20); return { start: r.start, text: r.text }; })()")
-    ed.js("([a, b]) => wg.comments.addComment('not for paper', a, b)", [row['start'], row['start'] + 8])
-    ed.js('wg.find.open()')
+    row = ed.js("(() => { const r = tpw.view.leaves.find((l) => l.kind === 0 && l.depth === 0 && l.len > 20); return { start: r.start, text: r.text }; })()")
+    ed.js("([a, b]) => tpw.comments.addComment('not for paper', a, b)", [row['start'], row['start'] + 8])
+    ed.js('tpw.find.open()')
     ed.type(row['text'][:3])
     ed.press('Enter')
     settle(ed, 300)
     look = """(() => {
       const css = (e, p, pseudo) => getComputedStyle(e, pseudo)[p];
-      const span = document.querySelector('.wg-comment-on');
+      const span = document.querySelector('.tpw-comment-on');
       const editor = document.getElementById('editor');
       return {
-        panel: css(document.querySelector('.wg-comments'), 'display'),
-        card: document.querySelector('.wg-comment-card').getBoundingClientRect().height,
+        panel: css(document.querySelector('.tpw-comments'), 'display'),
+        card: document.querySelector('.tpw-comment-card').getBoundingClientRect().height,
         page: document.getElementById('page').getBoundingClientRect().width,
         text: document.querySelector('#editor > p').getBoundingClientRect().width,
         width: document.documentElement.clientWidth,
         tint: css(span, 'backgroundColor'), line: css(span, 'borderBottomStyle'),
-        marks: css(editor, 'backgroundColor', `::highlight(${wg.view.highlights.nameOf('find')})`),
-        current: css(editor, 'backgroundColor', `::highlight(${wg.view.highlights.nameOf('find-current')})`),
+        marks: css(editor, 'backgroundColor', `::highlight(${tpw.view.highlights.nameOf('find')})`),
+        current: css(editor, 'backgroundColor', `::highlight(${tpw.view.highlights.nameOf('find-current')})`),
         found: CSS.highlights.size,
       };
     })()"""

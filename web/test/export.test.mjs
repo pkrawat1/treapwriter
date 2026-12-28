@@ -246,7 +246,7 @@ describe('html writer', () => {
   test('full document with marker, title and body', () => {
     const html = irToHtmlDocument(RICH);
     assert.match(html, /^<!doctype html>/);
-    assert.match(html, /<meta name="generator" content="wordgard">/);
+    assert.match(html, /<meta name="generator" content="treapwriter">/);
     assert.match(html, /<title>Title &amp; &lt;more&gt;<\/title>/);
     assert.match(html, /<h1>Title &amp; &lt;more&gt;<\/h1>/);
     assert.match(html, /<table/);
@@ -404,7 +404,7 @@ describe('docx writer', () => {
   test('python-docx opens the file when it is installed', (t) => {
     const probe = spawnSync('python3', ['-c', 'import docx']);
     if (probe.status !== 0) return t.skip('python-docx not importable');
-    const dir = mkdtempSync(join(tmpdir(), 'wg-docx-'));
+    const dir = mkdtempSync(join(tmpdir(), 'tpw-docx-'));
     writeFileSync(join(dir, 'out.docx'), zip);
     const r = spawnSync('python3', ['-I', '-c', 'import docx,sys; d=docx.Document(sys.argv[1]); print(len(d.paragraphs), len(d.tables))', join(dir, 'out.docx')], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
@@ -564,7 +564,7 @@ describe('docx reader', () => {
     // line only by where it is.
     const tbl = '<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>';
     const { ir } = await docxToIR(docxOf(`${tbl}<w:p/>${para('a')}${tbl}<w:p/><w:p/>`, {
-      parts: [{ name: 'docProps/core.xml', data: '<c><dc:creator xmlns:dc="dc">Wordgard</dc:creator></c>' }],
+      parts: [{ name: 'docProps/core.xml', data: '<c><dc:creator xmlns:dc="dc">Treapwriter</dc:creator></c>' }],
     }));
     assert.deepEqual(shape(ir), ['T', 'a', 'T', '']);
   });
@@ -896,7 +896,7 @@ describe('docx reader', () => {
   });
 });
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   describe(`document export and import [${name}]`, () => {
     const ctxFor = (editor) => ({ editor, index: new ModelIndex(editor), author: 1, now: () => 7 });
     const viewFor = (editor) => ({
@@ -915,7 +915,7 @@ for (const { name, WgEditor } of backends) {
           kind: P,
           inlines: [run('plain text '), run('bold', BOLD), run(` coloured ${i}`, 0, { color: '#cc0000', font: 'Georgia' })],
         }));
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('', 0);
         const from = performance.now();
         importIR(viewFor(ed), ir, { replace: true });
@@ -930,7 +930,7 @@ for (const { name, WgEditor } of backends) {
     test('a link on a picture goes out and comes back', async () => {
       const link = 'https://example.com/a?b=1&c=2';
       const doc = [{ kind: P, inlines: [], image: { src: PNG, alt: 'dot', link } }, { kind: P, inlines: [], image: { src: PNG, alt: 'dot', width: 40, link } }, blk(P, 'end')];
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('', 0);
       importIR(viewFor(ed), doc, { replace: true });
       const ir = documentIR(new ModelIndex(ed));
@@ -946,7 +946,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('whole-document IR carries kinds, marks and tables', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       const view = viewFor(ed);
       importIR(view, importTextToIR('a.md', '# T\n\ntext **b**\n\n- i\n\n| a | b |\n| - | - |\n| 1 | 2 |\n', parseHtml), { replace: true });
@@ -960,7 +960,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('importing replaces the document in one undo step', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('first\nsecond\nthird', 0);
       const before = JSON.stringify(kinds(ed));
       const ok = importIR(viewFor(ed), importTextToIR('n.md', '## New\n\n- a\n- b\n\npara', parseHtml), { replace: true });
@@ -976,7 +976,7 @@ for (const { name, WgEditor } of backends) {
     test('opening a file leaves nothing of what was suggested in the old one', () => {
       const V = 't0:1:rs';
       for (const doc of ['one two\nnext\n', `![i](${PNG})`]) {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load(doc, 0);
         const last = ed.blocks(ed.blockCount() - 1, ed.blockCount())[0];
         for (const op of doc.startsWith('!') ? ['ins', 'del'] : ['split', 'join']) ed.setBlockAttr(last.pos, last.pos, op, V, 1, 0);
@@ -989,7 +989,7 @@ for (const { name, WgEditor } of backends) {
       for (const kind of [H1, BULLET, QUOTE]) {
         for (const old of ['', 'old\nmore']) {
           for (const lines of ['one', 'one\n\ntwo']) {
-            const ed = new WgEditor();
+            const ed = new TpwEditor();
             ed.load(old, 0);
             ed.setBlockKind(0, 0, kind, 1, 0);
             ed.setBlockAttr(0, 0, 'align', 'center', 1, 0);
@@ -1001,7 +1001,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('html import keeps structure; table-first documents are replaced, not flattened', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       const view = viewFor(ed);
       importIR(view, importTextToIR('t.md', '| a | b |\n| - | - |\n| 1 | 2 |\n\nafter', parseHtml), { replace: true });
@@ -1014,16 +1014,16 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a picture that is still on its way to the storage is a name in every file', () => {
-      const editor = new WgEditor();
-      editor.load('one\n![shot](wg-upload:abc12_3 =40)\ntwo', 0);
+      const editor = new TpwEditor();
+      editor.load('one\n![shot](tpw-upload:abc12_3 =40)\ntwo', 0);
       const ir = documentIR(new ModelIndex(editor));
       const docx = text(unzipStore(irToDocx(ir)), 'word/document.xml');
       for (const file of [irToHtmlDocument(ir), irToMarkdown(ir), docx]) {
         assert.match(file, /shot/);
-        assert.doesNotMatch(file, /wg-upload|!\[/);
+        assert.doesNotMatch(file, /tpw-upload|!\[/);
       }
       const back = parseClipboardHtml(irToClipboardHtml(ir), parseHtml);
-      assert.deepEqual(back.map((x) => x.image?.src), [undefined, 'wg-upload:abc12_3', undefined]);
+      assert.deepEqual(back.map((x) => x.image?.src), [undefined, 'tpw-upload:abc12_3', undefined]);
     });
 
     test('a picture someone put in an empty paragraph leaves that paragraph when it is rejected', async () => {
@@ -1040,7 +1040,7 @@ for (const { name, WgEditor } of backends) {
       const again = await docxToIR(irToDocx(ir));
       assert.deepEqual(said(again.ir), doc, 'the same in a file of ours');
       for (const [accept, left] of [[false, ['top', '', 'mid', 'end']], [true, ['top', 'image', 'mid', 'image', 'end']]]) {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('x', 0);
         importIR(viewFor(ed), ir, { replace: true });
         (accept ? acceptAll : rejectAll)({ editor: ed, index: new ModelIndex(ed), author: 1, now: () => 0 });
@@ -1050,7 +1050,7 @@ for (const { name, WgEditor } of backends) {
 
     // The demo's document, its sample picture swapped for one Word can show.
     const demoIR = () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       seed(ed);
       seedFormatting(ed);
       const ir = documentIR(new ModelIndex(ed));
@@ -1073,7 +1073,7 @@ for (const { name, WgEditor } of backends) {
       assert.equal(skipped.size, 0);
       assert.deepEqual(back.map(blockShape), ir.map(blockShape));
       // And through the model.
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       importIR(viewFor(ed), back, { replace: true });
       assert.deepEqual(documentIR(new ModelIndex(ed)).map(blockShape), ir.map(blockShape));
@@ -1105,7 +1105,7 @@ for (const { name, WgEditor } of backends) {
         { ...blk(CODE, 'code'), sug: { split: V(12) } },
         blk(P, 'last'),
       ];
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       importIR(viewFor(ed), doc, { replace: true });
       const exported = () => documentIR(new ModelIndex(ed), { suggestions: 'keep' });
@@ -1133,7 +1133,7 @@ for (const { name, WgEditor } of backends) {
     test('suggested rows and columns come back from an HTML and from a Word file', async () => {
       const at = (n) => 1767225600000 + n * 60000;
       const V = (n, author = 1) => `s${n}:${author}:${at(n).toString(36)}`;
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       const cell = (text, sug) => ({ blocks: [blk(P, text)], ...(sug && { sug }) });
       const [added, struck] = [{ ins: V(1) }, { del: V(2, 2) }];
@@ -1178,7 +1178,7 @@ for (const { name, WgEditor } of backends) {
       assert.deepEqual(back, said(doc));
       assert.equal(ids.size, 5);
       // A page someone else wrote says nothing about suggestions here.
-      const page = `<table><tr data-wg-ins="${V(1)}"><td data-wg-del="${V(2)}">x</td></tr></table>`;
+      const page = `<table><tr data-tpw-ins="${V(1)}"><td data-tpw-del="${V(2)}">x</td></tr></table>`;
       const { table } = importTextToIR('b.html', page, parseHtml).find((b) => b.table);
       assert.deepEqual([table.rowSug, table.rows[0][0].sug], [undefined, undefined]);
     });
@@ -1187,7 +1187,7 @@ for (const { name, WgEditor } of backends) {
       const time = 1767225600000;
       for (const [now, was] of [[true, ''], [false, ':true']]) {
         const record = `s1:2:${time.toString(36)}`;
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('x', 0);
         const rows = ['a', 'b'].map((text) => [{ blocks: [blk(P, text)] }]);
         const table = { rows, ...(now && { headerrow: true }), sug: { 'was-headerrow': record + was } };
@@ -1221,7 +1221,7 @@ for (const { name, WgEditor } of backends) {
       const on = (comment, attrs) => ({ comment, ...attrs });
       // Word has one range for c2, so the formulas in it have the comment too.
       const formula = (tex, more, comment = 'c2') => ({ kind: P, inlines: [run(`$$${tex}$$`, 0, comment && on(comment))], ...more });
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       // A cell of the mock is one line, which a paste gives no format of its own.
       const flat = new ModelIndex(ed).model === 'newline';
@@ -1306,7 +1306,7 @@ for (const { name, WgEditor } of backends) {
         { kind: TABLE, inlines: [], table: { rows: [[{ blocks: [blk(P, 'a')] }, { blocks: [{ kind: P, inlines: [on('b', 'cell')] }] }]] } },
         blk(P, 'end'),
       ];
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       importIR(viewFor(ed), doc, { replace: true });
       const ir = documentIR(new ModelIndex(ed), { suggestions: 'keep', comments: true });
@@ -1325,7 +1325,7 @@ for (const { name, WgEditor } of backends) {
       const said = (list) => list.map((c) => ({ ...plain(c), resolved: c.resolved, replies: c.replies.map(plain) }));
       assert.deepEqual(said(back.comments), said(threads.slice(0, 4)));
       const known = new Map(back.comments.map((c, i) => [c.id, threads[i].id]));
-      const again = new WgEditor();
+      const again = new TpwEditor();
       again.load('x', 0);
       importIR(viewFor(again), back.ir, { replace: true });
       const spots = (e) => documentIR(new ModelIndex(e), { comments: true }).flatMap((b) => (b.table ? b.table.rows.flat().flatMap((c) => c.blocks) : [b]))
@@ -1358,7 +1358,7 @@ for (const { name, WgEditor } of backends) {
 
     test('text that was moved goes to a Word file as moved, and is right whichever way it is answered', async () => {
       for (const [label, [doc, tracked]] of Object.entries(MOVED)) {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         const show = (ir) => {
           ed.load('x', 0);
           importIR(viewFor(ed), ir, { replace: true });
@@ -1434,7 +1434,7 @@ for (const { name, WgEditor } of backends) {
         const { ir, skipped } = await docxToIR(file);
         assert.deepEqual([...skipped], [['nestedTables', 1]], label);
         for (const [answer, want] of [[acceptAll, accepted], [rejectAll, rejected]]) {
-          const ed = new WgEditor();
+          const ed = new TpwEditor();
           ed.load('x', 0);
           importIR(viewFor(ed), ir, { replace: true });
           answer({ editor: ed, index: new ModelIndex(ed), author: 1, now: () => 0 });
@@ -1448,7 +1448,7 @@ for (const { name, WgEditor } of backends) {
 
     test('a move is one suggestion once Word has saved the file', async () => {
       const file = irToDocx(MOVED.words[0]);
-      const xml = text(unzipStore(file), 'word/document.xml').replace(/ wg:sug="[^"]*"/g, '').replace(/^[\s\S]*<w:body>|<\/w:body>[\s\S]*$/g, '');
+      const xml = text(unzipStore(file), 'word/document.xml').replace(/ tpw:sug="[^"]*"/g, '').replace(/^[\s\S]*<w:body>|<\/w:body>[\s\S]*$/g, '');
       const { ir } = await docxToIR(docxOf(xml));
       assert.equal(ir[0].inlines[1].attrs.del, ir[1].inlines[1].attrs.ins);
     });
@@ -1471,7 +1471,7 @@ for (const { name, WgEditor } of backends) {
         return ir.flatMap((b) => (b.table ? b.table.rows.flat().flatMap((c) => c.blocks) : [b]))
           .map((b) => (b.image ? ['[image]', of(b.image.comment)] : b.inlines.map((r) => [r.text, of(r.attrs?.comment)])));
       };
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       importIR(viewFor(ed), doc, { replace: true });
       const read = () => documentIR(new ModelIndex(ed), { suggestions: 'keep', comments: true });
@@ -1526,7 +1526,7 @@ for (const { name, WgEditor } of backends) {
           parts: [{ name: 'word/media/a.png', data: Uint8Array.from(atob(PNG.split(',')[1]), (c) => c.charCodeAt(0)) }],
         }));
         for (const [answer, want] of [[acceptAll, accepted], [rejectAll, rejected]]) {
-          const ed = new WgEditor();
+          const ed = new TpwEditor();
           ed.load('x', 0);
           importIR(viewFor(ed), ir, { replace: true });
           answer({ editor: ed, index: new ModelIndex(ed), author: 1, now: () => 7 });
@@ -1559,14 +1559,14 @@ for (const { name, WgEditor } of backends) {
         blk(BULLET, 'item', { spacebefore: '6' }),
       ];
       const { ir } = await docxToIR(irToDocx(doc));
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('x', 0);
       importIR(viewFor(ed), ir, { replace: true });
       assert.deepEqual(documentIR(new ModelIndex(ed)).map(blockShape), doc.map(blockShape));
     });
 
     test('an HTML round trip leaves block attributes as they were', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('new\nticked\nunticked\nplain', 0);
       const index = new ModelIndex(ed);
       const starts = () => ed.blocks(0, ed.blockCount()).map((_, i) => index.rowAt(i)).filter((r) => r.leaf).map((r) => r.start);
@@ -1575,7 +1575,7 @@ for (const { name, WgEditor } of backends) {
       ed.setBlockAttr(starts()[2], starts()[2], 'checked', 'false', 1, 1);
       const attrs = (e) => JSON.stringify(e.blocks(0, e.blockCount()).map((b) => b.attrs ?? {}));
       const html = irToHtmlDocument(documentIR(index));
-      const again = new WgEditor();
+      const again = new TpwEditor();
       again.load('x', 0);
       importIR(viewFor(again), importTextToIR('a.html', html, parseHtml), { replace: true });
       assert.equal(attrs(again), attrs(ed));

@@ -23,7 +23,7 @@ import { ListNumbering, numberBlocks } from '../src/list-numbering.js';
 const P = 0, CODE = 8, BULLET = 9, ORDERED = 10;
 
 const parse = (html) => parseClipboardHtml(html, parseHtml);
-const ours = (html) => `<meta name="generator" content="wordgard">${html}`;
+const ours = (html) => `<meta name="generator" content="treapwriter">${html}`;
 const item = (start, indent) => {
   const attrs = { ...(start && { start }), ...(indent && { indent }) };
   return { kind: ORDERED, inlines: [{ text: 'x', marks: 0 }], ...(Object.keys(attrs).length && { attrs }) };
@@ -61,7 +61,7 @@ test('pasted lists keep the numbers they showed', () => {
   assert.deepEqual(starts('<ol><li>a</li><li value="7">b</li><li>c</li></ol>'), [null, '7', null]);
   assert.deepEqual(starts('<ol><li>a<ol><li>aa</li></ol></li><li>b</li></ol>'), [null, null, null]);
   // Our own copy says which items were given a number, and no other.
-  assert.deepEqual(starts(ours('<ol start="3"><li>c</li><li data-wg-start="continue">d</li></ol>')), [null, 'continue']);
+  assert.deepEqual(starts(ours('<ol start="3"><li>c</li><li data-tpw-start="continue">d</li></ol>')), [null, 'continue']);
   // Word writes the number as the marker.
   const word = (marker, text) => `<p class=MsoListParagraph style='mso-list:l0 level1 lfo1'><span style='mso-list:Ignore'>${marker}</span>${text}</p>`;
   assert.deepEqual(starts(word('4.', 'd') + word('5.', 'e') + '<p>n</p>' + word('6.', 'f')), ['4', null, null, 'continue']);
@@ -125,10 +125,10 @@ test('docx carries spacing and right-to-left paragraphs', () => {
   assert.equal((xml.match(/<w:bidi\/>/g) ?? []).length, 1);
 });
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   describe(`numbering in the document (${name})`, () => {
     const setup = (lines) => {
-      const editor = new WgEditor();
+      const editor = new TpwEditor();
       editor.load(lines.map((l) => l[1]).join('\n'), 0);
       const index = new ModelIndex(editor);
       const ctx = { editor, index, author: 1, now: () => 0 };
@@ -213,7 +213,7 @@ for (const { name, WgEditor } of backends) {
 
   describe(`typography and block rules (${name})`, () => {
     const typist = (plugins, text = '') => {
-      const editor = new WgEditor();
+      const editor = new TpwEditor();
       editor.load(text, 0);
       const index = new ModelIndex(editor);
       const ctx = { editor, index, author: 1, now: () => 0 };

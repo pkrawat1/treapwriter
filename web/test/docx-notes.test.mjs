@@ -156,10 +156,10 @@ test('a note that is not there, is empty, has only a table or refers to itself h
   checkDocx(irToDocx(ir));
 });
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`a Word file with notes goes through the editor (${name})`, async () => {
     const open = (ir) => {
-      const editor = new WgEditor();
+      const editor = new TpwEditor();
       editor.load('', 0);
       importIR({ editor, index: new ModelIndex(editor), focus() {}, command(fn) { return !!fn({ editor, index: this.index, author: 1, now: () => 7 }, 0, 0); } }, ir, { replace: true });
       return documentIR(new ModelIndex(editor), { suggestions: 'keep' });

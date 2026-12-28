@@ -1,5 +1,5 @@
 {
-  "name": "wordgard-rust",
+  "name": "treapwriter",
   "version": "0.1.0",
   "description": "A collaborative rich text editor with a Rust core compiled to WebAssembly.",
   "license": "MIT",
@@ -10,10 +10,10 @@
       "types": "./index.d.ts",
       "default": "./src/index.js"
     },
-    "./wordgard.css": "./wordgard.css",
+    "./treapwriter.css": "./treapwriter.css",
     "./wasm": {
-      "types": "./pkg/wordgard_wasm.d.ts",
-      "default": "./pkg/wordgard_wasm.js"
+      "types": "./pkg/treapwriter_wasm.d.ts",
+      "default": "./pkg/treapwriter_wasm.js"
     },
     "./package.json": "./package.json"
   },
@@ -22,15 +22,15 @@
   ],
   "files": [
     "index.d.ts",
-    "wordgard.css",
+    "treapwriter.css",
     "dom.css",
     "comments.css",
     "suggest.css",
     "versions.css",
     "src",
-    "pkg/wordgard_wasm.js",
-    "pkg/wordgard_wasm.d.ts",
-    "pkg/wordgard_wasm_bg.wasm",
-    "pkg/wordgard_wasm_bg.wasm.d.ts"
+    "pkg/treapwriter_wasm.js",
+    "pkg/treapwriter_wasm.d.ts",
+    "pkg/treapwriter_wasm_bg.wasm",
+    "pkg/treapwriter_wasm_bg.wasm.d.ts"
   ]
 }

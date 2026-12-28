@@ -7,7 +7,7 @@
 // 0, with NO stray empty blocks anywhere.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { PARAGRAPH, TABLE, ROW, CELL, CODE } from '../src/canvas/layout.js';
 import { tableModel } from '../src/plugins/table-model.js';
 import { findFreshTable, emptyCellInsertPos } from '../src/plugins/table-ops.js';
@@ -25,7 +25,7 @@ import { buildSeed } from '../src/seed.js';
 // this task's scope to touch) -- just a clean fixture satisfying the same
 // precondition, so a fixture bug here can't be mistaken for a buildSeed one.
 function seededIntroEditor() {
-  const ed = new WgEditor();
+  const ed = new TpwEditor();
   ed.load('intro paragraph\n', 0);
   ed.applyEdit(ed.len(), ed.len(), 'Alice says hi. Bob says hi back.\n', 1, Date.now());
   return ed;

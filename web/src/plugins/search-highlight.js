@@ -37,7 +37,7 @@ export function searchHighlight() {
     },
     decorate(_lineIndex, lineData) {
       if (!query) return [];
-      return findMatches(lineData.text, query).map((m) => ({ from: m.from, to: m.to, cls: 'wg-search-match' }));
+      return findMatches(lineData.text, query).map((m) => ({ from: m.from, to: m.to, cls: 'tpw-search-match' }));
     },
   };
 }

@@ -18,7 +18,7 @@
 - Do NOT modify anything under `crates/` and do not touch `web/src/mock-editor.js`, `web/src/composition.js`, `web/src/clipboard.js`, `web/src/utf16.js`, or `web/src/bidi.js`.
 - The editor entry object shape (from `editor.blocks(first, last)`) is `{ kind: number, depth: number, text: string, spans: Array<[len, author, marks]> }`. Kinds: PARAGRAPH=0, H1..H6=1..6, QUOTE=7, CODE=8, BULLET=9, ORDERED=10, TABLE=11, ROW=12, CELL=13.
 - TABLE/ROW entries are structural wrappers with no text; a CELL's own child PARAGRAPH entry (kind 0 at `depth === cellDepth + 1`, immediately after the CELL) is a duplicate and must not paint — same rule the DOM renderer used.
-- Run the demo only via the Browser pane launch config `wordgard-demo` (port 8737); never a Bash-run server.
+- Run the demo only via the Browser pane launch config `treapwriter-demo` (port 8737); never a Bash-run server.
 
 ---
 
@@ -612,7 +612,7 @@ Expected: FAIL — `Cannot find module '../src/canvas/layout.js'`
 import { expandTabsForMeasure } from './measure.js';
 import { snapOffSurrogate } from '../utf16.js';
 
-// Block kinds (u8) — frozen contract, mirrors crates/wordgard-core/src/block.rs.
+// Block kinds (u8) — frozen contract, mirrors crates/treapwriter-core/src/block.rs.
 // Duplicated (not imported) so the canvas modules stay backend-agnostic, same
 // convention as view.js's own copies.
 export const PARAGRAPH = 0;
@@ -653,7 +653,7 @@ export const DEFAULT_THEME = {
   codeBg: 'rgba(120, 130, 150, 0.14)',
 };
 
-// Same sizes/weights the DOM renderer's .wg-blk-h1..h6 CSS used, but rows now
+// Same sizes/weights the DOM renderer's .tpw-blk-h1..h6 CSS used, but rows now
 // grow with their font instead of being capped at 22px (the DOM renderer's
 // fixed-slot limitation the HeightMap removes).
 const HEADING_SIZES = [20, 18, 17, 16, 15, 14];
@@ -699,7 +699,7 @@ export function blockStyle(kind, theme) {
 }
 
 // Canvas font string for one styled segment. Bold mark = weight 600 (same as
-// the DOM's .wg-b) but never downgrades an already-heavier block weight.
+// the DOM's .tpw-b) but never downgrades an already-heavier block weight.
 export function fontFor(style, marks, theme) {
   let f = '';
   if (style.italic || marks & MARK_ITALIC) f += 'italic ';
@@ -809,9 +809,9 @@ test('styledSegments: authorship spans split into runs', () => {
 test('styledSegments: decorations cut across span boundaries additively', () => {
   const e = entry('abcdef');
   e.spans = [[6, 1, 0]];
-  const segs = styledSegments(e, [{ from: 2, to: 4, cls: 'wg-search-match' }]);
+  const segs = styledSegments(e, [{ from: 2, to: 4, cls: 'tpw-search-match' }]);
   assert.equal(segs.length, 3);
-  assert.deepEqual(segs[1], { from: 2, to: 4, author: 1, marks: 0, decoCls: ['wg-search-match'] });
+  assert.deepEqual(segs[1], { from: 2, to: 4, author: 1, marks: 0, decoCls: ['tpw-search-match'] });
   assert.deepEqual(segs[2].decoCls, []);
 });
 
@@ -1157,28 +1157,28 @@ The integration task: replace DOM line/selection/caret rendering with the canvas
 
 ```js
 _buildDom() {
-  this.container.classList.add('wg-editor-root');
+  this.container.classList.add('tpw-editor-root');
   this.container.innerHTML = '';
 
   // Paint surface behind, transparent scroller in front: native scrollbar +
   // wheel handling stay the browser's, the canvas just repaints per frame
   // from heightMap geometry (spec §3, viewport-canvas topology).
   this.canvasEl = document.createElement('canvas');
-  this.canvasEl.className = 'wg-editor-canvas';
+  this.canvasEl.className = 'tpw-editor-canvas';
 
   this.scrollEl = document.createElement('div');
-  this.scrollEl.className = 'wg-editor-scroll';
+  this.scrollEl.className = 'tpw-editor-scroll';
 
   this.sizerEl = document.createElement('div');
-  this.sizerEl.className = 'wg-editor-sizer';
+  this.sizerEl.className = 'tpw-editor-sizer';
 
   // Off-screen semantic mirror of the visible window (spec §6) — real
   // elements for AT, visually clipped to 1px.
   this.a11yEl = document.createElement('div');
-  this.a11yEl.className = 'wg-editor-a11y';
+  this.a11yEl.className = 'tpw-editor-a11y';
 
   this.inputEl = document.createElement('textarea');
-  this.inputEl.className = 'wg-editor-hidden-input';
+  this.inputEl.className = 'tpw-editor-hidden-input';
   this.inputEl.setAttribute('autocomplete', 'off');
   this.inputEl.setAttribute('autocapitalize', 'off');
   this.inputEl.setAttribute('autocorrect', 'off');
@@ -1218,7 +1218,7 @@ _syncTheme() {
   const cssVar = (name, fallback) => (cs.getPropertyValue(name) || '').trim() || fallback;
   this._theme = {
     ...DEFAULT_THEME,
-    textPad: parseFloat(cssVar('--wg-text-pad', '10')) || 10,
+    textPad: parseFloat(cssVar('--tpw-text-pad', '10')) || 10,
     textColor: cssVar('--text', DEFAULT_THEME.textColor),
     dimColor: cssVar('--text-dim', DEFAULT_THEME.dimColor),
     accent: cssVar('--accent', DEFAULT_THEME.accent),
@@ -1384,7 +1384,7 @@ _paint() {
       continue;
     }
 
-    // --- block chrome (parity with the DOM renderer's .wg-blk-* CSS) ---
+    // --- block chrome (parity with the DOM renderer's .tpw-blk-* CSS) ---
     if (entry.kind === TABLE || entry.kind === ROW) {
       ctx.globalAlpha = entry.kind === TABLE ? 0.6 : 0.4;
       ctx.fillStyle = entry.kind === TABLE ? this._theme.accent : this._theme.accentDim;
@@ -1521,7 +1521,7 @@ _focused() {
 }
 ```
 
-Add `this._decorationFills = { 'wg-search-match': 'rgba(255, 214, 51, 0.38)' }` in the constructor plus a public `registerDecorationStyle(cls, fill) { this._decorationFills[cls] = fill; }` — canvas can't resolve plugin CSS classes, so decoration classes map to fills through this registry (the search plugin's class is pre-registered; document in the commit message).
+Add `this._decorationFills = { 'tpw-search-match': 'rgba(255, 214, 51, 0.38)' }` in the constructor plus a public `registerDecorationStyle(cls, fill) { this._decorationFills[cls] = fill; }` — canvas can't resolve plugin CSS classes, so decoration classes map to fills through this registry (the search plugin's class is pre-registered; document in the commit message).
 
 - [ ] **Step 4: Position ↔ pixel mapping.** Add `_locate`/`_xyFromPos`; rewrite `_posFromXY`, `_scrollCaretIntoView`, `_moveByLines`:
 
@@ -1683,18 +1683,18 @@ Focus/blur handlers additionally call `this._schedulePaint()` (caret alpha depen
 Add:
 
 ```css
-.wg-editor-canvas {
+.tpw-editor-canvas {
   position: absolute;
   inset: 0;
 }
 
-.wg-editor-scroll {
+.tpw-editor-scroll {
   position: absolute;
   inset: 0;
   background: transparent;
 }
 
-.wg-editor-a11y {
+.tpw-editor-a11y {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1704,14 +1704,14 @@ Add:
 }
 ```
 
-(`.wg-editor-scroll` keeps its existing `overflow: auto; font-family/size/line-height` declarations — merge, don't duplicate the selector.)
+(`.tpw-editor-scroll` keeps its existing `overflow: auto; font-family/size/line-height` declarations — merge, don't duplicate the selector.)
 
-Change `.wg-editor-hidden-input`: replace `margin: 0 0 0 var(--wg-text-pad);` with `margin: 0;` (JS now sets `left` to the full x including pad/indent).
+Change `.tpw-editor-hidden-input`: replace `margin: 0 0 0 var(--tpw-text-pad);` with `margin: 0;` (JS now sets `left` to the full x including pad/indent).
 
 Then verify orphaned selectors before deleting:
 
-Run: `grep -rn 'wg-editor-line\|wg-editor-lines\|wg-editor-selection\|wg-editor-caret\|wg-blk-\|wg-b\b\|wg-i\b\|wg-u\b\|wg-code\b' web/src web/*.html`
-Expected: after the view.js rewrite, no JS/HTML references remain (the toolbar/changelog use their own classes). Delete the now-dead rules: `.wg-editor-lines`, `.wg-editor-line`, `.wg-editor-selection`, `.wg-editor-selection-rect`, `.wg-editor-caret`, `.wg-editor-caret.dim`, `.wg-editor-root:not(.focused) .wg-editor-caret`, `.wg-b`, `.wg-i`, `.wg-u`, `.wg-code`, `.wg-search-match`, and every `.wg-blk-*` rule. If the grep shows a live reference (e.g. changelog.js styling), keep that specific rule and note it in the commit message.
+Run: `grep -rn 'tpw-editor-line\|tpw-editor-lines\|tpw-editor-selection\|tpw-editor-caret\|tpw-blk-\|tpw-b\b\|tpw-i\b\|tpw-u\b\|tpw-code\b' web/src web/*.html`
+Expected: after the view.js rewrite, no JS/HTML references remain (the toolbar/changelog use their own classes). Delete the now-dead rules: `.tpw-editor-lines`, `.tpw-editor-line`, `.tpw-editor-selection`, `.tpw-editor-selection-rect`, `.tpw-editor-caret`, `.tpw-editor-caret.dim`, `.tpw-editor-root:not(.focused) .tpw-editor-caret`, `.tpw-b`, `.tpw-i`, `.tpw-u`, `.tpw-code`, `.tpw-search-match`, and every `.tpw-blk-*` rule. If the grep shows a live reference (e.g. changelog.js styling), keep that specific rule and note it in the commit message.
 
 - [ ] **Step 6: Node suite must stay green**
 
@@ -1720,7 +1720,7 @@ Expected: PASS — all suites (view.js has no node tests; its consumers' tests m
 
 - [ ] **Step 7: Browser verification (the acceptance gate for this task)**
 
-Start the demo (Browser pane, launch config `wordgard-demo`, port 8737) and verify each; fix and re-verify on failure:
+Start the demo (Browser pane, launch config `treapwriter-demo`, port 8737) and verify each; fix and re-verify on failure:
 
 1. Page loads, text visible on canvas, `document.querySelectorAll('#editor *').length` is small (< 10) and CONSTANT while scrolling.
 2. Click positions caret; typing inserts at caret; caret blinks; Backspace/Delete/Enter work across block boundaries.
@@ -1775,4 +1775,4 @@ git commit -m "docs: record canvas renderer perf results against spec targets"
 - Spec §1 table sentence was amended (stacked-parity now, 2D grid deferred) before this plan was written; Task 6 step 7.7 tests the parity behavior.
 - Ordered-marker numbering is an intentional upgrade over the DOM renderer's static `1.` CSS marker (spec M2 wording updated to match).
 - `styledSegments`/`isCellDuplicate` are behavior-preserving extractions of `_renderLineContent`/`_renderLines` logic; their tests encode the old DOM behavior as the contract.
-- Decoration classes → canvas fills go through `registerDecorationStyle` (new, documented in Task 6 step 3); the only built-in decoration (`wg-search-match`) is pre-registered.
+- Decoration classes → canvas fills go through `registerDecorationStyle` (new, documented in Task 6 step 3); the only built-in decoration (`tpw-search-match`) is pre-registered.

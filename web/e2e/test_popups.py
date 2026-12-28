@@ -37,7 +37,7 @@ def fits(ed, sel, note=''):
     eq(ed.js(TROUBLE, sel), [], f'{sel} {note}')
 
 
-def select(ed, text, end=None, name='wg'):
+def select(ed, text, end=None, name='tpw'):
     """Selects `text`, or puts the caret `end` characters into it."""
     ed.js("""([text, end, name]) => {
       const { view } = window[name];
@@ -51,7 +51,7 @@ def select(ed, text, end=None, name='wg'):
 def load(ed, size=(1200, 900)):
     ed.page.set_viewport_size({'width': size[0], 'height': size[1]})
     ed.open()
-    ed.js('(h) => wg.ed.setHTML(h)', DOC)
+    ed.js('(h) => tpw.ed.setHTML(h)', DOC)
 
 
 def press_tool(ed, cmd):
@@ -67,31 +67,31 @@ def the_menus_of_the_toolbar_hold_their_entries_and_stay_in_the_window(ed):
         select(ed, 'struck words')
         for cmd in ('color', 'highlight', 'line-spacing', 'text-direction'):
             press_tool(ed, cmd)
-            fits(ed, '.wg-tb-palette:not([hidden])', f'{cmd} at {size}')
+            fits(ed, '.tpw-tb-palette:not([hidden])', f'{cmd} at {size}')
             # The mouse leaves the focus in the text, and Escape works there.
             ed.press('Escape')
-            eq(ed.js("document.querySelectorAll('.wg-tb-palette:not([hidden])').length"), 0)
-            if ed.js("!document.querySelector('.wg-tb-more-menu').hidden"):
-                fits(ed, '.wg-tb-more-menu', str(size))
+            eq(ed.js("document.querySelectorAll('.tpw-tb-palette:not([hidden])').length"), 0)
+            if ed.js("!document.querySelector('.tpw-tb-more-menu').hidden"):
+                fits(ed, '.tpw-tb-more-menu', str(size))
                 ed.press('Escape')
-            eq(ed.js("document.querySelector('.wg-tb-more-menu').hidden"), True)
-        eq(ed.js('wg.view.hasFocus()'), True)
+            eq(ed.js("document.querySelector('.tpw-tb-more-menu').hidden"), True)
+        eq(ed.js('tpw.view.hasFocus()'), True)
 
 
 @test(backends=['wasm'])
 def a_menu_the_overflow_menu_opens_is_at_its_button(ed):
     load(ed, (390, 700))
-    ed.page.click('.wg-overflow-btn')
-    fits(ed, '.wg-overflow-menu')
-    eq(ed.js("[...document.querySelectorAll('.wg-overflow-menu button')].filter((b) => b.getAttribute('aria-disabled') === 'true').map((b) => b.textContent)"), ['Comment'])
-    ed.page.click('.wg-overflow-menu button >> nth=0')
-    fits(ed, '.wg-popup-menu:not([hidden])')
-    gap = ed.js("document.querySelector('.wg-popup-menu:not([hidden])').getBoundingClientRect().top - document.querySelector('.wg-overflow-btn').getBoundingClientRect().bottom")
+    ed.page.click('.tpw-overflow-btn')
+    fits(ed, '.tpw-overflow-menu')
+    eq(ed.js("[...document.querySelectorAll('.tpw-overflow-menu button')].filter((b) => b.getAttribute('aria-disabled') === 'true').map((b) => b.textContent)"), ['Comment'])
+    ed.page.click('.tpw-overflow-menu button >> nth=0')
+    fits(ed, '.tpw-popup-menu:not([hidden])')
+    gap = ed.js("document.querySelector('.tpw-popup-menu:not([hidden])').getBoundingClientRect().top - document.querySelector('.tpw-overflow-btn').getBoundingClientRect().bottom")
     assert 0 <= gap < 8, gap
     ed.press('Escape')
     # With nothing in it to choose the menu has the focus, and draws no ring.
-    ed.page.click('.wg-sug-menu-btn')
-    eq(ed.js("[document.activeElement.className.includes('wg-popup-menu'), getComputedStyle(document.activeElement).outlineStyle]"), [True, 'none'])
+    ed.page.click('.tpw-sug-menu-btn')
+    eq(ed.js("[document.activeElement.className.includes('tpw-popup-menu'), getComputedStyle(document.activeElement).outlineStyle]"), [True, 'none'])
 
 
 @test(backends=['wasm'])
@@ -103,24 +103,24 @@ def a_popover_near_the_foot_of_the_text_goes_over_it(ed):
             if text == 'a link here':
                 # The line with the link is the last one that shows.
                 ed.js("""() => {
-                  const line = document.querySelector('.wg-dom a').getBoundingClientRect();
-                  const sc = wg.ed.ui.scroller;
+                  const line = document.querySelector('.tpw-dom a').getBoundingClientRect();
+                  const sc = tpw.ed.ui.scroller;
                   sc.scrollTop += line.bottom + 4 - sc.getBoundingClientRect().bottom;
                 }""")
                 ed.page.wait_for_timeout(60)
-                fits(ed, '.wg-link-pop:not([hidden])', f'chip at {size}')
+                fits(ed, '.tpw-link-pop:not([hidden])', f'chip at {size}')
                 # The toolbar's own menu goes over it.
                 if ed.page.is_visible('[data-cmd=more]'):
                     ed.page.click('[data-cmd=more]')
-                    fits(ed, '.wg-tb-more-menu', f'over the chip at {size}')
+                    fits(ed, '.tpw-tb-more-menu', f'over the chip at {size}')
                     ed.page.click('[data-cmd=more]')
             ed.press(f'{MOD}+k')
             ed.page.wait_for_timeout(60)
-            fits(ed, '.wg-link-pop:not([hidden])', f'form at {text}, {size}')
+            fits(ed, '.tpw-link-pop:not([hidden])', f'form at {text}, {size}')
             ed.press('Escape')
             press_tool(ed, 'image')
             ed.page.wait_for_timeout(60)
-            fits(ed, '.wg-image-form:not([hidden])', f'at {text}, {size}')
+            fits(ed, '.tpw-image-form:not([hidden])', f'at {text}, {size}')
             ed.press('Escape')
 
 
@@ -132,12 +132,12 @@ def the_popover_of_an_image_fits_a_phone(ed):
       const c = document.createElement('canvas');
       c.width = 600; c.height = 300;
       c.getContext('2d').fillRect(0, 0, 600, 300);
-      const { view } = wg;
-      wg.ed.setHTML(`<p>before</p><p><img src="${c.toDataURL()}" alt="A black box"></p><p>after</p>`);
+      const { view } = tpw;
+      tpw.ed.setHTML(`<p>before</p><p><img src="${c.toDataURL()}" alt="A black box"></p><p>after</p>`);
     }""")
-    ed.page.wait_for_function("document.querySelector('.wg-dom img')?.complete")
-    ed.page.click('.wg-dom img')
-    fits(ed, '.wg-image-tools:not([hidden])')
+    ed.page.wait_for_function("document.querySelector('.tpw-dom img')?.complete")
+    ed.page.click('.tpw-dom img')
+    fits(ed, '.tpw-image-tools:not([hidden])')
 
 
 @test(backends=['wasm'])
@@ -148,19 +148,19 @@ def a_right_click_menu_shows_whole_in_a_short_window(ed):
         # The menu closes when the text scrolls, as it just has.
         ed.page.wait_for_timeout(60)
         ed.js("""() => {
-          const cell = [...document.querySelectorAll('.wg-dom td')].at(-1);
+          const cell = [...document.querySelectorAll('.tpw-dom td')].at(-1);
           const r = cell.getBoundingClientRect();
           cell.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: r.x + 20, clientY: r.y + 10 }));
         }""")
         if size[1] > 300:
-            fits(ed, '.wg-table-menu:not([hidden])', str(size))
+            fits(ed, '.tpw-table-menu:not([hidden])', str(size))
         else:
             # Too short for all of it, so it scrolls.
-            box = ed.js("(() => { const m = document.querySelector('.wg-table-menu:not([hidden])'); const r = m.getBoundingClientRect(); return [r.top, innerHeight - r.bottom, m.scrollHeight - m.clientHeight]; })()")
+            box = ed.js("(() => { const m = document.querySelector('.tpw-table-menu:not([hidden])'); const r = m.getBoundingClientRect(); return [r.top, innerHeight - r.bottom, m.scrollHeight - m.clientHeight]; })()")
             assert min(box) > 0, box
             ed.press('End')
             ed.page.wait_for_timeout(60)
-            eq(ed.js("document.querySelector('.wg-table-menu').hidden"), False)
+            eq(ed.js("document.querySelector('.tpw-table-menu').hidden"), False)
         ed.press('Escape')
 
 
@@ -177,12 +177,12 @@ def the_text_a_link_goes_on_stays_marked_and_the_chip_makes_way(ed):
     else:
         ed.press('Escape')
     select(ed, 'a link here', 4)
-    ed.page.wait_for_selector('.wg-link-chip')
+    ed.page.wait_for_selector('.tpw-link-chip')
     ed.press(f'{MOD}+f')
-    eq(ed.page.is_visible('.wg-link-chip'), False)
+    eq(ed.page.is_visible('.tpw-link-chip'), False)
     ed.press('Escape')
     select(ed, 'a link here', 4)
-    eq(ed.page.is_visible('.wg-link-chip'), True)
+    eq(ed.page.is_visible('.tpw-link-chip'), True)
 
 
 @test(backends=['wasm'])
@@ -190,17 +190,17 @@ def the_find_bar_has_room_to_type_and_never_covers_the_match(ed):
     for size in SIZES:
         load(ed, size)
         ed.press(f'{MOD}+f')
-        ed.js('wg.find.open({ replace: true })')
-        fits(ed, '.wg-find', str(size))
-        width = ed.js("document.querySelector('.wg-find-input').getBoundingClientRect().width")
+        ed.js('tpw.find.open({ replace: true })')
+        fits(ed, '.tpw-find', str(size))
+        width = ed.js("document.querySelector('.tpw-find-input').getBoundingClientRect().width")
         assert width >= 100, (size, width)
-        ed.page.fill('.wg-find-input', 'budget')
-        ed.page.wait_for_function('wg.find.res && !wg.find._run && wg.find.index >= 0')
+        ed.page.fill('.tpw-find-input', 'budget')
+        ed.page.wait_for_function('tpw.find.res && !tpw.find._run && tpw.find.index >= 0')
         for _ in range(6):
-            ed.page.click('.wg-find-next')
+            ed.page.click('.tpw-find-next')
             ed.page.wait_for_timeout(120)
             under = ed.js("""(() => {
-              const { res, index, view, el } = wg.find;
+              const { res, index, view, el } = tpw.find;
               const r = view.highlights.rangeOf(res.starts[index], res.ends[index]).getBoundingClientRect();
               return r.top - el.getBoundingClientRect().bottom;
             })()""")
@@ -221,7 +221,7 @@ def in_a_dialog(ed, modal):
       if (modal) box.showModal();
     }""", modal)
     mount(ed, f"doc: {{ html: {DOC!r} }}", parent='inside')
-    ed.js('wg.focus()')
+    ed.js('tpw.focus()')
 
 
 @test
@@ -232,56 +232,56 @@ def menus_and_notices_show_over_a_dialog_that_holds_the_editor(ed):
       const r = document.querySelector(selector).getBoundingClientRect();
       return Boolean(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest(selector));
     }"""
-    ed.js("wg.view.setCaret(wg.view.leaves.find((r) => r.text === 'one').start)")
+    ed.js("tpw.view.setCaret(tpw.view.leaves.find((r) => r.text === 'one').start)")
     # The page hears of that scroll with the next frame, and a scroll closes the menu.
     ed.js('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))')
-    x, y = ed.js("(() => { const r = wg.view.root.querySelector('td').getBoundingClientRect(); return [r.x + 10, r.y + 10]; })()")
+    x, y = ed.js("(() => { const r = tpw.view.root.querySelector('td').getBoundingClientRect(); return [r.x + 10, r.y + 10]; })()")
     ed.page.mouse.click(x, y, button='right')
-    eq(ed.js(on_top, '.wg-table-menu'), True)
+    eq(ed.js(on_top, '.tpw-table-menu'), True)
     ed.page.mouse.click(x, y)
-    ed.js("wg.view.root.dispatchEvent(new CustomEvent('wg-upload-failed', { detail: { name: 'a.png' } }))")
-    eq(ed.js(on_top, '.wg-toast'), True)
-    ed.js('wg.destroy()')
-    eq(ed.js("document.querySelectorAll('.wg-table-menu, .wg-toast, .wg-popup-menu').length"), 0)
+    ed.js("tpw.view.root.dispatchEvent(new CustomEvent('tpw-upload-failed', { detail: { name: 'a.png' } }))")
+    eq(ed.js(on_top, '.tpw-toast'), True)
+    ed.js('tpw.destroy()')
+    eq(ed.js("document.querySelectorAll('.tpw-table-menu, .tpw-toast, .tpw-popup-menu').length"), 0)
 
 
 @test
 def the_find_bar_is_at_the_text_in_a_dialog_moved_with_a_transform(ed):
     open_page(ed)
     in_a_dialog(ed, False)
-    ed.js('wg.ui.find.open()')
+    ed.js('tpw.ui.find.open()')
     right, top = ed.js("""() => {
-      const bar = document.querySelector('.wg-find:not([hidden])').getBoundingClientRect();
-      const text = wg.ui.scroller.getBoundingClientRect();
+      const bar = document.querySelector('.tpw-find:not([hidden])').getBoundingClientRect();
+      const text = tpw.ui.scroller.getBoundingClientRect();
       return [Math.round(text.right - bar.right), Math.round(bar.top - text.top)];
     }""")
     assert 0 <= right < 30 and 0 <= top < 20, (right, top)
-    ed.js('wg.destroy()')
+    ed.js('tpw.destroy()')
 
 
 @test
 def the_find_bar_is_at_the_text_of_the_editor_that_opened_it(ed):
     open_page(ed)
     corner = """() => {
-      const bar = document.querySelector('.wg-find:not([hidden])').getBoundingClientRect();
-      const text = wg.ui.scroller.getBoundingClientRect();
+      const bar = document.querySelector('.tpw-find:not([hidden])').getBoundingClientRect();
+      const text = tpw.ui.scroller.getBoundingClientRect();
       return [Math.round(text.right - bar.right), Math.round(bar.top - text.top), bar.left];
     }"""
     ed.page.add_style_tag(content='#host { width: 600px; }')
     mount(ed, f"doc: {{ html: {DOC!r} }}")
-    ed.js('wg.ui.find.open()')
+    ed.js('tpw.ui.find.open()')
     right, top, _ = ed.js(corner)
     assert 0 <= right < 30 and 0 <= top < 20, (right, top)
-    ed.js('wg.destroy()')
+    ed.js('tpw.destroy()')
     # An editor that grows has the page scroll to the match.
     ed.page.add_style_tag(content='#host { width: 300px; height: auto; }')
     mount(ed, f"doc: {{ html: {DOC!r} }}")
-    ed.js('wg.ui.find.open()')
+    ed.js('tpw.ui.find.open()')
     assert ed.js(corner)[2] >= 0
-    ed.page.fill('.wg-find-input', 'the very end')
+    ed.page.fill('.tpw-find-input', 'the very end')
     ed.page.wait_for_function("""() => {
-      const r = [...document.querySelectorAll('.wg-dom p')].at(-1).getBoundingClientRect();
-      return r.top > document.querySelector('.wg-find:not([hidden])').getBoundingClientRect().bottom && r.bottom < innerHeight;
+      const r = [...document.querySelectorAll('.tpw-dom p')].at(-1).getBoundingClientRect();
+      return r.top > document.querySelector('.tpw-find:not([hidden])').getBoundingClientRect().bottom && r.bottom < innerHeight;
     }""")
 
 
@@ -290,7 +290,7 @@ def the_room_for_the_find_bar_stays_the_same_as_the_page_scrolls(ed):
     open_page(ed)
     ed.page.add_style_tag(content='#host { width: 300px; height: auto; }')
     mount(ed, f"doc: {{ html: {DOC!r} }}")
-    ed.js('wg.ui.find.open()')
+    ed.js('tpw.ui.find.open()')
     height = '() => document.documentElement.scrollHeight'
     was = ed.js(height)
     for _ in range(3):
@@ -306,21 +306,21 @@ def a_narrow_toolbar_keeps_its_buttons_apart(ed):
         ed.page.add_style_tag(content=f'#host {{ width: {width}px; }}')
         mount(ed, "doc: '<p>one</p>', suggestions: true, comments: { user: { id: 'you', name: 'You' } }")
         over = ed.js("""() => {
-          const row = document.querySelector('#host .wg-fmt-row').getBoundingClientRect();
-          const parts = [...document.querySelectorAll('#host .wg-fmt-row :is(button, select)')].filter((b) => b.getClientRects().length).map((b) => [b.getAttribute('aria-label') || b.textContent, b.getBoundingClientRect()]);
+          const row = document.querySelector('#host .tpw-fmt-row').getBoundingClientRect();
+          const parts = [...document.querySelectorAll('#host .tpw-fmt-row :is(button, select)')].filter((b) => b.getClientRects().length).map((b) => [b.getAttribute('aria-label') || b.textContent, b.getBoundingClientRect()]);
           const out = parts.filter(([, r]) => r.right > row.right || r.left < row.left).map(([n]) => n);
           for (const [i, [a, p]] of parts.entries()) for (const [b, q] of parts.slice(i + 1)) if (p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1) out.push(`${a} on ${b}`);
           return out;
         }""")
         eq(over, [], str(width))
-        ed.js('wg.destroy()')
+        ed.js('tpw.destroy()')
 
 
 @test
 def the_type_of_the_host_page_stays_out_of_the_editor(ed):
     css = """body { font: 18px/2 cursive; letter-spacing: 1px; text-indent: 1em; }
       p { text-indent: 2em; } h1 { text-transform: uppercase; } button { text-transform: uppercase; letter-spacing: 2px; }"""
-    look = """() => [...document.querySelectorAll('#host .wg-dom *, #host .wg-toolbar :is(button, select)')].map((e) => {
+    look = """() => [...document.querySelectorAll('#host .tpw-dom *, #host .tpw-toolbar :is(button, select)')].map((e) => {
       const s = getComputedStyle(e);
       return [e.nodeName, ...['fontFamily', 'fontSize', 'lineHeight', 'letterSpacing', 'textIndent', 'textTransform'].map((k) => s[k])].join(' ');
     })"""
@@ -331,7 +331,7 @@ def the_type_of_the_host_page_stays_out_of_the_editor(ed):
         mount(ed, "doc: '<h1>Title</h1><p>one</p><ul><li>two</li></ul>', suggestions: true")
         seen.append(ed.js(look))
         if style == css:
-            eq(ed.js("""[...document.querySelectorAll('#host .wg-toolbar select')].filter((s) => s.getClientRects().length && parseFloat(getComputedStyle(s).lineHeight) > s.clientHeight).length"""), 0)
+            eq(ed.js("""[...document.querySelectorAll('#host .tpw-toolbar select')].filter((s) => s.getClientRects().length && parseFloat(getComputedStyle(s).lineHeight) > s.clientHeight).length"""), 0)
     eq([p for p in zip(*seen) if p[0] != p[1]], [])
 
 
@@ -339,14 +339,14 @@ def the_type_of_the_host_page_stays_out_of_the_editor(ed):
 def a_comment_in_a_narrow_column_keeps_its_buttons(ed):
     ed.page.set_viewport_size({'width': 390, 'height': 800})
     ed.page.goto(f'{BASE}/dom-collab.html')
-    ed.page.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
-    ed.js("""(() => { const { view } = [...wgc.clients.values()][0];
+    ed.page.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
+    ed.js("""(() => { const { view } = [...tpwc.clients.values()][0];
       const l = view.leaves[1]; view.focus(); view.setSelection(l.start, l.start + 10); })()""")
     ed.press(f'{MOD}+Alt+KeyM')
     ed.type('Is this right?')
     ed.press(f'{MOD}+Enter')
-    ed.page.wait_for_selector('.wg-comment-card .wg-cc-head')
-    fits(ed, '.wg-comment-card:has(.wg-cc-head)')
+    ed.page.wait_for_selector('.tpw-comment-card .tpw-cc-head')
+    fits(ed, '.tpw-comment-card:has(.tpw-cc-head)')
 
 
 ROWS = ''.join(f'<tr><td>r{r}a</td><td>r{r}b</td></tr>' for r in range(40))
@@ -354,8 +354,8 @@ TALL = '<br>'.join(f'line {i}' for i in range(60))
 # Where the table bar is: whether all of it shows, below the toolbar and over
 # the table, and how much of the row holding the caret it covers.
 BAR = """() => {
-  const bar = document.querySelector('.wg-table-toolbar:not([hidden])').getBoundingClientRect();
-  const { view, ui } = wg;
+  const bar = document.querySelector('.tpw-table-toolbar:not([hidden])').getBoundingClientRect();
+  const { view, ui } = tpw;
   const leaf = view._leafRowAt(view.sel.head);
   const row = leaf.el.closest('tr').getBoundingClientRect();
   const table = leaf.el.closest('table').getBoundingClientRect();
@@ -367,7 +367,7 @@ BAR = """() => {
 
 
 def caret_at(ed, text):
-    ed.js('(text) => { const l = wg.view.leaves.find((x) => x.text.includes(text)); wg.view.focus(); wg.view.setCaret(l.start + l.text.indexOf(text)); }', text)
+    ed.js('(text) => { const l = tpw.view.leaves.find((x) => x.text.includes(text)); tpw.view.focus(); tpw.view.setCaret(l.start + l.text.indexOf(text)); }', text)
     ed.page.wait_for_timeout(60)
 
 
@@ -383,11 +383,11 @@ def the_table_bar_stays_in_reach_beside_a_tall_table(ed):
         eq(ed.js(BAR), {'shows': True, 'beside': True, 'row': 0, 'line': 0}, css)
         # The row being edited goes up behind where the bar was.
         row = "[...document.querySelectorAll('tr')][20].getBoundingClientRect()"
-        top = ed.js('Math.max(0, wg.ui.scroller.getBoundingClientRect().top)')
+        top = ed.js('Math.max(0, tpw.ui.scroller.getBoundingClientRect().top)')
         for gone in (60, 25, 10, 0, -10, -25, -40, -200):
             by = ed.js(f'{row}.top') - top - gone
             ed.js("""(by) => {
-              for (const el of [wg.ui.scroller, document.scrollingElement]) if (el.scrollHeight > el.clientHeight + 1) { el.scrollTop += by; break; }
+              for (const el of [tpw.ui.scroller, document.scrollingElement]) if (el.scrollHeight > el.clientHeight + 1) { el.scrollTop += by; break; }
             }""", by)
             ed.page.wait_for_timeout(60)
             eq(ed.js(BAR), {'shows': True, 'beside': True, 'row': 0, 'line': 0}, (css, gone))
@@ -398,7 +398,7 @@ def the_table_bar_stays_in_reach_beside_a_tall_table(ed):
         ed.page.wait_for_timeout(60)
         eq(ed.js(BAR), {'shows': True, 'beside': True, 'row': 0, 'line': 0}, css)
         # A row taller than the window leaves no other place: not over the line.
-        ed.js('wg.destroy()')
+        ed.js('tpw.destroy()')
         mount(ed, f"doc: {{ html: '<table><tr><td>{TALL}</td></tr></table><p>below</p>' }}")
         caret_at(ed, 'line 40')
         for _ in range(30):
@@ -406,7 +406,7 @@ def the_table_bar_stays_in_reach_beside_a_tall_table(ed):
             ed.page.wait_for_timeout(20)
             at = ed.js(BAR)
             eq((at['shows'], at['line']), (True, 0), (css, ed.sel()))
-        ed.js('wg.destroy()')
+        ed.js('tpw.destroy()')
 
 
 if __name__ == '__main__':

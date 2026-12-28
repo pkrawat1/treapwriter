@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Browser checks of the pages that talk to wordgard-server.
+"""Browser checks of the pages that talk to treapwriter-server.
 
 collab-ws.html: two people typing, offline spells, a dropped socket.
 dom-collab.html?ws=...: comments, a server that comes back without its
 documents, and the question before a tab with unsent work closes.
 
 Needs the wasm build (./scripts/build-wasm.sh), the server binary
-(cargo build -p wordgard-server) and Python Playwright with Chrome.
+(cargo build -p treapwriter-server) and Python Playwright with Chrome.
 
     python3 scripts/e2e-collab-ws.py [--port 8760] [--shots DIR]
 
@@ -28,7 +28,7 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(ROOT, "target", "debug", "wordgard-server")
+BIN = os.path.join(ROOT, "target", "debug", "treapwriter-server")
 
 
 def free_port(lo=8750, hi=8799):
@@ -53,7 +53,7 @@ def wait_until(fn, what, timeout=10.0):
 
 
 class Server:
-    """wordgard-server on one port, to stop and start again under a page."""
+    """treapwriter-server on one port, to stop and start again under a page."""
 
     def __init__(self, port, data=None):
         self.port, self.data, self.proc = port, data, None
@@ -99,19 +99,19 @@ def typing_and_reconnects(ctx, server, shots):
         page = ctx.new_page()
         errors = watch_errors(page)
         page.goto(f"{server.base}/collab-ws.html?doc={doc}&name={name}")
-        page.wait_for_function("window.wgTransport && window.wgTransport.joined && window.wgView")
+        page.wait_for_function("window.tpwTransport && window.tpwTransport.joined && window.tpwView")
         pages.append((page, errors))
     (a, a_err), (b, b_err) = pages
 
     def text(page):
-        return page.evaluate("wgEditor.textContent(0, wgEditor.len())")
+        return page.evaluate("tpwEditor.textContent(0, tpwEditor.len())")
 
     def quiet_and_synced():
         hashes = []
         for page, _ in pages:
-            if not page.evaluate("wgTransport.isQuiescent()"):
+            if not page.evaluate("tpwTransport.isQuiescent()"):
                 return False
-            hashes.append(page.evaluate("[wgEditor.docHash(), wgEditor.collabVersion()]"))
+            hashes.append(page.evaluate("[tpwEditor.docHash(), tpwEditor.collabVersion()]"))
         snap = server.doc(doc)
         return all(h == [snap["hash"], snap["version"]] for h in hashes)
 
@@ -127,12 +127,12 @@ def typing_and_reconnects(ctx, server, shots):
     a.keyboard.press("Enter")
     a.keyboard.type("ghi. ")
     lines = "Hello from Ada. \ufdd1\ufdd0def\ufdd1\ufdd0ghi. "
-    wait_until(lambda: lines in b.evaluate("wgEditor.text(0, wgEditor.len())"), "Ada's new lines at Lin")
+    wait_until(lambda: lines in b.evaluate("tpwEditor.text(0, tpwEditor.len())"), "Ada's new lines at Lin")
 
     # Lin sees Ada's caret, drawn after Ada's text.
-    caret = b.locator(".wg-remote-caret")
+    caret = b.locator(".tpw-remote-caret")
     wait_until(lambda: caret.count() == 1 and caret.first.is_visible(), "Ada's caret at Lin")
-    label = b.locator(".wg-remote-caret-label").first.text_content()
+    label = b.locator(".tpw-remote-caret-label").first.text_content()
     assert label == "Ada", label
     x_before = caret.first.bounding_box()["x"]
     a.keyboard.type("More.")
@@ -149,7 +149,7 @@ def typing_and_reconnects(ctx, server, shots):
 
     # Lin goes offline, keeps typing; Ada types; Lin comes back and both converge.
     b.click("#offline-btn")
-    wait_until(lambda: b.evaluate("wgTransport.status") == "offline", "Lin offline")
+    wait_until(lambda: b.evaluate("tpwTransport.status") == "offline", "Lin offline")
     b.click("#editor", position={"x": 20, "y": 14})
     b.keyboard.press("End")
     b.keyboard.type(" offline words")
@@ -163,19 +163,19 @@ def typing_and_reconnects(ctx, server, shots):
     # A network drop (socket closed under the page) reconnects by itself.
     b.click("#editor", position={"x": 20, "y": 14})
     b.keyboard.press("End")
-    b.evaluate("wgTransport.ws.close()")
+    b.evaluate("tpwTransport.ws.close()")
     b.keyboard.type(" after drop")
     wait_until(quiet_and_synced, "convergence after a dropped socket")
     assert "after drop" in text(a)
 
     state = (
-        "({joined: wgTransport.joined, status: wgTransport.status, peers: wgTransport.peers.size,"
-        " rs: wgTransport.ws && wgTransport.ws.readyState, timer: !!wgTransport.reconnectTimer})"
+        "({joined: tpwTransport.joined, status: tpwTransport.status, peers: tpwTransport.peers.size,"
+        " rs: tpwTransport.ws && tpwTransport.ws.readyState, timer: !!tpwTransport.reconnectTimer})"
     )
     for page, _ in pages:
         try:
             wait_until(
-                lambda: page.evaluate("wgTransport.joined && wgTransport.peers.size === 1"),
+                lambda: page.evaluate("tpwTransport.joined && tpwTransport.peers.size === 1"),
                 "each page joined and seeing the other",
                 timeout=5,
             )
@@ -211,11 +211,11 @@ class DomPage:
         self.wait_ready()
 
     def wait_ready(self):
-        self.page.wait_for_function("window.wgc && window.wgc.ready")
+        self.page.wait_for_function("window.tpwc && window.tpwc.ready")
 
     def js(self, body, arg=None):
         """`body` with `c`, the page's one editor column, in scope."""
-        return self.page.evaluate(f"(arg) => {{ const c = wgc.clients.get('c0'); return ({body}); }}", arg)
+        return self.page.evaluate(f"(arg) => {{ const c = tpwc.clients.get('c0'); return ({body}); }}", arg)
 
     def text(self):
         return self.js("c.editor.textContent(0, c.editor.len())")
@@ -228,13 +228,13 @@ class DomPage:
         return self.js("c.transport.isQuiescent()")
 
     def cards(self):
-        return self.page.locator(".wg-comment-card[data-thread]").count()
+        return self.page.locator(".tpw-comment-card[data-thread]").count()
 
     def highlights(self):
-        return self.page.locator("#c0-editor .wg-comment.wg-comment-on").count()
+        return self.page.locator("#c0-editor .tpw-comment.tpw-comment-on").count()
 
     def bars(self):
-        return self.page.locator(".wg-kept-copy").count()
+        return self.page.locator(".tpw-kept-copy").count()
 
     def closes_silently(self):
         """Ask the page to close; False if it asked back (and stays open)."""
@@ -274,12 +274,12 @@ def comments_are_shared_and_kept(ctx, server, shots):
     ann.js("c.comments.addComment('is this right?', 1, 7).id")
     wait_until(lambda: ben.cards() == 1 and ben.highlights() == 1, "one card and one highlight at Ben")
     ben.js("c.comments.reply([...c.comments.store.threads.keys()][0], 'yes')")
-    wait_until(lambda: ann.page.locator(".wg-comment-card", has_text="yes").count() == 1, "Ben's reply at Ann")
+    wait_until(lambda: ann.page.locator(".tpw-comment-card", has_text="yes").count() == 1, "Ben's reply at Ann")
 
     ann.page.reload()
     ann.wait_ready()
     wait_until(lambda: ann.cards() == 1 and ann.highlights() == 1, "the card after Ann reloads")
-    assert ann.page.locator(".wg-comment-card", has_text="yes").count() == 1
+    assert ann.page.locator(".tpw-comment-card", has_text="yes").count() == 1
     wait_until(same(server, doc, ann, ben), "both pages in step")
 
     # Through a restart of a server that keeps its documents, nobody is told
@@ -288,7 +288,7 @@ def comments_are_shared_and_kept(ctx, server, shots):
     ann.js("c.comments.reply([...c.comments.store.threads.keys()][0], 'said offline')")
     server.start()
     wait_until(
-        lambda: ben.page.locator(".wg-comment-card", has_text="said offline").count() == 1,
+        lambda: ben.page.locator(".tpw-comment-card", has_text="said offline").count() == 1,
         "the reply made while the server was down",
     )
     assert ann.bars() == ben.bars() == 0
@@ -319,19 +319,19 @@ def an_emptied_server_offers_the_copies(ctx, server, shots):
     wait_until(lambda: ann.bars() == 1 and ben.bars() == 1, "a restore bar on both pages")
     assert "Kept" not in ann.text() and "Kept" not in ben.text(), "both show what the server has"
     assert ann.cards() == ben.cards() == 0
-    assert "had not reached it" in ann.page.locator(".wg-kept-copy").text_content()
+    assert "had not reached it" in ann.page.locator(".tpw-kept-copy").text_content()
     if shots:
         ann.page.screenshot(path=os.path.join(shots, "restore.png"))
     assert not ann.closes_silently(), "Ann's copy would go with the page"
 
     with ann.page.expect_download() as d:
-        ann.page.click(".wg-kept-copy button:has-text('Download')")
+        ann.page.click(".tpw-kept-copy button:has-text('Download')")
     with open(d.value.path()) as f:
         saved = json.load(f)
     assert saved["comments"]["threads"][0]["text"] == "and this too"
     assert ann.js("(c.editor.constructor, (() => { const e = new c.editor.constructor(); e.fromJSON(arg); return JSON.stringify(e.toJSON()); })())", saved) == whole
 
-    ann.page.click(".wg-kept-copy button:has-text('Restore my copy')")
+    ann.page.click(".tpw-kept-copy button:has-text('Restore my copy')")
     wait_until(lambda: ben.text() == before, "Ann's copy at Ben")
     wait_until(same(server, doc, ann, ben), "both pages in step after the restore")
     assert ann.js("JSON.stringify(c.editor.toJSON())") == whole
@@ -339,7 +339,7 @@ def an_emptied_server_offers_the_copies(ctx, server, shots):
     wait_until(lambda: ben.cards() == 1 and ben.highlights() == 1, "the comment is back at Ben")
     # Ben's copy lacks what Ann typed offline, so it stays his to decide on.
     assert ben.bars() == 1
-    ben.page.click(".wg-kept-copy button:has-text('Dismiss')")
+    ben.page.click(".tpw-kept-copy button:has-text('Dismiss')")
     assert ben.bars() == 0
 
     # Undo takes the restore back in one press, for everyone.
@@ -353,7 +353,7 @@ def an_emptied_server_offers_the_copies(ctx, server, shots):
     server.stop()
     server.start()
     wait_until(lambda: ann.bars() == 1 and ben.bars() == 1, "a bar on both pages again")
-    ben.page.click(".wg-kept-copy button:has-text('Restore my copy')")
+    ben.page.click(".tpw-kept-copy button:has-text('Restore my copy')")
     wait_until(lambda: ann.text() == before, "Ben's copy at Ann")
     wait_until(lambda: ann.bars() == 0 and ben.bars() == 0, "the other bar goes by itself")
     assert not ann.errors and not ben.errors, (ann.errors, ben.errors)
@@ -377,7 +377,7 @@ def a_comment_only_one_page_has_survives_the_restore(ctx, server, _shots):
     ben.js(f"c.comments.reply({thread}, 'not sent')")
     server.start()
     wait_until(lambda: ann.bars() == 1 and ben.bars() == 1, "a bar on both pages")
-    ann.page.click(".wg-kept-copy button:has-text('Restore my copy')")
+    ann.page.click(".tpw-kept-copy button:has-text('Restore my copy')")
     wait_until(lambda: ben.bars() == 0, "Ben's bar to go")
     wait_until(lambda: ann.js(replies) == ben.js(replies) == ["not sent"], "Ben's reply on both pages")
 
@@ -390,7 +390,7 @@ def a_comment_only_one_page_has_survives_the_restore(ctx, server, _shots):
     server.stop()
     server.start()
     ann.page.click(".offline-btn")
-    ann.page.click(".wg-kept-copy button:has-text('Restore my copy')")
+    ann.page.click(".tpw-kept-copy button:has-text('Restore my copy')")
     wait_until(same(server, doc, ann), "Ann's copy at the server")
     ben.page.click(".offline-btn")
     wait_until(lambda: ann.js(replies) == ben.js(replies) == ["not sent", "sent"], "the sent one on both pages")
@@ -405,19 +405,19 @@ def the_canvas_page_offers_its_copy_too(ctx, server, _shots):
     page = ctx.new_page()
     errors = watch_errors(page)
     page.goto(f"{server.base}/collab-ws.html?doc={doc}&name=Ada")
-    page.wait_for_function("window.wgTransport && window.wgTransport.joined && window.wgView")
+    page.wait_for_function("window.tpwTransport && window.tpwTransport.joined && window.tpwView")
     page.click("#editor")
     page.keyboard.type("Typed before. ")
-    page.wait_for_function("window.wgTransport.isQuiescent()")
-    text = page.evaluate("window.wgEditor.textContent(0, window.wgEditor.len())")
+    page.wait_for_function("window.tpwTransport.isQuiescent()")
+    text = page.evaluate("window.tpwEditor.textContent(0, window.tpwEditor.len())")
     assert "Typed before." in text
     server.stop()
     server.start()
     page.click("button:has-text('Restore my copy')")
     wait_until(lambda: "Typed before." in json.dumps(server.doc(doc)["snapshot"]), "the copy at the server")
-    page.wait_for_function("window.wgTransport.isQuiescent()")
-    assert page.evaluate("window.wgEditor.textContent(0, window.wgEditor.len())") == text
-    assert page.locator(".wg-kept-copy").count() == 0
+    page.wait_for_function("window.tpwTransport.isQuiescent()")
+    assert page.evaluate("window.tpwEditor.textContent(0, window.tpwEditor.len())") == text
+    assert page.locator(".tpw-kept-copy").count() == 0
     assert not errors, errors
     page.close()
 
@@ -444,7 +444,7 @@ def a_page_that_closes_takes_its_upload_with_it(ctx, server, _shots):
     before = bea.text()
     ann.js("""(c.view.use({ uploadImage: () => new Promise(() => {}) }),
         c.view._insertImageFiles([new File([new Uint8Array(8)], 'shot.png', { type: 'image/png' })]))""")
-    wait_until(lambda: "wg-upload:" in bea.text(), "the placeholder to reach the other page")
+    wait_until(lambda: "tpw-upload:" in bea.text(), "the placeholder to reach the other page")
     wait_until(ann.quiet, "the placeholder to be sent")
     # The page asks first, and is told to close all the same.
     ann.page.once("dialog", lambda d: d.accept())
@@ -457,7 +457,7 @@ def refusals(at):
     """Has the page keep what the server refuses in window.refused."""
     at.page.evaluate("""() => {
       window.refused = [];
-      const { transport } = wgc.clients.get('c0');
+      const { transport } = tpwc.clients.get('c0');
       const tell = transport.onEvent;
       transport.onEvent = (e) => {
         if (e.type === 'rejected') window.refused.push(e.message);
@@ -470,7 +470,7 @@ def paste(at, html):
     at.page.evaluate("""(html) => {
       const dt = new DataTransfer();
       dt.setData('text/html', html);
-      wgc.clients.get('c0').view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      tpwc.clients.get('c0').view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     }""", html)
 
 
@@ -507,7 +507,7 @@ def hundreds_of_pasted_footnotes_reach_everyone(ctx, server, _shots):
     everywhere([0, 0, 0, 0], "undone")
     ann.page.keyboard.press("ControlOrMeta+Shift+z")
     everywhere([n, n, 2 * n, 0], "redone")
-    ann.page.evaluate("wgc.clients.get('c0').view.setMode('suggest')")
+    ann.page.evaluate("tpwc.clients.get('c0').view.setMode('suggest')")
     ann.page.keyboard.press("ControlOrMeta+a")
     ann.page.keyboard.press("Delete")
     ben.js("(c.view.focus(), c.view.setCaret(c.view.notes.index.readNow().entries.findLast((e) => e.note).end))")
@@ -526,9 +526,9 @@ def everyone_gets_the_page_setup(ctx, server, _shots):
     ben = DomPage(ctx, server, doc, "Ben", 12)
     for at in (ann, ben):
         refusals(at)
-        at.page.evaluate("(async () => { window.wordgard = await import('/src/index.js'); })()")
-    setup = "wordgard.getPageSetup(c.view)"
-    change = "wordgard.setPageSetup(c.view, arg)"
+        at.page.evaluate("(async () => { window.treapwriter = await import('/src/index.js'); })()")
+    setup = "treapwriter.getPageSetup(c.view)"
+    change = "treapwriter.setPageSetup(c.view, arg)"
 
     def in_step(what):
         wait_until(same(server, doc, ann, ben), f"both pages in step, {what}", 60)
@@ -536,7 +536,7 @@ def everyone_gets_the_page_setup(ctx, server, _shots):
         assert ann.page.evaluate("window.refused") == [] and ben.page.evaluate("window.refused") == [], what
 
     ann.js("(c.view.focus(), c.view.setCaret(1))")
-    paste(ann, "".join(f'<p data-x-wg-page-size="A3" data-x-wg-page-hl="no">line {i}</p>' for i in range(600)))
+    paste(ann, "".join(f'<p data-x-tpw-page-size="A3" data-x-tpw-page-hl="no">line {i}</p>' for i in range(600)))
     in_step("the pasted text")
     assert ann.js("Object.keys(c.editor.pageSetup())") == []
     ann.js("Array.from({ length: 64 }, (_, i) => c.editor.setBlockAttrAt(0, `x-host-${i}`, 'v', 11, 0)) && c.view.refresh()")
@@ -562,7 +562,7 @@ def everyone_gets_the_page_setup(ctx, server, _shots):
     ann.page.keyboard.press("ControlOrMeta+z")
     in_step("the text back")
     late = DomPage(ctx, server, doc, "Eve", 13)
-    late.page.evaluate("(async () => { window.wordgard = await import('/src/index.js'); })()")
+    late.page.evaluate("(async () => { window.treapwriter = await import('/src/index.js'); })()")
     wait_until(lambda: late.js(setup) == ann.js(setup), "the setup at one who came later")
     assert not ann.errors and not ben.errors and not late.errors, (ann.errors, ben.errors, late.errors)
 
@@ -580,9 +580,9 @@ def a_long_pasted_document_keeps_its_links(ctx, server, _shots):
     paste(ann, html)
     named = """(() => {
       const all = c.editor.blocks(0, c.editor.blockCount());
-      const keys = all.filter((b) => b.kind === 2).flatMap((b) => Object.keys(b.attrs ?? {}).filter((k) => k.startsWith('x-wg-at-')));
+      const keys = all.filter((b) => b.kind === 2).flatMap((b) => Object.keys(b.attrs ?? {}).filter((k) => k.startsWith('x-tpw-at-')));
       const links = all.flatMap((b) => b.spans.map((s) => s[3]?.link).filter(Boolean));
-      return links.filter((l) => keys.includes('x-wg-at-' + l.slice(1))).length;
+      return links.filter((l) => keys.includes('x-tpw-at-' + l.slice(1))).length;
     })()"""
     assert ann.js(named) == n, ann.js(named)
     wait_until(lambda: ben.js(named) == n, "the links and headings at Ben")
@@ -632,7 +632,7 @@ def going_back_to_a_version(ctx, server, _shots):
     })()"""
     was = ann.js(look)
     for at in (ann, ben):
-        at.page.evaluate("(async () => { const c = wgc.clients.get('c0'); window.first = await c.versions.save('First'); })()")
+        at.page.evaluate("(async () => { const c = tpwc.clients.get('c0'); window.first = await c.versions.save('First'); })()")
     # A word in each second section, another kind for some, and some gone with
     # their tables and notes.
     ann.js("""c.view.command((ctx) => {
@@ -646,12 +646,12 @@ def going_back_to_a_version(ctx, server, _shots):
         else if (i % 2) editor.applyEdit(b.pos + 2, b.pos + 4, 'changed', 11, ctx.now());
         else if (i % 4 === 0) editor.setBlockKind(b.pos, b.pos, 9, 11, ctx.now());
       }
-      editor.setBlockAttrAt(0, 'x-wg-page-size', 'A5', 11, ctx.now());
+      editor.setBlockAttrAt(0, 'x-tpw-page-size', 'A5', 11, ctx.now());
       return { anchor: 1 };
     })""")
     in_step("the changes")
     changed = ann.js(look)
-    back = "(async () => { const { versions } = wgc.clients.get('c0'); return (await versions.show(window.first)) && (await versions.restore()); })()"
+    back = "(async () => { const { versions } = tpwc.clients.get('c0'); return (await versions.show(window.first)) && (await versions.restore()); })()"
     assert ann.page.evaluate(back) is True
     in_step("the version")
     first_difference(ann.js(look), was, "the version")
@@ -698,7 +698,7 @@ def going_back_to_a_version(ctx, server, _shots):
 
     # From a few megabytes to others.
     fill = """(async (word) => {
-      const c = wgc.clients.get('c0');
+      const c = tpwc.clients.get('c0');
       const text = Array.from({ length: 24000 }, (_, i) => ({ kind: 0, depth: 0, attrs: {}, runs: [{ text: `${word} ${i} ` + `${word}${i % 91} `.repeat(16), marks: 0, attrs: {}, author: 11 }] }));
       c.view.command((ctx) => (ctx.editor.putBlocks(0, ctx.editor.blockCount(), { v: 1, blocks: text }, 11, ctx.now()), { anchor: 1 }));
       return c.versions.save(word);
@@ -720,7 +720,7 @@ def main():
     ap.add_argument("--shots", default=None)
     args = ap.parse_args()
     port = args.port or free_port()
-    data = tempfile.mkdtemp(prefix="wordgard-e2e-")
+    data = tempfile.mkdtemp(prefix="treapwriter-e2e-")
     # Each scenario with what the server stores its documents in, if anything.
     scenarios = [
         (typing_and_reconnects, data),

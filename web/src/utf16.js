@@ -1,6 +1,6 @@
 // Shared UTF-16 code-unit boundary helpers.
 //
-// All positions in the wordgard JS API (spec §5) are UTF-16 code units — the same
+// All positions in the treapwriter JS API (spec §5) are UTF-16 code units — the same
 // unit JS strings are already indexed in. The only thing we must guard against is
 // landing *inside* a surrogate pair (astral characters, e.g. most emoji), which would
 // split one visual character into two invalid halves.

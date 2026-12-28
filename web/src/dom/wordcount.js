@@ -124,8 +124,8 @@ export function formatCounts(doc, sel) {
 }
 
 const STYLE = `
-.wg-statusbar{display:flex;align-items:center;gap:12px;box-sizing:content-box;min-height:1.4em;padding:3px 12px;background:var(--wg-surface, #fff);border-top:1px solid var(--wg-border, #d0d7de);font:12px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--wg-text-muted, #57606a)}
-.wg-statusbar .wg-wordcount{font-variant-numeric:tabular-nums;unicode-bidi:plaintext}
+.tpw-statusbar{display:flex;align-items:center;gap:12px;box-sizing:content-box;min-height:1.4em;padding:3px 12px;background:var(--tpw-surface, #fff);border-top:1px solid var(--tpw-border, #d0d7de);font:12px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--tpw-text-muted, #57606a)}
+.tpw-statusbar .tpw-wordcount{font-variant-numeric:tabular-nums;unicode-bidi:plaintext}
 `;
 
 export class WordCount {
@@ -141,8 +141,8 @@ export class WordCount {
     this._docTimer = 0;
     this._selTimer = 0;
     this._restore = [];
-    el.classList.add('wg-wordcount');
-    ensureStyle(treeOf(el), 'wg-wordcount-style', STYLE);
+    el.classList.add('tpw-wordcount');
+    ensureStyle(treeOf(el), 'tpw-wordcount-style', STYLE);
   }
 
   attach(view) {
@@ -169,7 +169,7 @@ export class WordCount {
 
   destroy() {
     this.detach();
-    this.el.classList.remove('wg-wordcount', 'pending');
+    this.el.classList.remove('tpw-wordcount', 'pending');
     this.el.textContent = '';
   }
 

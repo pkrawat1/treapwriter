@@ -188,7 +188,7 @@ export class EditorView {
     // plugin.decorate()) map to {fill?, color?} style objects through this
     // registry instead (see registerDecorationStyle for the normalization).
     // The search-highlight plugin's class is pre-registered here.
-    this._decorationFills = { 'wg-search-match': { fill: 'rgba(255, 214, 51, 0.38)' } };
+    this._decorationFills = { 'tpw-search-match': { fill: 'rgba(255, 214, 51, 0.38)' } };
 
     this._bindEvents();
     this._onResize();
@@ -206,20 +206,20 @@ export class EditorView {
   // --- DOM setup -------------------------------------------------------------
 
   _buildDom() {
-    this.container.classList.add('wg-editor-root');
+    this.container.classList.add('tpw-editor-root');
     this.container.innerHTML = '';
 
     // Paint surface behind, transparent scroller in front: native scrollbar +
     // wheel handling stay the browser's, the canvas just repaints per frame
     // from heightMap geometry (spec §3, viewport-canvas topology).
     this.canvasEl = document.createElement('canvas');
-    this.canvasEl.className = 'wg-editor-canvas';
+    this.canvasEl.className = 'tpw-editor-canvas';
 
     this.scrollEl = document.createElement('div');
-    this.scrollEl.className = 'wg-editor-scroll';
+    this.scrollEl.className = 'tpw-editor-scroll';
 
     this.sizerEl = document.createElement('div');
-    this.sizerEl.className = 'wg-editor-sizer';
+    this.sizerEl.className = 'tpw-editor-sizer';
 
     // DOM layer for widget islands (tables/math/images — plugin `widgets`
     // capability): a plain sibling of the a11y mirror inside the scroller,
@@ -227,15 +227,15 @@ export class EditorView {
     // click-through to the canvas beneath it (see style.css); only a
     // mounted island's own root element captures pointer events.
     this.widgetLayer = document.createElement('div');
-    this.widgetLayer.className = 'wg-editor-widgets';
+    this.widgetLayer.className = 'tpw-editor-widgets';
 
     // Off-screen semantic mirror of the visible window (spec §6) — real
     // elements for AT, visually clipped to 1px.
     this.a11yEl = document.createElement('div');
-    this.a11yEl.className = 'wg-editor-a11y';
+    this.a11yEl.className = 'tpw-editor-a11y';
 
     this.inputEl = document.createElement('textarea');
-    this.inputEl.className = 'wg-editor-hidden-input';
+    this.inputEl.className = 'tpw-editor-hidden-input';
     this.inputEl.setAttribute('autocomplete', 'off');
     this.inputEl.setAttribute('autocapitalize', 'off');
     this.inputEl.setAttribute('autocorrect', 'off');
@@ -275,7 +275,7 @@ export class EditorView {
     const cssVar = (name, fallback) => (cs.getPropertyValue(name) || '').trim() || fallback;
     this._theme = {
       ...DEFAULT_THEME,
-      textPad: parseFloat(cssVar('--wg-text-pad', '10')) || 10,
+      textPad: parseFloat(cssVar('--tpw-text-pad', '10')) || 10,
       textColor: cssVar('--text', DEFAULT_THEME.textColor),
       dimColor: cssVar('--text-dim', DEFAULT_THEME.dimColor),
       accent: cssVar('--accent', DEFAULT_THEME.accent),
@@ -613,7 +613,7 @@ export class EditorView {
       }
       const { style } = layout;
 
-      // --- block chrome (parity with the DOM renderer's .wg-blk-* CSS) ---
+      // --- block chrome (parity with the DOM renderer's .tpw-blk-* CSS) ---
       if (entry.kind === TABLE || entry.kind === ROW) {
         ctx.globalAlpha = entry.kind === TABLE ? 0.6 : 0.4;
         ctx.fillStyle = entry.kind === TABLE ? this._theme.accent : this._theme.accentDim;
@@ -868,7 +868,7 @@ export class EditorView {
       // ring it, matching how a partial text selection isn't shown as fully
       // selected either.
       const range = this.islandCharRange(w.firstIdx, w.span);
-      w.inst.el.classList.toggle('wg-widget-selected', selFrom <= range.from && range.to <= selTo);
+      w.inst.el.classList.toggle('tpw-widget-selected', selFrom <= range.from && range.to <= selTo);
       // Re-anchor immediately: a brand-new mount/rebind had no DOM to read
       // during this paint's earlier measure pass (it used the `span *
       // lineHeight` estimate instead), so this corrects THIS frame's
@@ -1913,7 +1913,7 @@ export class EditorView {
   _onMouseDown(e) {
     // Islands own their own interactions (spec: table cell clicks, drag
     // handles, ...) — never start a canvas selection/drag from inside one.
-    if (e.button !== 0 || e.target === this.inputEl || e.target.closest?.('.wg-editor-widgets')) return;
+    if (e.button !== 0 || e.target === this.inputEl || e.target.closest?.('.tpw-editor-widgets')) return;
     e.preventDefault();
     this.inputEl.focus({ preventScroll: true });
     const pos = this._posFromXY(e.clientX, e.clientY);
@@ -1923,7 +1923,7 @@ export class EditorView {
     this._afterSelectionChange();
   }
 
-  // Deliberately does NOT check `.wg-editor-widgets` here (unlike mousedown/
+  // Deliberately does NOT check `.tpw-editor-widgets` here (unlike mousedown/
   // dblclick, which block a *new* interaction from starting inside an
   // island): once a canvas selection drag is already in progress, it must
   // keep tracking smoothly even while the cursor passes over island DOM —
@@ -1937,7 +1937,7 @@ export class EditorView {
   }
 
   _onDblClick(e) {
-    if (e.target.closest?.('.wg-editor-widgets')) return;
+    if (e.target.closest?.('.tpw-editor-widgets')) return;
     const pos = this._posFromXY(e.clientX, e.clientY);
     const line = this.editor.blockAt(pos);
     const lineStart = blockContentStart(this.editor, line);

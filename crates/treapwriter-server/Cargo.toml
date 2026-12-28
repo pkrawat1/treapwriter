@@ -1,0 +1,20 @@
+[package]
+name = "treapwriter-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebSocket collaboration server for treapwriter: hosts documents by id over treapwriter-core's CollabServer and serves the web demo."
+
+[dependencies]
+treapwriter-core = { path = "../treapwriter-core" }
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+tower-http = { version = "0.5", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+tokio-tungstenite = "0.24"
+proptest = "1"

@@ -1,14 +1,14 @@
 // The mock's native table ops, on the scenarios the wasm suite runs in
-// crates/wordgard-wasm/tests-node/native-table-ops.test.mjs, and
+// crates/treapwriter-wasm/tests-node/native-table-ops.test.mjs, and
 // nativeTableOp, which the DOM view's toolbar goes through.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor, MARKS, BLOCK_KINDS } from '../src/mock-editor.js';
+import { TpwEditor, MARKS, BLOCK_KINDS } from '../src/mock-editor.js';
 import { nativeTableOp } from '../src/table-native.js';
 
 // "x", a 2x2 table holding A1 B1 / A2 B2, then "y".
 function tableDoc() {
-  const ed = new WgEditor();
+  const ed = new TpwEditor();
   ed.load('x\n', 1);
   ed.insertTable(ed.len(), 2, 2, 1, 0);
   ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -103,7 +103,7 @@ test('deleting a table keeps its neighbours and undo brings it back', () => {
   assert.deepEqual(ed.blocks(0, ed.blockCount()).map((b) => b.kind), [BLOCK_KINDS.PARAGRAPH, BLOCK_KINDS.PARAGRAPH]);
   assertOneStep(ed, before);
 
-  const alone = new WgEditor();
+  const alone = new TpwEditor();
   alone.load('', 1);
   alone.insertTable(0, 1, 2, 1, 0);
   const was = shape(alone);

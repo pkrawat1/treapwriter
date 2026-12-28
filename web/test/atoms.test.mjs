@@ -2,7 +2,7 @@
 // host adds its own kind.
 import { test, describe, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { AtomRegistry } from '../src/dom/atoms.js';
 import { ModelIndex, atomOf, fetchRows, CODE, PARAGRAPH } from '../src/dom/model.js';
 import { createLeaf } from '../src/dom/render.js';
@@ -39,7 +39,7 @@ const poll = {
 };
 
 const load = (text) => {
-  const e = new WgEditor();
+  const e = new TpwEditor();
   e.load(text, 0);
   return e;
 };
@@ -57,7 +57,7 @@ describe('atoms', () => {
     assert.equal(el.nodeName, 'FIGURE');
     assert.equal(el.textContent, 'poll p1: Lunch \u{1F600}?');
     assert.deepEqual(el.attrs, {
-      contenteditable: 'false', 'data-wg-atom': 'poll', 'data-wg-len': '9', 'data-wg-text': 'Lunch \u{1F600}?',
+      contenteditable: 'false', 'data-tpw-atom': 'poll', 'data-tpw-len': '9', 'data-tpw-text': 'Lunch \u{1F600}?',
     });
   });
 
@@ -84,7 +84,7 @@ describe('atoms', () => {
     const [x, b, b2] = fetchRows(load('x\nb\nb'), 0, 3, undefined, bad);
     assert.equal(x.atom, null);
     const els = [b, b2].map((r) => createLeaf(doc, r, { doc, atoms: bad }).kids[0]);
-    assert.deepEqual(els.map((el) => [el.textContent, el.attrs['data-wg-len']]), [['b', '1'], ['b', '1']]);
+    assert.deepEqual(els.map((el) => [el.textContent, el.attrs['data-tpw-len']]), [['b', '1'], ['b', '1']]);
     assert.equal(error.mock.callCount(), 2, 'each failure is said once');
     error.mock.restore();
   });

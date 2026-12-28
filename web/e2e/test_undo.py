@@ -84,7 +84,7 @@ def an_edit_that_changes_nothing_does_not_shift_the_undo_selections(ed):
     a colour the text already has, a link rule that matches again or a redo
     with nothing to redo, though each can end a typing run."""
     def green():
-        ed.js("async () => (await import('/src/dom/formatting.js')).setStyle(wg.view, 'color', '#00aa00')")
+        ed.js("async () => (await import('/src/dom/formatting.js')).setStyle(tpw.view, 'color', '#00aa00')")
 
     def same_colour():
         r = ed.leaf('Bullets')
@@ -110,9 +110,9 @@ def an_edit_that_changes_nothing_does_not_shift_the_undo_selections(ed):
         ed.caret('Numbered', 0)
         ed.type('a')
         act()
-        records = ed.js('wg.view.history.done.length')
+        records = ed.js('tpw.view.history.done.length')
         presses = 0
-        while ed.js('wg.view.canUndo()'):
+        while ed.js('tpw.view.canUndo()'):
             ed.press('Mod+z')
             presses += 1
         eq(records, presses, act.__name__)
@@ -128,7 +128,7 @@ def buttons(ed):
 def a_fresh_page_has_nothing_to_undo(ed):
     ed.open()
     eq(buttons(ed), [False, False])
-    eq(ed.js('[wg.view.canUndo(), wg.view.canRedo()]'), [False, False])
+    eq(ed.js('[tpw.view.canUndo(), tpw.view.canRedo()]'), [False, False])
     before = ed.leaves()
     ed.caret('Type anywhere', 4)
     for _ in range(3):
@@ -169,20 +169,20 @@ def pressing_a_disabled_button_keeps_the_caret_in_the_text(ed):
 def nobody_can_undo_the_collab_pages_seed(ed):
     q = '?backend=mock' if ed.backend == 'mock' else ''
     ed.page.goto(f'{BASE}/dom-collab.html{q}')
-    ed.page.wait_for_function('window.wgc && window.wgc.ready && wgc.converged()', timeout=15000)
-    read = """() => [...wgc.clients.values()].map((c) => {
+    ed.page.wait_for_function('window.tpwc && window.tpwc.ready && tpwc.converged()', timeout=15000)
+    read = """() => [...tpwc.clients.values()].map((c) => {
       const e = c.editor;
       return e.blocks(0, e.blockCount()).map((b) => [b.kind, b.text, b.spans]);
     })"""
     before = ed.js(read)
     assert any(m for _, _, spans in before[0] for _, _, m, *_ in spans), 'the seed has a bold run'
     for client in ('alice', 'bob'):
-        ed.js("(id) => { const v = wgc.clients.get(id).view; v.focus(); v.setSelection(v.leaves[0].start, v.leaves[0].start); }", client)
+        ed.js("(id) => { const v = tpwc.clients.get(id).view; v.focus(); v.setSelection(v.leaves[0].start, v.leaves[0].start); }", client)
         for _ in range(4):
             ed.press('Mod+z')
     ed.page.wait_for_timeout(400)
     eq(ed.js(read), before)
-    eq(ed.js("wgc.converged()"), True)
+    eq(ed.js("tpwc.converged()"), True)
 
 
 @test
@@ -193,24 +193,24 @@ def undo_after_a_peer_deleted_later_typing_puts_the_caret_where_the_text_was(ed)
     q = '&'.join(x for x in ['backend=mock' if ed.backend == 'mock' else '', 'latency=30'] if x)
     p = ed.page
     p.goto(f'{BASE}/dom-collab.html?{q}')
-    p.wait_for_function('window.wgc && window.wgc.ready && wgc.converged()', timeout=15000)
+    p.wait_for_function('window.tpwc && window.tpwc.ready && tpwc.converged()', timeout=15000)
     leaf = """(a) => {
-      const r = wgc.clients.get(a.client).view.leaves.find((r) => r.text.includes(a.text));
+      const r = tpwc.clients.get(a.client).view.leaves.find((r) => r.text.includes(a.text));
       return r ? { start: r.start, len: r.len, text: r.text } : null;
     }"""
     end_of = lambda client, text: (lambda r: r['start'] + r['len'])(p.evaluate(leaf, {'client': client, 'text': text}))
-    place = "(a) => { const v = wgc.clients.get('alice').view; v.focus(); v.setSelection(a.pos, a.pos); }"
-    sel = "wgc.clients.get('alice').view.getSelection()"
+    place = "(a) => { const v = tpwc.clients.get('alice').view; v.focus(); v.setSelection(a.pos, a.pos); }"
+    sel = "tpwc.clients.get('alice').view.getSelection()"
 
     first_at = end_of('alice', 'Each ')
     p.evaluate(place, {'pos': first_at})
     p.keyboard.type('FIRST')
     p.evaluate(place, {'pos': end_of('alice', 'Move the')})
     p.keyboard.type('SECOND')
-    p.wait_for_function("wgc.converged() && wgc.clients.get('bob').view.leaves.some((r) => r.text.endsWith('SECOND'))", timeout=5000)
+    p.wait_for_function("tpwc.converged() && tpwc.clients.get('bob').view.leaves.some((r) => r.text.endsWith('SECOND'))", timeout=5000)
     third = p.evaluate(leaf, {'client': 'bob', 'text': 'SECOND'})
-    p.evaluate("(a) => wgc.edit('bob', a.from, a.to, '')", {'from': third['start'], 'to': third['start'] + third['len']})
-    p.wait_for_function("wgc.converged() && !wgc.clients.get('alice').view.leaves.some((r) => r.text.includes('SECOND'))", timeout=5000)
+    p.evaluate("(a) => tpwc.edit('bob', a.from, a.to, '')", {'from': third['start'], 'to': third['start'] + third['len']})
+    p.wait_for_function("tpwc.converged() && !tpwc.clients.get('alice').view.leaves.some((r) => r.text.includes('SECOND'))", timeout=5000)
 
     p.keyboard.press(f'{MOD}+z')
     assert not p.evaluate(leaf, {'client': 'alice', 'text': 'FIRST'}), 'the undo took FIRST'
@@ -222,7 +222,7 @@ def undo_after_a_peer_deleted_later_typing_puts_the_caret_where_the_text_was(ed)
     p.keyboard.press(f'{MOD}+z')
     p.keyboard.press(f'{MOD}+z')
     eq(p.evaluate(sel), {'anchor': first_at, 'head': first_at}, 'nothing older moved the caret')
-    p.wait_for_function('wgc.converged()', timeout=5000)
+    p.wait_for_function('tpwc.converged()', timeout=5000)
 
 
 @test
@@ -232,7 +232,7 @@ def undo_skips_a_hosts_untracked_edit_and_keeps_the_caret_on_its_text(ed):
     end = ed.caret('Type', None)
     ed.type(' xyz')
     # The host stamps the paragraph while the user is still in it.
-    ed.js("(a) => wg.view.applyUntracked((e) => { e.applyEdit(a.at, a.at, a.text, 0, Date.now()); })",
+    ed.js("(a) => tpw.view.applyUntracked((e) => { e.applyEdit(a.at, a.at, a.text, 0, Date.now()); })",
           {'at': r['start'], 'text': '\U0001F600[auto] '})
     eq(ed.leaf('\U0001F600[auto] Type')['text'], '\U0001F600[auto] ' + r['text'] + ' xyz')
     eq(ed.sel(), {'anchor': end + 13, 'head': end + 13}, 'the caret stayed after the typed text')
@@ -244,7 +244,7 @@ def undo_skips_a_hosts_untracked_edit_and_keeps_the_caret_on_its_text(ed):
     ed.press('Mod+z')
     eq(ed.leaf('\U0001F600[auto] Type')['text'], '\U0001F600[auto] ' + r['text'], 'the typing went, the stamp stayed')
     eq(ed.sel(), {'anchor': end + 9, 'head': end + 9}, 'the caret is where the typing began')
-    eq(ed.js('wg.view.canUndo()'), False)
+    eq(ed.js('tpw.view.canUndo()'), False)
     ed.press('Mod+Shift+z')
     eq(ed.leaf('\U0001F600[auto] Type')['text'], '\U0001F600[auto] ' + r['text'] + ' xyz!')
     eq(ed.sel(), {'anchor': end + 14, 'head': end + 14})
@@ -255,14 +255,14 @@ def an_untracked_edit_that_throws_is_still_shown(ed):
     ed.open()
     r = ed.leaf('Type')
     ed.caret('Type', 4)
-    ed.js("(() => { const was = wg.view.onChange; window.changes = 0; wg.view.onChange = (c) => { window.changes++; was(c); }; })()")
+    ed.js("(() => { const was = tpw.view.onChange; window.changes = 0; tpw.view.onChange = (c) => { window.changes++; was(c); }; })()")
     threw = ed.js("""(at) => {
       try {
-        wg.view.applyUntracked((e) => { e.applyEdit(at, at, 'HOST', 0, Date.now()); throw new Error('host'); });
+        tpw.view.applyUntracked((e) => { e.applyEdit(at, at, 'HOST', 0, Date.now()); throw new Error('host'); });
       } catch (err) { return err.message; }
     }""", ed.leaf('Bullets')['start'])
     eq(threw, 'host', 'the host hears of its own error')
-    eq(ed.js("wg.view.leaves.find((l) => l.text.startsWith('HOSTBullets')).el.textContent"), ed.leaf('HOSTBullets')['text'])
+    eq(ed.js("tpw.view.leaves.find((l) => l.text.startsWith('HOSTBullets')).el.textContent"), ed.leaf('HOSTBullets')['text'])
     eq(ed.js('window.changes'), 1)
     ed.type('Q')
     eq(ed.leaf('TypeQ')['text'], 'TypeQ' + r['text'][4:], 'the caret stayed on its text')

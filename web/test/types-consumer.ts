@@ -67,8 +67,8 @@ export async function start(parent: HTMLElement, saved: Snapshot): Promise<Edito
   const ir: IRBlock[] = [...htmlToIR('<p>x</p>'), { kind, inlines: [{ text: owner ?? '', marks: 1, attrs: { 'x-mention': 'u1' } }] }];
   console.log(irToHtml(ir), irToHtml(documentIR(ed.view.index)));
   importIR(ed.view, ir, { replace: true });
-  const { WgServer } = await loadCore();
-  console.log(new WgServer());
+  const { TpwServer } = await loadCore();
+  console.log(new TpwServer());
   ed.ui.find?.open({ replace: true });
   if (await ed.ui.versions?.show(1)) {
     await ed.ui.versions?.compare('before');

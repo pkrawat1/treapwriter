@@ -28,7 +28,7 @@ def by_a_peer(ed):
       const at = p.blocks(0, p.blockCount()).find((b) => b.text === 'line 38').pos;
       p.applyEdit(at, at, 'one\\u2028two\\u2028', 7, 1);
     }""")
-    ed.js('wg.view.applyRemote(batch, false)')
+    ed.js('tpw.view.applyRemote(batch, false)')
 
 
 EDITS = {
@@ -41,11 +41,11 @@ EDITS = {
 
 # What changes height on its own, a while after the edit.
 LATER = {
-    'a bar below grows': "document.querySelector('.wg-statusbar').style.height = '80px'",
-    'a bar above grows': "document.querySelector('.wg-fmt-row').style.height = '120px'",
+    'a bar below grows': "document.querySelector('.tpw-statusbar').style.height = '80px'",
+    'a bar above grows': "document.querySelector('.tpw-fmt-row').style.height = '120px'",
     'a font arrives': "document.head.append(Object.assign(document.createElement('style'), { textContent: '#editor { line-height: 2.1 }' }))",
     'a picture above it arrives': """(() => {
-      const p = wg.view.leaves.find((r) => r.text === 'line 30').el;
+      const p = tpw.view.leaves.find((r) => r.text === 'line 30').el;
       p.style.paddingTop = '90px';
     })()""",
 }
@@ -57,13 +57,13 @@ def start(ed, windowed=False, css=''):
     if css:
         ed.page.add_style_tag(content=css)
     if windowed:
-        ed.js('wg.view.virtualizeAbove = 50')
+        ed.js('tpw.view.virtualizeAbove = 50')
     load(ed, LINES)
     ed.caret('line 40', None)
     settle(ed)
     ed.js("""(() => {
       const s = document.getElementById('scroller');
-      const v = wg.view;
+      const v = tpw.view;
       const r = v.leaves.find((r) => r.text === 'line 40').el.getBoundingClientRect();
       s.scrollTop += r.bottom - s.getBoundingClientRect().bottom + 4;
     })()""")
@@ -123,7 +123,7 @@ def a_smaller_window_keeps_the_caret_in_sight(ed):
             out['height', bool(css), windowed] = round(hidden_by(ed))
             # Narrower, the lines above it take up more room.
             load(ed, '\n'.join('a long line ' * 12 for _ in range(90)))
-            ed.js('wg.view.setSelection(wg.view.leaves[30].start)')
+            ed.js('tpw.view.setSelection(tpw.view.leaves[30].start)')
             ed.page.set_viewport_size({'width': 420, 'height': 700})
             settle(ed, 300)
             out['width', bool(css), windowed] = round(hidden_by(ed))
@@ -172,7 +172,7 @@ def a_change_above_the_window_leaves_the_line_with_the_caret_in_place(ed):
             settle(ed)
             y = caret(ed)['top']
             peer(ed, "(p) => { const at = p.blocks(3, 4)[0].pos; p.applyEdit(at, at, '%s', 7, 1); }" % text)
-            ed.js('wg.view.applyRemote(batch, false)')
+            ed.js('tpw.view.applyRemote(batch, false)')
             settle(ed)
             assert abs(caret(ed)['top'] - y) < 2, (windowed, text, caret(ed)['top'], y)
 
@@ -186,8 +186,8 @@ def a_host_may_scroll_away_right_after_it_put_the_caret_somewhere(ed):
           const b = document.getElementById('find-btn');
           b.addEventListener('click', (e) => {
             e.stopImmediatePropagation();
-            wg.view.focus();
-            wg.view.setSelection(wg.view.leaves[0].start);
+            tpw.view.focus();
+            tpw.view.setSelection(tpw.view.leaves[0].start);
             document.getElementById('scroller').scrollTop = 900;
           }, { capture: true });
         })()""")
@@ -200,11 +200,11 @@ def a_host_may_scroll_away_right_after_it_put_the_caret_somewhere(ed):
 def a_document_that_comes_into_a_blank_page_is_read_from_its_top(ed):
     # A file that is opened, or a shared document that arrives after the page.
     ed.open()
-    ed.js("wg.editor.load('', 0); wg.view.refresh(); wg.view.focus()")
+    ed.js("tpw.editor.load('', 0); tpw.view.refresh(); tpw.view.focus()")
     ed.caret('', 0)
     settle(ed)
-    ed.js("""wg.view.applyUntracked((e) => {
-      const at = wg.view.leaves[0].start;
+    ed.js("""tpw.view.applyUntracked((e) => {
+      const at = tpw.view.leaves[0].start;
       e.applyEdit(at, at, Array.from({ length: 150 }, (_, n) => `Line ${n}`).join('\\n'), 2, 1);
     })""")
     settle(ed)
@@ -223,7 +223,7 @@ def and_so_it_does_on_a_busy_page(ed):
 
 def typing_into_a_scroll(ed, busy=False):
     out = {}
-    for smooth in ('', '.wg-scroller{scroll-behavior:smooth}'):
+    for smooth in ('', '.tpw-scroller{scroll-behavior:smooth}'):
         for windowed in (False, True):
             for name in ('PageDown', 'PageUp', 'wheel down', 'wheel up'):
                 start(ed, windowed, smooth)

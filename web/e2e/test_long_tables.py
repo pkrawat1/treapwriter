@@ -10,10 +10,10 @@ SETUP = r"""() => {
   const paste = (type, text) => {
     const dt = new DataTransfer();
     dt.setData(type, text);
-    wg.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    tpw.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   };
   const find = () => {
-    const { editor } = wg;
+    const { editor } = tpw;
     for (const b of editor.blocks(0, Math.min(10, editor.blockCount()))) {
       const grid = editor.tableAt(b.pos);
       if (grid) return grid;
@@ -22,11 +22,11 @@ SETUP = r"""() => {
   };
   // A document with one such table, and the caret in the cell given.
   const table = (rows, cols, r = 0, c = 0, more = '') => {
-    wg.editor.load('', 0);
-    wg.view.refresh();
-    wg.view.setMode('edit');
-    wg.view.focus();
-    wg.view.setSelection(wg.view.index.firstLeaf().start);
+    tpw.editor.load('', 0);
+    tpw.view.refresh();
+    tpw.view.setMode('edit');
+    tpw.view.focus();
+    tpw.view.setSelection(tpw.view.index.firstLeaf().start);
     paste('text/html', html(rows, cols, more));
     caret(r, c);
   };
@@ -34,8 +34,8 @@ SETUP = r"""() => {
     const grid = find();
     return grid.cells.find((x) => x.row === r && x.col === c);
   };
-  const caret = (r, c) => wg.view.setSelection(cell(r, c).pos);
-  const letter = () => wg.view.root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'q', bubbles: true, cancelable: true }));
+  const caret = (r, c) => tpw.view.setSelection(cell(r, c).pos);
+  const letter = () => tpw.view.root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'q', bubbles: true, cancelable: true }));
   const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
   window.Long = { html, paste, find, table, cell, caret, letter, frame };
 }"""
@@ -54,13 +54,13 @@ def work_on_many_rows_takes_as_long_for_each_as_on_a_few(ed):
       const tabs = (rows) => Array.from({ length: rows }, (_, r) => `a${r}\tb${r}\tc${r}`).join('\n');
       const merged = (rows) => `<table>${Array.from({ length: rows }, (_, r) => (r % 2 ? '<tr><td>c</td></tr>'
         : '<tr><td rowspan="2">a</td><td>b</td></tr>')).join('')}</table>`;
-      const select = (r) => wg.view.cells.select(Long.cell(1, 0).pos, Long.cell(r, 1).pos);
+      const select = (r) => tpw.view.cells.select(Long.cell(1, 0).pos, Long.cell(r, 1).pos);
       const steps = {
         'paste text': [() => Long.table(2, 2), (n) => Long.paste('text/plain', tabs(n))],
         'paste merged cells': [() => Long.table(2, 2), (n) => Long.paste('text/html', merged(n))],
         'paste over merged cells': [(n) => { Long.table(2, 2); Long.paste('text/html', merged(n)); Long.caret(0, 0); }, (n) => Long.paste('text/plain', tabs(n))],
-        'delete rows': [(n) => { Long.table(n, 3); select(n - 2); }, () => wg.view.tableOp('deleteRow')],
-        'empty cells': [(n) => { Long.table(n, 3); select(n - 2); }, () => wg.view.root.dispatchEvent(
+        'delete rows': [(n) => { Long.table(n, 3); select(n - 2); }, () => tpw.view.tableOp('deleteRow')],
+        'empty cells': [(n) => { Long.table(n, 3); select(n - 2); }, () => tpw.view.root.dispatchEvent(
           new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }))],
       };
       const out = {};
@@ -69,11 +69,11 @@ def work_on_many_rows_takes_as_long_for_each_as_on_a_few(ed):
           let best = Infinity;
           for (let i = 0; i < 3; i++) {
             before(n);
-            const was = wg.editor.docHash();
+            const was = tpw.editor.docHash();
             const t = performance.now();
             step(n);
             best = Math.min(best, performance.now() - t);
-            if (wg.editor.docHash() === was) throw new Error(`${what} did nothing`);
+            if (tpw.editor.docHash() === was) throw new Error(`${what} did nothing`);
           }
           return +best.toFixed(1);
         });
@@ -93,7 +93,7 @@ def a_letter_in_a_long_table_reads_and_draws_its_line_only(ed):
     out = ed.js(r"""(rows) => {
       Long.table(rows, 4, rows >> 1, 2);
       Long.letter();
-      const { editor, root } = wg.view;
+      const { editor, root } = tpw.view;
       let read = 0;
       const { blocks, tableAt } = editor;
       editor.blocks = function (a, b) { read += b - a; return blocks.call(this, a, b); };
@@ -130,7 +130,7 @@ def a_letter_in_a_table_that_scrolls_sideways_shows_at_once(ed):
         }
         out.push(Math.round(best));
       }
-      return { out, wide: Boolean(document.querySelector('.wg-table-wide')) };
+      return { out, wide: Boolean(document.querySelector('.tpw-table-wide')) };
     }""")
     assert out['wide'], out
     few, many = out['out']
@@ -141,7 +141,7 @@ def a_letter_in_a_table_that_scrolls_sideways_shows_at_once(ed):
 def a_line_drawn_by_itself_is_what_drawing_all_makes_of_it(ed):
     ready(ed)
     out = ed.js(r"""() => {
-      const { editor, view } = wg;
+      const { editor, view } = tpw;
       let seed = 7;
       const pick = (n) => (seed = (seed * 48271) % 2147483647) % n;
       let html = '<h2>Head <a href="https://a.example/">link</a></h2><ul><li>one</li><li>two <b>bold</b></li></ul><ol><li>x</li></ol>'
@@ -189,7 +189,7 @@ def a_line_drawn_by_itself_is_what_drawing_all_makes_of_it(ed):
 def rows_and_columns_that_do_not_fit_are_told_of(ed):
     ready(ed)
     ed.js("() => { Long.table(2, 60, 1, 58); Long.paste('text/plain', 'a\\tb\\tc\\td\\te\\tf\\tg\\nh\\ti\\tj\\tk\\tl\\tm\\tn'); }")
-    said = "[...document.querySelectorAll('.wg-toast')].filter((t) => !t.hidden).map((t) => t.textContent)"
+    said = "[...document.querySelectorAll('.tpw-toast')].filter((t) => !t.hidden).map((t) => t.textContent)"
     eq(ed.js(said), ['The table is full. Columns left out: 2. Paste below the table to keep them all.'])
     eq(ed.js("(() => { const g = Long.find(); return [g.rows.length, g.width]; })()"), [3, 63])
 
@@ -199,15 +199,15 @@ def a_table_too_long_to_type_in_comes_in_as_several(ed):
     ready(ed)
     ed.js("() => Long.table(4500, 3)")
     out = ed.js("""() => {
-      const { editor } = wg;
+      const { editor } = tpw;
       const all = editor.blocks(0, editor.blockCount());
       const sizes = [];
       for (const b of all) if (b.depth === 0) { const g = editor.tableAt(b.pos); if (g) sizes.push(g.rows.length); }
       return { sizes, words: all.filter((b) => b.kind === 0 && /^r\\d+c\\d$/.test(b.text ?? '')).length };
     }""")
     eq(out, {'sizes': [2000, 2000, 500], 'words': 13500})
-    ed.js("() => wg.view.undo()")
-    eq(ed.js("() => wg.editor.blockCount()"), 1)
+    ed.js("() => tpw.view.undo()")
+    eq(ed.js("() => tpw.editor.blockCount()"), 1)
 
 
 if __name__ == '__main__':

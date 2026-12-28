@@ -47,8 +47,8 @@ function tablePos(ed) {
   throw new Error('no table');
 }
 
-function setup(WgEditor, suggest = null) {
-  const ed = new WgEditor();
+function setup(TpwEditor, suggest = null) {
+  const ed = new TpwEditor();
   ed.load(ed.blockModel === 'newline' ? 'x\n' : 'x', 1);
   ed.insertTable(ed.len(), 3, 3, 1, 0);
   const g = ed.tableAt(tablePos(ed));
@@ -76,9 +76,9 @@ function setup(WgEditor, suggest = null) {
   return { ed, view, texts, index };
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`[${name}] a grid pasted at a caret fills from that cell and grows the table`, () => {
-    const { ed, view, texts } = setup(WgEditor);
+    const { ed, view, texts } = setup(TpwEditor);
     const g = ed.tableAt(tablePos(ed));
     view.sel = { anchor: cellAtSlot(g, 1, 2).pos, head: cellAtSlot(g, 1, 2).pos };
     assert.equal(pasteIntoCells(view, plainTextToIR('1\t2\n3\t4')), true);
@@ -89,7 +89,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`[${name}] text without tabs at a caret is left to the inline paste`, () => {
-    const { ed, view } = setup(WgEditor);
+    const { ed, view } = setup(TpwEditor);
     const g = ed.tableAt(tablePos(ed));
     view.sel = { anchor: cellAtSlot(g, 0, 0).pos, head: cellAtSlot(g, 0, 0).pos };
     assert.equal(pasteIntoCells(view, plainTextToIR('one\ntwo')), false);
@@ -97,7 +97,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`[${name}] one value over a cell selection fills every selected cell`, () => {
-    const { ed, view, texts, index } = setup(WgEditor);
+    const { ed, view, texts, index } = setup(TpwEditor);
     const g = ed.tableAt(tablePos(ed));
     const rect = cellRect(g, cellAtSlot(g, 0, 0), cellAtSlot(g, 1, 1));
     view.cells.state = () => ({ grid: g, rect, cells: cellsInRect(g, rect), a: cellAtSlot(g, 0, 0), h: cellAtSlot(g, 1, 1) });
@@ -133,9 +133,9 @@ function layout({ ed, index }) {
   }));
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`[${name}] a clip repeats over a larger selection`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     selectRect(s.ed, s.view, 0, 0, 2, 2);
     pasteIntoCells(s.view, plainTextToIR('1\t2\n3\t4'));
     assert.deepEqual(s.texts(), [['1', '2', '1'], ['3', '4', '3'], ['1', '2', '1']]);
@@ -144,14 +144,14 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`[${name}] a clip larger than the selection one way repeats the other way`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     selectRect(s.ed, s.view, 0, 0, 1, 0);
     pasteIntoCells(s.view, plainTextToIR('1\t2'));
     assert.deepEqual(s.texts(), [['1', '2', 'A3'], ['1', '2', 'B3'], ['C1', 'C2', 'C3']]);
   });
 
   test(`[${name}] in suggest mode the rows and columns a paste adds are suggested with its text`, () => {
-    const s = setup(WgEditor, { author: 1, time: 5 });
+    const s = setup(TpwEditor, { author: 1, time: 5 });
     const before = [s.texts(), s.ed.blockCount(), s.ed.len()];
     caretIn(s.ed, s.view, 2, 2);
     pasteIntoCells(s.view, T([['1', '2'], ['3', '4'], ['5', '6']]));
@@ -164,7 +164,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`[${name}] rich text over a cell selection fills each cell with all of it`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     selectRect(s.ed, s.view, 0, 0, 0, 1);
     pasteIntoCells(s.view, parseClipboardHtml('<h2>h</h2><p>p</p>'));
     const g = s.ed.tableAt(tablePos(s.ed));
@@ -181,7 +181,7 @@ const core = backends.find((b) => b.name === 'wasm');
 const merged = { skip: !core && 'wasm build missing' };
 
 test('[wasm] merged cells under a pasted grid split, so no value is lost', merged, () => {
-  const s = setup(core.WgEditor);
+  const s = setup(core.TpwEditor);
   s.ed.tableMergeCells(tablePos(s.ed), 0, 0, 0, 1, 1, 0);
   caretIn(s.ed, s.view, 0, 0);
   pasteIntoCells(s.view, T([['p', 'q', 'r'], ['s', 't', 'u']]));
@@ -192,7 +192,7 @@ test('[wasm] merged cells under a pasted grid split, so no value is lost', merge
 });
 
 test('[wasm] a merged cell crossing the edge of the paste splits and keeps its text', merged, () => {
-  const s = setup(core.WgEditor);
+  const s = setup(core.TpwEditor);
   s.ed.tableMergeCells(tablePos(s.ed), 0, 1, 2, 1, 1, 0);
   caretIn(s.ed, s.view, 1, 0);
   pasteIntoCells(s.view, T([['p', 'q']]));
@@ -203,21 +203,21 @@ test('[wasm] a merged cell crossing the edge of the paste splits and keeps its t
 });
 
 test('[wasm] source spans are kept, clipped at the edge of the selection', merged, () => {
-  const s = setup(core.WgEditor);
+  const s = setup(core.TpwEditor);
   caretIn(s.ed, s.view, 0, 0);
   const clip = T([['<td colspan="2">wide</td>'], ['a', '<td rowspan="2">tall</td>'], ['b']]);
   pasteIntoCells(s.view, clip);
   assert.deepEqual(layout(s), [['wide:1x2', 'A3'], ['a', 'tall:2x1', 'B3'], ['b', 'C3']]);
   assert.ok(s.ed.tablesValid());
 
-  const r = setup(core.WgEditor);
+  const r = setup(core.TpwEditor);
   selectRect(r.ed, r.view, 0, 0, 1, 2);
   pasteIntoCells(r.view, T([['<td colspan="2">w</td>']]));
   assert.deepEqual(layout(r), [['w:1x2', 'w'], ['w:1x2', 'w'], ['C1', 'C2', 'C3']]);
 });
 
 test('[wasm] an empty source cell empties a formatted target cell', merged, () => {
-  const s = setup(core.WgEditor);
+  const s = setup(core.TpwEditor);
   const c = cellAtSlot(s.ed.tableAt(tablePos(s.ed)), 0, 1);
   s.ed.setBlockKind(c.pos, c.pos, 9, 1, 0);
   caretIn(s.ed, s.view, 0, 0);
@@ -236,7 +236,7 @@ test('a remote change keeps the cell-selection flag on history records', () => {
 
 test('[wasm] in suggest mode a paste says when it splits cells, and leaves its own apart', merged, () => {
   const said = [];
-  const s = setup(core.WgEditor, { author: 1, time: 5, unmarked: (what) => said.push(what) });
+  const s = setup(core.TpwEditor, { author: 1, time: 5, unmarked: (what) => said.push(what) });
   caretIn(s.ed, s.view, 1, 0);
   pasteIntoCells(s.view, T([['<td colspan="2">x</td>'], ['1', '2']]));
   assert.deepEqual([layout(s)[1].length, said], [3, []]);

@@ -41,8 +41,8 @@ class NoteUi {
     if (!notify) this.toast = new Toast(host, (message) => view.announce(message, { key: 'note' }));
     this.notify = notify ?? ((message) => this.toast.show(message));
     this.el = this.doc.createElement('div');
-    this.el.className = 'wg-note-pop';
-    this.el.id = `wg-note-pop-${++made}`;
+    this.el.className = 'tpw-note-pop';
+    this.el.id = `tpw-note-pop-${++made}`;
     this.el.setAttribute('role', 'tooltip');
     this.el.hidden = true;
     host.append(this.el);
@@ -53,7 +53,7 @@ class NoteUi {
     this._abort = new AbortController();
     const { signal } = this._abort;
     const { root } = view;
-    const over = (e) => (e.target.closest?.('.wg-noteref') ?? null);
+    const over = (e) => (e.target.closest?.('.tpw-noteref') ?? null);
     root.addEventListener('pointerover', (e) => {
       if (e.pointerType === 'touch') return;
       const ref = over(e);
@@ -98,7 +98,7 @@ class NoteUi {
     const ref = at && at.pos + 1 === head ? elementOf(view, at) : null;
     if (!ref) {
       this.away = null;
-      if (!this.doc.activeElement?.matches?.('.wg-noteref')) this.hide();
+      if (!this.doc.activeElement?.matches?.('.tpw-noteref')) this.hide();
     } else if (this.away !== at.id) {
       const news = this.ref?.dataset.note !== at.id;
       this._show(ref);

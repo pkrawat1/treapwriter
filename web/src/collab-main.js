@@ -61,7 +61,7 @@ function formatEvent(ev) {
 }
 
 async function main() {
-  const { WgEditor, WgServer, name: backendName } = await loadBackend();
+  const { TpwEditor, TpwServer, name: backendName } = await loadBackend();
   els.backendBadge.textContent = `backend: ${backendName}`;
   els.backendBadge.classList.add(backendName);
 
@@ -79,9 +79,9 @@ async function main() {
     chip.style.color = '#111';
   }
 
-  const shadow = new WgEditor();
+  const shadow = new TpwEditor();
   shadow.load(SEED_TEXT, 0);
-  const hub = new Hub(WgServer, { shadow });
+  const hub = new Hub(TpwServer, { shadow });
   hub.onEvent = (ev) => logEvent(ev);
 
   const sides = {};
@@ -112,8 +112,8 @@ async function main() {
     return { editor, view, authorId, botTimer: null, offline: false };
   }
 
-  sides.alice = makeSide('alice', 1, new WgEditor());
-  sides.bob = makeSide('bob', 2, new WgEditor());
+  sides.alice = makeSide('alice', 1, new TpwEditor());
+  sides.bob = makeSide('bob', 2, new TpwEditor());
   updateStatus();
 
   for (const clientId of Object.keys(sides)) {
@@ -192,6 +192,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('[wordgard] collab demo failed to start:', err);
+  console.error('[treapwriter] collab demo failed to start:', err);
   document.body.innerHTML = `<pre style="color:#e5534b;padding:20px">Failed to start: ${String(err?.stack ?? err)}</pre>`;
 });

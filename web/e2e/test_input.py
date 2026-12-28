@@ -16,15 +16,15 @@ def doc(ed, lines):
     """Replaces the document with `lines` ([kind, text])."""
     ed.open()
     ed.js("""(lines) => {
-      const e = wg.editor;
+      const e = tpw.editor;
       e.load(lines.map((l) => l[1]).join('\\n'), 0);
-      const leaves = wg.view.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf);
+      const leaves = tpw.view.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf);
       lines.forEach(([kind], i) => {
         if (kind) e.setBlockKind(leaves[i].start, leaves[i].start, kind, 0, 0);
       });
-      wg.view.refresh();
-      wg.view.focus();
-      wg.view.setCaret(leaves[0].start);
+      tpw.view.refresh();
+      tpw.view.focus();
+      tpw.view.setCaret(leaves[0].start);
     }""", lines)
     return ed
 
@@ -32,7 +32,7 @@ def doc(ed, lines):
 def runs(ed, n):
     """[text, marks, valued marks] runs of leaf n."""
     return ed.js("""(n) => {
-      const r = wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf)[n];
+      const r = tpw.view.index.rowsBetween(0, tpw.editor.blockCount()).filter((r) => r.leaf)[n];
       const out = [];
       let pos = 0;
       for (const [len, , marks, a] of r.spans) {
@@ -45,7 +45,7 @@ def runs(ed, n):
 
 
 def indents(ed):
-    return ed.js("wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf).map((r) => r.attrs.indent ?? null)")
+    return ed.js("tpw.view.index.rowsBetween(0, tpw.editor.blockCount()).filter((r) => r.leaf).map((r) => r.attrs.indent ?? null)")
 
 
 @test
@@ -89,7 +89,7 @@ def enter_splits_and_keeps_kind(ed):
     eq(a['kind'], 9)
     eq(b['kind'], 9, 'the new block takes the caret block kind (bullet)')
     eq(ed.js("document.querySelectorAll('#editor ul > li').length"), 3)
-    ed.caret('Wordgard', None)
+    ed.caret('Treapwriter', None)
     ed.press('Enter')
     ed.type('after title')
     eq(ed.leaf('after title')['kind'], 0, 'Enter at the end of a heading starts a paragraph')
@@ -306,8 +306,8 @@ def fresh(ed, lines, table_after=None):
     puts a 2x2 table a1 b1 / a2 b2 after that line."""
     ed.open()
     ed.js("""async ({ lines, after }) => {
-      const e = wg.editor;
-      const v = wg.view;
+      const e = tpw.editor;
+      const v = tpw.view;
       const { insertTableAt, insertText } = await import('./src/dom/commands.js');
       const { SAMPLE_IMAGE_LINE } = await import('./src/plugins/image-widget.js');
       const ctx = { editor: e, index: v.index, author: 0, now: () => 0 };
@@ -335,7 +335,7 @@ def fresh(ed, lines, table_after=None):
 
 def doc_state(ed):
     """Every entry with its attributes and formatting: what undo must restore."""
-    return ed.js("""wg.view.index.rowsBetween(0, wg.editor.blockCount())
+    return ed.js("""tpw.view.index.rowsBetween(0, tpw.editor.blockCount())
       .map((r) => [r.kind, r.depth, r.text, r.attrs, r.spans])""")
 
 
@@ -354,8 +354,8 @@ def click_select(ed, a, a_off, b, b_off):
     """Selects with a click and a Shift+click at two text positions."""
     def click(text, off, **kw):
         x, y = ed.js("""([text, off]) => {
-          const r = wg.view.leaves.find((x) => x.text.startsWith(text));
-          const p = wg.view.posToDom(r.start + off);
+          const r = tpw.view.leaves.find((x) => x.text.startsWith(text));
+          const p = tpw.view.posToDom(r.start + off);
           const range = document.createRange();
           range.setStart(p.node, p.offset);
           range.collapse(true);
@@ -384,7 +384,7 @@ def editing_across_an_image_edge_keeps_the_image(ed):
     ed.press('Backspace')
     eq(short(ed), ['top', 'IMAGE', 'ter', '$$x^2$$', 'end'])
     eq(ed.leaf('ter')['kind'], 2)
-    eq(ed.js("document.querySelectorAll('#editor img.wg-image').length"), 1, 'the image still renders')
+    eq(ed.js("document.querySelectorAll('#editor img.tpw-image').length"), 1, 'the image still renders')
     eq(ed.sel()['head'], ed.leaf('ter')['start'])
     undoes(ed, before)
     ed.select(img['start'] + img['len'], after['start'] + 2)
@@ -412,7 +412,7 @@ def editing_across_an_image_edge_keeps_the_image(ed):
 def enter_with_an_image_selected_keeps_it(ed):
     fresh(ed, [[0, 'top'], [0, 'IMAGE'], [0, 'end']])
     before = doc_state(ed)
-    ed.page.click('#editor img.wg-image')
+    ed.page.click('#editor img.tpw-image')
     ed.press('Enter')
     eq(short(ed), ['top', 'IMAGE', '', 'end'])
     ed.type('caption')
@@ -665,10 +665,10 @@ def anything_after_an_autoformat_makes_backspace_plain(ed):
 
     def bold():
         ed.js("""(() => {
-          const r = wg.view.leaves[1];
-          wg.editor.applyEdit(r.start, r.start + r.len, '', 1, 0);
-          wg.view.refresh();
-          wg.view.setCaret(wg.view.leaves[1].start);
+          const r = tpw.view.leaves[1];
+          tpw.editor.applyEdit(r.start, r.start + r.len, '', 1, 0);
+          tpw.view.refresh();
+          tpw.view.setCaret(tpw.view.leaves[1].start);
         })()""")
         ed.type('**b**')
         eq(ed.texts(), ['top', 'b'])
@@ -704,7 +704,7 @@ def target_input(ed, text, off, kind, data, a, b):
     with `text`, sent with the caret `off` into that line."""
     ed.caret(text, off)
     return ed.js("""(q) => {
-      const row = wg.view.leaves.find((r) => r.text.startsWith(q.text));
+      const row = tpw.view.leaves.find((r) => r.text.startsWith(q.text));
       const t = row.el.firstChild;
       const range = new StaticRange({ startContainer: t, startOffset: q.a, endContainer: t, endOffset: q.b });
       const ev = new InputEvent('beforeinput', { inputType: q.kind, data: q.data, targetRanges: [range], bubbles: true, cancelable: true });
@@ -783,7 +783,7 @@ def typing_over_lines_selected_to_a_lines_end_leaves_the_line_below_alone(ed):
     # The same named range in every browser.
     ed.select(ed.leaf('one')['start'] + 2, ed.leaf('two')['start'] + 3)
     eq(ed.js("""(() => {
-      const [one, , three] = wg.view.leaves;
+      const [one, , three] = tpw.view.leaves;
       const root = three.el.parentNode;
       const range = new StaticRange({ startContainer: one.el.firstChild, startOffset: 2, endContainer: root, endOffset: [...root.childNodes].indexOf(three.el) });
       const ev = new InputEvent('beforeinput', { inputType: 'insertText', data: 'c', targetRanges: [range], bubbles: true, cancelable: true });
@@ -831,10 +831,10 @@ def backspace_takes_a_joined_emoji_whole_and_a_vowel_sign_alone(ed):
     n = end['len']
     for text, left in [('\U0001F469\u200d\U0001F469\u200d\U0001F467', ''), ('1\ufe0f\u20e3', ''), ('\u0928\u093f', '\u0928')]:
         ed.js("""([p, text]) => {
-          const l = wg.view.index.lastLeaf();
-          wg.editor.applyEdit(p, l.start + l.len, text, 1, 0, 0);
-          wg.view.refresh();
-          wg.view.setCaret(p + text.length);
+          const l = tpw.view.index.lastLeaf();
+          tpw.editor.applyEdit(p, l.start + l.len, text, 1, 0, 0);
+          tpw.view.refresh();
+          tpw.view.setCaret(p + text.length);
         }""", [end['start'] + n, text])
         ed.press('Backspace')
         eq(ed.texts()[-1][n:], left, ascii(text))

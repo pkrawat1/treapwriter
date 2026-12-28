@@ -6,20 +6,20 @@ import { createRequire } from 'node:module';
 import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows } from '../src/dom/model.js';
 import { WholeAtoms } from '../src/dom/whole-atoms.js';
-import { WgServer as MockServer } from '../src/mock-editor.js';
+import { TpwServer as MockServer } from '../src/mock-editor.js';
 
 const serverOf = (name) => (name === 'mock' ? MockServer
-  : createRequire(import.meta.url)('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js').WgServer);
+  : createRequire(import.meta.url)('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js').TpwServer);
 
 const [A, B] = ['a', 'b'].map((x) => `![${x}](https://x.test/${x}.png)`);
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   // People with the parts of a view that WholeAtoms uses.
   function room(text, n = 2) {
     const server = new (serverOf(name))();
     let time = 0;
     const people = Array.from({ length: n }, (_, i) => {
-      const editor = new WgEditor();
+      const editor = new TpwEditor();
       editor.load(text, 0);
       editor.setUndoCoalesceMs?.(0);
       const index = new ModelIndex(editor);

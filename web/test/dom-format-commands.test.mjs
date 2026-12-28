@@ -13,8 +13,8 @@ const BULLET = 9;
 const ORDERED = 10;
 const TASK = 14;
 
-function setup(WgEditor, text) {
-  const editor = new WgEditor();
+function setup(TpwEditor, text) {
+  const editor = new TpwEditor();
   editor.load(text, 0);
   const index = new ModelIndex(editor);
   const ctx = { editor, index, author: 1, now: () => 0 };
@@ -24,9 +24,9 @@ function setup(WgEditor, text) {
   return { editor, index, ctx, leaves, at, attrs };
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`${name}: rows carry block attrs and runs carry valued marks`, () => {
-    const s = setup(WgEditor, 'hello world');
+    const s = setup(TpwEditor, 'hello world');
     s.editor.setMarkAttr(s.at(0, 0), s.at(0, 5), 'color', 'red', 1, 0);
     s.editor.setBlockAttr(s.at(0), s.at(0), 'align', 'center', 1, 0);
     const row = s.leaves()[0];
@@ -43,7 +43,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: list toggles convert both ways and drop the task state`, () => {
-    const s = setup(WgEditor, 'one\ntwo\nthree');
+    const s = setup(TpwEditor, 'one\ntwo\nthree');
     assert.ok(toggleList(s.ctx, s.at(0), s.at(1, 2), BULLET));
     assert.deepEqual(s.leaves().map((r) => r.kind), [BULLET, BULLET, 0]);
     assert.ok(toggleList(s.ctx, s.at(0), s.at(2, 1), TASK));
@@ -60,7 +60,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: indent clamps, Tab touches list items only, Enter and Backspace walk out a level`, () => {
-    const s = setup(WgEditor, 'para\nitem\n');
+    const s = setup(TpwEditor, 'para\nitem\n');
     toggleList(s.ctx, s.at(1), s.at(1), ORDERED);
     toggleList(s.ctx, s.at(2), s.at(2), ORDERED);
     assert.ok(changeIndent(s.ctx, s.at(0), s.at(1, 1), 1, true));
@@ -90,7 +90,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: Enter in an indented list item keeps the level`, () => {
-    const s = setup(WgEditor, 'item');
+    const s = setup(TpwEditor, 'item');
     toggleList(s.ctx, s.at(0), s.at(0), BULLET);
     changeIndent(s.ctx, s.at(0), s.at(0), 2);
     splitBlock(s.ctx, s.at(0, 4), s.at(0, 4));
@@ -98,7 +98,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: alignment and clear formatting`, () => {
-    const s = setup(WgEditor, 'abc def\nghi');
+    const s = setup(TpwEditor, 'abc def\nghi');
     assert.ok(setBlockAttrIn(s.ctx, s.at(0, 1), s.at(1, 1), 'align', 'right'));
     assert.deepEqual([s.attrs(0).align, s.attrs(1).align], ['right', 'right']);
     assert.equal(setBlockAttrIn(s.ctx, s.at(0), s.at(1), 'align', 'right'), false, 'unchanged');
@@ -117,7 +117,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: links: extent, insert, typing at the end stays plain, autolink`, () => {
-    const s = setup(WgEditor, 'go here now');
+    const s = setup(TpwEditor, 'go here now');
     setMarkAttrIn(s.ctx, s.at(0, 3), s.at(0, 7), 'link', 'https://a.com');
     assert.deepEqual(linkAt(s.index, s.at(0, 5)), { from: s.at(0, 3), to: s.at(0, 7), href: 'https://a.com' });
     assert.equal(linkAt(s.index, s.at(0, 1)), null);
@@ -128,17 +128,17 @@ for (const { name, WgEditor } of backends) {
     assert.equal(end, s.at(0, 4));
     assert.equal(linkAt(s.index, s.at(0, 2)).href, 'https://d.org');
 
-    const t = setup(WgEditor, 'see https://example.com/x. ok');
+    const t = setup(TpwEditor, 'see https://example.com/x. ok');
     assert.ok(autolinkAt(t.ctx, t.at(0, 26)));
     assert.deepEqual(linkAt(t.index, t.at(0, 10)), { from: t.at(0, 4), to: t.at(0, 25), href: 'https://example.com/x' });
     assert.equal(autolinkAt(t.ctx, t.at(0, 26)), false, 'already linked');
-    const c = setup(WgEditor, 'www.a.com');
+    const c = setup(TpwEditor, 'www.a.com');
     c.editor.setBlockKind(c.at(0), c.at(0), 8, 0, 0);
     assert.equal(autolinkAt(c.ctx, c.at(0, 9)), false, 'not in a code block');
   });
 
   test(`${name}: a picture is linked whole, and keeps the link when it changes`, () => {
-    const { editor: ed, ctx: c, leaves, at } = setup(WgEditor, 'ab\n![pic](https://a.example/p.png)\n$$x$$');
+    const { editor: ed, ctx: c, leaves, at } = setup(TpwEditor, 'ab\n![pic](https://a.example/p.png)\n$$x$$');
     const [from, to] = [at(1), at(1, 31)];
     const leaf = () => c.index.leafAt(from);
     assert.equal(leaf().len, 31);
@@ -161,7 +161,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: formatState reads the focus block and uniform valued marks`, () => {
-    const s = setup(WgEditor, 'abcdef\nxyz');
+    const s = setup(TpwEditor, 'abcdef\nxyz');
     setMarkAttrIn(s.ctx, s.at(0, 0), s.at(0, 4), 'color', 'red');
     setBlockAttrIn(s.ctx, s.at(0), s.at(0), 'align', 'center');
     let st = formatState(s.index, s.editor, { anchor: s.at(0, 1), head: s.at(0, 3) });

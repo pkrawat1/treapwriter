@@ -1,4 +1,4 @@
-// In-page collaboration hub: wraps a `WgServer` and simulates a network by
+// In-page collaboration hub: wraps a `TpwServer` and simulates a network by
 // delivering submissions/broadcasts through per-client `setTimeout` latency, per
 // the protocol in spec §6:
 //   1. client edits locally (already applied optimistically by the caller);
@@ -23,8 +23,8 @@
 // batches beyond it, otherwise it just waits for those deliveries to land
 // naturally (each one's `onRemote` re-triggers `submit()` via onChange).
 export class Hub {
-  constructor(WgServerClass, { shadow = null } = {}) {
-    this.server = new WgServerClass();
+  constructor(TpwServerClass, { shadow = null } = {}) {
+    this.server = new TpwServerClass();
     this.shadow = shadow;
     this.clients = new Map();
     this.onEvent = () => {};

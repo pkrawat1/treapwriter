@@ -195,7 +195,7 @@ export const SAMPLE_IMAGE_LINE = `![sample](data:image/svg+xml,${encodeURICompon
 // MathIsland's plain `<div>` (math has no comparable native pairing). The
 // placeholder div and resize handle are additional children of the same
 // `el` rather than a separate wrapper, same "no extra wrapper" reasoning
-// table-widget.js's own file header gives for its grips/strip -- `.wg-
+// table-widget.js's own file header gives for its grips/strip -- `.tpw-
 // editor-widgets > *` (style.css) already forces `position: absolute` on
 // `el`, which is enough of a containing block for the handle positioned
 // absolutely in turn.
@@ -209,7 +209,7 @@ class ImageIsland {
   constructor(view) {
     this.view = view;
     this.el = document.createElement('figure');
-    this.el.className = 'wg-image-island';
+    this.el.className = 'tpw-image-island';
 
     this.img = document.createElement('img');
     this.img.draggable = false;
@@ -217,14 +217,14 @@ class ImageIsland {
     this.el.appendChild(this.img);
 
     this._placeholder = document.createElement('div');
-    this._placeholder.className = 'wg-image-placeholder';
+    this._placeholder.className = 'tpw-image-placeholder';
     this._placeholder.style.display = 'none';
     this.el.appendChild(this._placeholder);
 
     this._figcaption = null; // created lazily, only while alt is non-empty
 
     this._handle = document.createElement('div');
-    this._handle.className = 'wg-image-handle';
+    this._handle.className = 'tpw-image-handle';
     this._handle.addEventListener('pointerdown', (e) => this._startDrag(e));
     this.el.appendChild(this._handle);
 
@@ -340,7 +340,7 @@ class ImageIsland {
     if (alt) {
       if (!this._figcaption) {
         this._figcaption = document.createElement('figcaption');
-        this._figcaption.className = 'wg-image-caption';
+        this._figcaption.className = 'tpw-image-caption';
         this.el.appendChild(this._figcaption);
       }
       this._figcaption.textContent = alt;

@@ -1,7 +1,7 @@
 // Rectangular cell selection for the DOM view, after ProseMirror's
 // CellSelection: dragging across cells, Shift+arrow out of a cell or
 // Shift+click selects a block of whole cells. The selected cells get the
-// `wg-cell-selected` class and the root `wg-cellsel`, which hides the
+// `tpw-cell-selected` class and the root `tpw-cellsel`, which hides the
 // browser's own selection (it can only be a run of text in document order).
 //
 // The selection is two positions, one inside the anchor cell and one inside
@@ -215,10 +215,10 @@ export class CellSelection {
       const wanted = new Set(st.cells.map((c) => c.index));
       for (const r of v.rows) if (!r.leaf && !r.spacer && r.kind === CELL && r.el && wanted.has(r.idx)) want.add(r.el);
     }
-    for (const el of this._painted) if (!want.has(el)) el.classList.remove('wg-cell-selected');
-    for (const el of want) el.classList.add('wg-cell-selected');
+    for (const el of this._painted) if (!want.has(el)) el.classList.remove('tpw-cell-selected');
+    for (const el of want) el.classList.add('tpw-cell-selected');
     this._painted = want;
-    v.root.classList.toggle('wg-cellsel', Boolean(st));
+    v.root.classList.toggle('tpw-cellsel', Boolean(st));
   }
 
   // --- input
@@ -638,7 +638,7 @@ export class CellSelection {
   _cellEl(node) {
     const root = this.view.root;
     for (let n = node; n && n !== root; n = n.parentNode) {
-      if (n.wgRow && !n.wgRow.leaf && n.wgRow.kind === CELL) return n;
+      if (n.tpwRow && !n.tpwRow.leaf && n.tpwRow.kind === CELL) return n;
     }
     return null;
   }
@@ -649,7 +649,7 @@ export class CellSelection {
     const leaf = v._edgeLeafIn(td, false);
     if (!leaf || typeof v.editor.tableAt !== 'function') return null;
     const grid = v.editor.tableAt(leaf.start);
-    const cell = grid?.cells.find((c) => c.index === td.wgRow.idx);
+    const cell = grid?.cells.find((c) => c.index === td.tpwRow.idx);
     return cell ? { grid, cell } : null;
   }
 
@@ -730,7 +730,7 @@ export class CellSelection {
     if (open !== null) d.td = this._cellEl(this.view.posToDom(open + d.pos)?.node) ?? d.td;
     if (!td || !d.td.isConnected || (td === d.td && !this.active)) return false;
     const start = this._cellOfEl(d.td);
-    const cur = start && start.grid.cells.find((c) => c.index === td.wgRow.idx);
+    const cur = start && start.grid.cells.find((c) => c.index === td.tpwRow.idx);
     if (!cur) return false;
     const st = this.active ? this.state() : null;
     if (st?.h.index !== cur.index) this.select(start.cell.pos, cur.pos);
@@ -743,7 +743,7 @@ export class CellSelection {
     const d = this._drag;
     const { doc } = this.view;
     cancelAnimationFrame(d.frame);
-    const table = d.td.closest('table.wg-table-wide');
+    const table = d.td.closest('table.tpw-table-wide');
     if (!table) return;
     const { left, right, top, bottom } = table.getBoundingClientRect();
     if (!this.active && d.x > left && d.x < right) return;

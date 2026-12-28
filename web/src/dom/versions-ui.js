@@ -217,43 +217,43 @@ export class Versions {
   }
 
   _build() {
-    this.el = this._make('aside', 'wg-versions');
+    this.el = this._make('aside', 'tpw-versions');
     this.el.setAttribute('aria-label', t('versions.label'));
     this.el.hidden = true;
-    const head = this._make('div', 'wg-versions-head', this.el);
+    const head = this._make('div', 'tpw-versions-head', this.el);
     this._make('h2', '', head, t('versions.label'));
-    this.closeBtn = this._button('wg-versions-close', head, '\u00d7', () => this.close());
+    this.closeBtn = this._button('tpw-versions-close', head, '\u00d7', () => this.close());
     this.closeBtn.title = t('versions.close');
     this.closeBtn.setAttribute('aria-label', t('versions.close'));
-    this.saveBtn = this._button('wg-versions-save', this.el, t('versions.saveNow'), () => this._askName(null));
-    this.note = this._make('p', 'wg-versions-note', this.el);
-    this.box = this._make('div', 'wg-versions-list', this.el);
+    this.saveBtn = this._button('tpw-versions-save', this.el, t('versions.saveNow'), () => this._askName(null));
+    this.note = this._make('p', 'tpw-versions-note', this.el);
+    this.box = this._make('div', 'tpw-versions-list', this.el);
     this.box.setAttribute('role', 'listbox');
     this.box.setAttribute('aria-label', t('versions.label'));
     // Firefox has Tab stop at what scrolls.
     this.box.tabIndex = -1;
-    this.moreBtn = this._button('wg-versions-more', this.el, t('versions.more'), () => {
+    this.moreBtn = this._button('tpw-versions-more', this.el, t('versions.more'), () => {
       this._rows += ROWS;
       this._fill();
     });
     // At the foot, or the list would jump from under the pointer.
-    this.failedEl = this._make('p', 'wg-versions-failed', this.el);
-    this.retryBtn = this._button('wg-versions-retry', this.el, t('versions.retry'), () => this._refresh());
+    this.failedEl = this._make('p', 'tpw-versions-failed', this.el);
+    this.retryBtn = this._button('tpw-versions-retry', this.el, t('versions.retry'), () => this._refresh());
 
-    this.old = this._make('section', 'wg-version');
+    this.old = this._make('section', 'tpw-version');
     this.old.setAttribute('aria-label', t('versions.old'));
     this.old.hidden = true;
-    this.bar = this._make('div', 'wg-version-bar', this.old);
-    this.backBtn = this._button('wg-version-back', this.bar, t('versions.back'), () => this.leave());
-    this.title = this._make('div', 'wg-version-title', this.bar);
+    this.bar = this._make('div', 'tpw-version-bar', this.old);
+    this.backBtn = this._button('tpw-version-back', this.bar, t('versions.back'), () => this.leave());
+    this.title = this._make('div', 'tpw-version-title', this.bar);
     this.titleMain = this._make('strong', '', this.title);
     this.titleMore = this._make('span', '', this.title);
-    this.restoreBtn = this._button('wg-version-restore', this.bar, t('versions.restore'), () => this.restore());
-    this.nameBtn = this._button('wg-version-name', this.bar, t('versions.name'), () => this._askName(this.version));
-    this.listBtn = this._button('wg-version-list', this.bar, t('versions.all'), () => this.open({ focus: true }));
+    this.restoreBtn = this._button('tpw-version-restore', this.bar, t('versions.restore'), () => this.restore());
+    this.nameBtn = this._button('tpw-version-name', this.bar, t('versions.name'), () => this._askName(this.version));
+    this.listBtn = this._button('tpw-version-list', this.bar, t('versions.all'), () => this.open({ focus: true }));
     // It is there from the start, as a region that comes with its first message
     // is often not read. The one of the live view is out of reach.
-    this.status = this._make('div', 'wg-versions-status');
+    this.status = this._make('div', 'tpw-versions-status');
     this.status.setAttribute('role', 'status');
 
     this._buildChanges();
@@ -264,32 +264,32 @@ export class Versions {
   }
 
   _buildChanges() {
-    const row = this._make('div', 'wg-version-changes', this.bar);
+    const row = this._make('div', 'tpw-version-changes', this.bar);
     const label = this._make('label', '', row, `${t('versions.changes')} `);
     this.withSelect = this._make('select', '', label);
     for (const [value, phrase] of Object.entries(WITH)) this._make('option', '', this.withSelect, t(phrase)).value = value;
     this.withSelect.addEventListener('change', () => this.compare(this.withSelect.value));
-    this.steps = this._make('span', 'wg-version-steps', row);
+    this.steps = this._make('span', 'tpw-version-steps', row);
     for (const [text, phrase, by] of [['\u2191', 'versions.previous', -1], ['\u2193', 'versions.next', 1]]) {
       const b = this._button('', this.steps, text, () => this.step(by));
       b.title = t(phrase);
       b.setAttribute('aria-label', t(phrase));
     }
     this.count = this._make('span', '', this.steps);
-    this.change = this._make('span', 'wg-version-change', row);
+    this.change = this._make('span', 'tpw-version-change', row);
   }
 
   _buildForm() {
-    const form = this._make('form', 'wg-versions-form');
+    const form = this._make('form', 'tpw-versions-form');
     const label = this._make('label', '', form, t('versions.nameLabel'));
     this.input = this._make('input', '', label);
     this.input.type = 'text';
     this.input.maxLength = 200;
     this.input.autocomplete = 'off';
-    this.formNote = this._make('p', 'wg-versions-failed', form);
+    this.formNote = this._make('p', 'tpw-versions-failed', form);
     this.formNote.setAttribute('role', 'alert');
-    const ends = this._make('div', 'wg-versions-ends', form);
-    this.formOk = this._button('wg-versions-ok', ends, t('versions.ok'));
+    const ends = this._make('div', 'tpw-versions-ends', form);
+    this.formOk = this._button('tpw-versions-ok', ends, t('versions.ok'));
     this.formOk.type = 'submit';
     this._button('', ends, t('versions.cancel'), () => this._closeForm(true));
     form.addEventListener('submit', (e) => {
@@ -311,7 +311,7 @@ export class Versions {
     if (!this.isOpen) {
       this.isOpen = true;
       this.el.hidden = false;
-      this.stage.classList.add('wg-has-versions');
+      this.stage.classList.add('tpw-has-versions');
       this._fill();
       this._refresh();
       this._again = setInterval(() => {
@@ -331,7 +331,7 @@ export class Versions {
     clearInterval(this._again);
     if (this.form.parentNode === this.el) this._closeForm(false);
     this.el.hidden = true;
-    this.stage.classList.remove('wg-has-versions');
+    this.stage.classList.remove('tpw-has-versions');
     this._sync();
     if (!inside) return;
     if (this.shown) this.backBtn.focus({ preventScroll: true });
@@ -390,10 +390,10 @@ export class Versions {
       const at = new Date(v.time).toDateString();
       if (at !== day) {
         day = at;
-        group = this._make('div', 'wg-versions-day', this.box);
+        group = this._make('div', 'tpw-versions-day', this.box);
         group.setAttribute('role', 'group');
         group.setAttribute('aria-label', dayText(v.time));
-        this._make('div', 'wg-versions-date', group, dayText(v.time)).setAttribute('aria-hidden', 'true');
+        this._make('div', 'tpw-versions-date', group, dayText(v.time)).setAttribute('aria-hidden', 'true');
       }
       this._option(group, String(v.id), {
         main: v.name || timeText(v.time),
@@ -418,18 +418,18 @@ export class Versions {
   }
 
   _option(into, id, { main, more = '', people = [], version = null }) {
-    const el = this._make('div', 'wg-versions-item', into);
+    const el = this._make('div', 'tpw-versions-item', into);
     el.setAttribute('role', 'option');
     el.tabIndex = -1;
     el.dataset.id = id;
     // Somebody's words, whichever way they read.
-    this._make('bdi', 'wg-versions-main', el, main);
-    if (more) this._make('bdi', '', this._make('div', 'wg-versions-more-text', el), more);
+    this._make('bdi', 'tpw-versions-main', el, main);
+    if (more) this._make('bdi', '', this._make('div', 'tpw-versions-more-text', el), more);
     if (people.length) {
-      const row = this._make('div', 'wg-versions-people', el);
+      const row = this._make('div', 'tpw-versions-people', el);
       for (const p of people) {
         const one = this._make('span', '', row);
-        const dot = this._make('span', 'wg-versions-dot', one);
+        const dot = this._make('span', 'tpw-versions-dot', one);
         const color = this._colorOf(p.id);
         if (color) dot.style.background = color;
         this._make('bdi', '', one, this._personText(p));
@@ -479,7 +479,7 @@ export class Versions {
 
   // Whether there is no room for the panel beside the text.
   _covers() {
-    return getComputedStyle(this.el).getPropertyValue('--wg-versions-over').trim() === '1';
+    return getComputedStyle(this.el).getPropertyValue('--tpw-versions-over').trim() === '1';
   }
 
   _onKeyDown(e) {
@@ -600,7 +600,7 @@ export class Versions {
   }
 
   _cannot(err) {
-    console.warn('wordgard: versions:', err);
+    console.warn('treapwriter: versions:', err);
     const why = err instanceof VersionError ? { newer: 'versions.newer', damaged: 'versions.damaged' }[err.why] : 'versions.noLoad';
     this._unopened = why;
     this._sync();
@@ -623,9 +623,9 @@ export class Versions {
       live.scroller.inert = true;
     }
     this.old.hidden = false;
-    this.stage.classList.add('wg-shows-version');
-    this.scroller = this._make('div', 'wg-scroller', this.old);
-    const page = this._make('div', 'wg-page', this.scroller);
+    this.stage.classList.add('tpw-shows-version');
+    this.scroller = this._make('div', 'tpw-scroller', this.old);
+    const page = this._make('div', 'tpw-page', this.scroller);
     const root = this._make('div', '', page);
     root.setAttribute('aria-label', t('versions.old'));
     root.style.whiteSpace = 'pre-wrap';
@@ -729,7 +729,7 @@ export class Versions {
       this.say([this.count.textContent, this.change.textContent].filter(Boolean).join('. '));
     } catch (err) {
       if (stale()) return;
-      console.warn('wordgard: versions:', err);
+      console.warn('treapwriter: versions:', err);
       ends('versions.noCompare');
     }
   }
@@ -788,7 +788,7 @@ export class Versions {
       this.say(t('versions.restored'));
       return true;
     } catch (err) {
-      console.warn('wordgard: versions:', err);
+      console.warn('treapwriter: versions:', err);
       // Half of one version and half of another is worse than either.
       if (!this.shown && view.editor.undoStep() !== step) view.undo();
       if (view === this.view) cannot('versions.noRestore');
@@ -820,7 +820,7 @@ export class Versions {
     const names = c.authors.map((id) => this._nameOf(id)).filter(Boolean);
     this.change.textContent = '';
     const color = c.authors.length === 1 && this._colorOf(c.authors[0]);
-    if (color) this._make('span', 'wg-versions-dot', this.change).style.background = color;
+    if (color) this._make('span', 'tpw-versions-dot', this.change).style.background = color;
     this._make('bdi', '', this.change, [listText(names), this._changeText(c)].filter(Boolean).join(': '));
     this._paint();
     this._toChange(c);
@@ -869,8 +869,8 @@ export class Versions {
     for (const el of this.shown.root.querySelectorAll(MARKED)) {
       const [, author, n] = el.getAttribute(`data-${DIFF_KEY}`).split('-').map(Number);
       const color = (author && this._colorOf(author)) || '';
-      if (el.style.getPropertyValue('--wg-diff') !== color) el.style.setProperty('--wg-diff', color);
-      el.classList.toggle('wg-diff-now', n === now);
+      if (el.style.getPropertyValue('--tpw-diff') !== color) el.style.setProperty('--tpw-diff', color);
+      el.classList.toggle('tpw-diff-now', n === now);
     }
   }
 
@@ -893,7 +893,7 @@ export class Versions {
     this.version = this.data = null;
     this.count.textContent = this.change.textContent = '';
     this.old.hidden = true;
-    this.stage.classList.remove('wg-shows-version');
+    this.stage.classList.remove('tpw-shows-version');
     this.view.scroller.inert = false;
     if (!this.view._destroyed) this.view.setCovered(false);
     return true;

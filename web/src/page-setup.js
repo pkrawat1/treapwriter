@@ -22,7 +22,7 @@ import { PAGE_SETUP_KEYS } from './format-attrs.js';
 import { wordPages } from './export/docx-setup.js';
 import { cleanText, partsOf, readsFromRight } from './page-text.js';
 
-const KEY = 'x-wg-page-';
+const KEY = 'x-tpw-page-';
 export const PARTS = ['left', 'center', 'right'];
 export const LINES = { header: 'h', footer: 'f', firstHeader: 'h', firstFooter: 'f' };
 const partKeys = (line) => ['l', 'm', 'r'].map((at) => `${KEY}${LINES[line]}${at}${line.startsWith('first') ? '1' : ''}`);
@@ -224,7 +224,7 @@ export function describe(setup) {
 export function changed(setup, changes) {
   const out = { ...setup };
   const bad = (what) => {
-    throw new RangeError(`wordgard: not a page setup, by its ${what}`);
+    throw new RangeError(`treapwriter: not a page setup, by its ${what}`);
   };
   const { paper, margins, firstNumber } = changes;
   if (paper !== undefined) {

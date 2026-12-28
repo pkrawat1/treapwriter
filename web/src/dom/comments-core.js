@@ -18,7 +18,7 @@ export const COMMENT_KEY = 'comment';
 export const MAX_IDS = 8;
 export const TEXT_MAX = 4000;
 const NAME_MAX = 80;
-// UTF-16 units of JSON in one op. wordgard-server refuses one of over 64 KiB,
+// UTF-16 units of JSON in one op. treapwriter-server refuses one of over 64 KiB,
 // and a unit takes at most 3 bytes.
 const OP_MAX = 20000;
 const ID_RE = /^[A-Za-z0-9_-]{1,32}$/;

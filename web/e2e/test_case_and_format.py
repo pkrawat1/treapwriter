@@ -12,17 +12,17 @@ def pick(ed, text, a, b, to=None):
     """Selects from `a` in the block that starts with `text` to `b` in it, or in that of `to`."""
     r = ed.leaf(text)
     end = ed.leaf(to) if to else r
-    ed.js("([a, b]) => { wg.view.focus(); wg.view.setSelection(a, b); }", [r['start'] + a, end['start'] + (end['len'] if b is None else b)])
+    ed.js("([a, b]) => { tpw.view.focus(); tpw.view.setSelection(a, b); }", [r['start'] + a, end['start'] + (end['len'] if b is None else b)])
 
 
 def style(ed, key, value):
-    ed.js("([key, value]) => wg.view.command((ctx, from, to, sel) => { ctx.editor.setMarkAttr(from, to, key, value, ctx.author, ctx.now()); return sel; })", [key, value])
+    ed.js("([key, value]) => tpw.view.command((ctx, from, to, sel) => { ctx.editor.setMarkAttr(from, to, key, value, ctx.author, ctx.now()); return sel; })", [key, value])
 
 
 def runs(ed, text):
     """[text, marks, attrs] for each stretch of the block that starts with `text`."""
     return ed.js("""(t) => {
-      const r = wg.view.index.leavesIn(0, wg.editor.len()).find((r) => r.text.startsWith(t));
+      const r = tpw.view.index.leavesIn(0, tpw.editor.len()).find((r) => r.text.startsWith(t));
       const out = [];
       let off = 0;
       for (const [len, , marks, attrs] of r.spans) {
@@ -39,11 +39,11 @@ def runs(ed, text):
 
 
 def block(ed, text):
-    return ed.js("(t) => { const r = wg.view.index.leavesIn(0, wg.editor.len()).find((r) => r.text.startsWith(t)); return [r.kind, r.attrs]; }", text)
+    return ed.js("(t) => { const r = tpw.view.index.leavesIn(0, tpw.editor.len()).find((r) => r.text.startsWith(t)); return [r.kind, r.attrs]; }", text)
 
 
 def selected(ed):
-    return ed.js("(() => { const { from, to } = wg.view.selectionRanges()[0]; return wg.view.index.leavesIn(from, to).map((r) => r.text.slice(Math.max(0, from - r.start), to - r.start)).join('|'); })()")
+    return ed.js("(() => { const { from, to } = tpw.view.selectionRanges()[0]; return tpw.view.index.leavesIn(from, to).map((r) => r.text.slice(Math.max(0, from - r.start), to - r.start)).join('|'); })()")
 
 
 def tool(ed, cmd):
@@ -188,13 +188,13 @@ def copied_formatting_is_suggested(ed):
     source(ed)
     pick(ed, 'src', 0, None)
     ed.press('Mod+Alt+c')
-    ed.js("wg.view.setMode('suggest')")
+    ed.js("tpw.view.setMode('suggest')")
     pick(ed, 'plain', 0, None)
     ed.press('Mod+Alt+v')
     eq(block(ed, 'plain')[0], 1)
-    ed.page.wait_for_selector('.wg-suggestions button, .wg-card button')
-    eq(ed.js("wg.suggestions.list().length"), 1, 'one suggestion')
-    ed.js("wg.suggestions.rejectAll()")
+    ed.page.wait_for_selector('.tpw-suggestions button, .tpw-card button')
+    eq(ed.js("tpw.suggestions.list().length"), 1, 'one suggestion')
+    ed.js("tpw.suggestions.rejectAll()")
     eq([block(ed, 'plain'), runs(ed, 'plain')], [[0, {}], [['plain text here', 0, {}]]])
 
 
@@ -244,7 +244,7 @@ def case_keeps_formats_links_and_comments(ed):
 @test
 def case_goes_by_the_language_of_the_page(ed):
     doc(ed, ['istanbul'])
-    ed.js("wg.view.root.parentNode.setAttribute('lang', 'tr')")
+    ed.js("tpw.view.root.parentNode.setAttribute('lang', 'tr')")
     ed.press('Shift+F3')
     eq(ed.texts(), ['\u0130stanbul'])
 
@@ -253,13 +253,13 @@ def case_goes_by_the_language_of_the_page(ed):
 def case_in_cells(ed):
     doc(ed, ['before', 'after'])
     ed.caret('before', None)
-    ed.js('wg.view.insertTable(2, 2)')
+    ed.js('tpw.view.insertTable(2, 2)')
     for word in ('stra\u00dfe', 'two', 'three', 'four'):
         ed.type(word)
         if word != 'four':
             ed.press('Tab')
     ed.js("""(() => {
-      const v = wg.view;
+      const v = tpw.view;
       const at = (t) => v.index.leavesIn(0, v.editor.len()).find((r) => r.text === t).start;
       v.cells.select(at('stra\u00dfe'), at('three'));
     })()""")
@@ -268,25 +268,25 @@ def case_in_cells(ed):
         a, b = want.split(' ')
         texts = [t for t in ed.texts() if t]
         assert a in texts and b in texts and 'two' in texts and 'four' in texts, texts
-        eq(ed.js('wg.view.cells.active && wg.view.selectionRanges().length'), 2)
+        eq(ed.js('tpw.view.cells.active && tpw.view.selectionRanges().length'), 2)
 
 
 @test
 def case_is_suggested(ed):
     doc(ed, ['say hello world now'])
-    ed.js("wg.view.setMode('suggest')")
+    ed.js("tpw.view.setMode('suggest')")
     pick(ed, 'say', 4, 15)
     ed.press('Shift+F3')
     eq(ed.texts(), ['say hello worldHello World now'])
-    eq(ed.js("wg.suggestions.list().length"), 1)
+    eq(ed.js("tpw.suggestions.list().length"), 1)
     ed.press('Shift+F3')
     eq(ed.texts(), ['say hello worldHELLO WORLD now'])
     ed.press('Shift+F3')
     eq(ed.texts(), ['say hello world now'], 'back to what it was')
-    eq(ed.js("wg.suggestions.list().length"), 0)
+    eq(ed.js("tpw.suggestions.list().length"), 0)
     eq(selected(ed), 'hello world')
     ed.press('Shift+F3')
-    ed.js("wg.suggestions.acceptAll()")
+    ed.js("tpw.suggestions.acceptAll()")
     eq(ed.texts(), ['say Hello World now'])
 
 
@@ -294,13 +294,13 @@ def case_is_suggested(ed):
 def suggested_case_keeps_formats_links_and_comments(ed):
     source(ed)
     before = runs(ed, 'src')
-    ed.js("wg.view.setMode('suggest')")
+    ed.js("tpw.view.setMode('suggest')")
     pick(ed, 'src', 0, None)
     ed.press('Shift+F3')
     eq(ed.texts()[0], 'srcSrc restRest')
-    ed.js("wg.suggestions.acceptAll()")
+    ed.js("tpw.suggestions.acceptAll()")
     eq(runs(ed, 'Src'), [['Src'] + before[0][1:], [' Rest', 0, {}]])
-    ed.js("wg.view.setMode('edit')")
+    ed.js("tpw.view.setMode('edit')")
     ed.press('Mod+z')
     ed.press('Mod+z')
     eq(runs(ed, 'src'), before)
@@ -312,7 +312,7 @@ def neither_works_in_a_locked_document(ed):
     pick(ed, 'one', 0, 3)
     ed.press('Mod+b')
     tool(ed, 'copy-format').click()
-    ed.js('wg.view.setReadOnly(true)')
+    ed.js('tpw.view.setReadOnly(true)')
     eq(ed.js("['copy-format', 'case'].map((c) => document.querySelector(`[data-cmd=${c}]`).disabled)"), [True, True])
     drag_over(ed, 'three', 0, 4)
     ed.press('Shift+F3')

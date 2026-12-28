@@ -218,7 +218,7 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     { ...item('page.menu', () => {}, editable), run: () => openPageSetup(view()) },
     { label: t('versions.menu'), run: () => versionsOf(getView()).open({ focus: true }), shown: () => Boolean(versionsOf(getView())) },
     item('export.print', () => api.print()),
-  ], { label: t('export.label'), className: 'wg-file-menu', done: () => view().focus() });
+  ], { label: t('export.label'), className: 'tpw-file-menu', done: () => view().focus() });
   let replaceNext = true;
   function pick(replace) {
     replaceNext = replace;
@@ -239,6 +239,6 @@ export function attachExport(getView, button, fileInput, { authors = null } = {}
     toast.destroy();
     menu.destroy();
   };
-  window.wgExport = api;
+  window.tpwExport = api;
   return api;
 }

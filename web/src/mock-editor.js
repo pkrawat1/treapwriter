@@ -1,5 +1,5 @@
 // Mock implementation of the frozen JS API (spec §5, marks delta in §10.5) for
-// `WgEditor` / `WgServer`.
+// `TpwEditor` / `TpwServer`.
 //
 // Backing model: a plain JS string (`doc`) plus a run-length "piece list" for
 // authorship+marks (`pieces`), mirroring the shape of the real Rust `AuthorTree`
@@ -35,10 +35,10 @@
 //     are not remapped through remote edits that land inside them before the
 //     undo (same approximation as the previous bullet).
 //   - `Batch.author` is one author per batch (matches the Rust struct). A single
-//     WgEditor used by several authors locally (index.html's user switcher) can
+//     TpwEditor used by several authors locally (index.html's user switcher) can
 //     still accumulate mixed-author `unconfirmed` entries; `collabSendable()`
 //     picks the first entry's author. Not exercised by the collab demo, which
-//     dedicates one WgEditor per author.
+//     dedicates one TpwEditor per author.
 //   - `setBlockKind` (v0.2 blocks) is undone and redone, but not wired into
 //     changeLog or collab; the real Rust `Editor` records it there too, as a
 //     `Step::Block`.
@@ -111,7 +111,7 @@
 //     core records the kinds and marks a range delete destroys
 //     in the delete's own undo group, so its undo restores TABLE/ROW/CELL
 //     (and heading/list) kinds and `docHash()` round-trips (pinned by
-//     crates/wordgard-wasm/tests-node/table-ops.test.mjs). `docHash()` itself never
+//     crates/treapwriter-wasm/tests-node/table-ops.test.mjs). `docHash()` itself never
 //     reads `kinds`/`tables` either way.
 //   - `toJSON()`/`fromJSON()` use the core's snapshot format, but a document
 //     one line per block cannot hold (merged cells, several blocks in a
@@ -172,11 +172,11 @@ const MARK_NAMES = {
 // Setting one of these clears the other first (core: Marks::excluded_by).
 const EXCLUDED_BY = { 32: 64, 64: 32 };
 
-// wordgard-core's history::DEFAULT_UNDO_LIMIT.
+// treapwriter-core's history::DEFAULT_UNDO_LIMIT.
 const DEFAULT_UNDO_LIMIT = 500;
 
 // Block kinds (u8) — one per line, frozen contract mirroring
-// crates/wordgard-core/src/block.rs. 0=paragraph, 1-6=h1..h6, 7=quote, 8=code,
+// crates/treapwriter-core/src/block.rs. 0=paragraph, 1-6=h1..h6, 7=quote, 8=code,
 // 9=bullet, 10=ordered, 14=task (its state is the `checked` block attribute).
 export const BLOCK_KINDS = {
   PARAGRAPH: 0,
@@ -565,7 +565,7 @@ function remapEntry(e, remap, remapStart) {
 // Every mark bit the core knows (Marks::ALL).
 const ALL_MARKS = 127;
 
-// Mirrors wordgard-core's ChangeFeed (src/feed.rs): the last applications
+// Mirrors treapwriter-core's ChangeFeed (src/feed.rs): the last applications
 // that changed the text, numbered, so a host can move positions of its own
 // through them. One application is one undo group, undo, redo or remote
 // batch, and is closed for good once the host has looked at it.
@@ -660,7 +660,7 @@ class ChangeFeed {
   }
 }
 
-export class WgEditor {
+export class TpwEditor {
   constructor() {
     // Capability marker (Task 6 review fix wave — see file header): this
     // mock backs every block with exactly one line, so a fresh block's
@@ -1094,7 +1094,7 @@ export class WgEditor {
     return null;
   }
 
-  // Ids mirror wordgard-core's History: one per recorded group, kept through
+  // Ids mirror treapwriter-core's History: one per recorded group, kept through
   // undo and redo.
   _pushGroup(group) {
     group.id = this._nextStep++;
@@ -1104,7 +1104,7 @@ export class WgEditor {
 
   // An open group's entries sit above the top of undoStack, so an undo/redo
   // inside the group must see them first: move them onto undoStack as their
-  // own group and keep the group open (mirrors wordgard-core's
+  // own group and keep the group open (mirrors treapwriter-core's
   // History::seal_pending).
   _sealPendingGroup() {
     if (this._pendingGroup && this._pendingGroup.length) {
@@ -2724,7 +2724,7 @@ export class WgEditor {
   }
 }
 
-export class WgServer {
+export class TpwServer {
   constructor() {
     this._version = 0;
     this._log = []; // [{ startVersion, batch }]

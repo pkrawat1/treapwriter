@@ -1,5 +1,5 @@
 // The mock's side of toJSON/fromJSON: the core's snapshot format
-// (crates/wordgard-core/src/snapshot.rs) read into and written from the flat
+// (crates/treapwriter-core/src/snapshot.rs) read into and written from the flat
 // line model of mock-editor.js. Refusals mirror the core's. What the core
 // accepts but one line per block cannot hold (merged cells, several blocks
 // in a cell, any other nesting) is refused too, rather than flattened.

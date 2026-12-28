@@ -8,17 +8,17 @@
 //     EditorView.prototype.<method>.call(fakeThis, ...) / .bind(fakeThis)
 //     against a fake `this` (a plain object providing only the fields those
 //     methods touch, stubbing the DOM/paint-heavy ones) plus a REAL
-//     WgEditor — same "fake view" pattern plugins.test.mjs already uses for
+//     TpwEditor — same "fake view" pattern plugins.test.mjs already uses for
 //     markdown/block-input-rules.
 //   - the selection-ring paint pass has no standalone-testable surface (no
 //     way to fake a canvas paint pass meaningfully) and is covered by
 //     manual/code review plus the browser smoke test — see task-3-report.md.
 //     _moveByLines' claim-skip WAS in that bucket too, and a demo-visible
 //     caret trap slipped through as a result; it now runs against a real
-//     HeightMap in crates/wordgard-wasm/tests-node/caret-islands.test.mjs.
+//     HeightMap in crates/treapwriter-wasm/tests-node/caret-islands.test.mjs.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { EditorView, computeIslandCharRange, blockContentStart } from '../src/view.js';
 import { resolveClaims } from '../src/canvas/claims.js';
 import { PARAGRAPH, TABLE, ROW, CELL } from '../src/canvas/layout.js';
@@ -43,7 +43,7 @@ function kinds(ed) {
 
 describe('widget-caret: computeIslandCharRange', () => {
   test('1. mid-document span-1 island: from/to bracket the leading separator and the island itself', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET\nb', 1);
     const claim = widgetClaim(1, 1);
     const entriesSlice = ed.blocks(1, 2);
@@ -63,7 +63,7 @@ describe('widget-caret: computeIslandCharRange', () => {
   });
 
   test('2. doc-start island: from stays 0 (no leading separator to fold in)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('WIDGET\nb', 1);
     const claim = widgetClaim(0, 1);
     const entriesSlice = ed.blocks(0, 1);
@@ -105,7 +105,7 @@ describe('widget-caret: computeIslandCharRange', () => {
     // isn't reachable here — view.js can't be instantiated under node — so
     // this test only pins the precondition on the mock editor directly (see
     // the _deleteRange describe block below for the repair itself).
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('WIDGET\nb', 1);
     ed.kinds[0] = CELL;
     const claim = widgetClaim(0, 1);
@@ -118,7 +118,7 @@ describe('widget-caret: computeIslandCharRange', () => {
   });
 
   test('3. doc-end island: to lands exactly at editor.len()', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET', 1);
     const claim = widgetClaim(1, 1);
     const entriesSlice = ed.blocks(1, 2);
@@ -147,7 +147,7 @@ describe('widget-caret: computeIslandCharRange', () => {
     // `bisectBlockOpen` bisection (no skip-forward step, so no empty-entry
     // special case is even possible) — see computeIslandCharRange's updated
     // doc comment.
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\n\nb', 1);
     assert.deepEqual(texts(ed), ['a', '', 'b']);
     const claim = widgetClaim(1, 1);
@@ -172,7 +172,7 @@ describe('widget-caret: computeIslandCharRange', () => {
     // 4:PARAGRAPH-dup/3 5:CELL/2 6:PARAGRAPH-dup/3 7:ROW/1 8:CELL/2
     // 9:PARAGRAPH-dup/3 10:CELL/2 11:PARAGRAPH-dup/3 12:PARAGRAPH/0/"y" —
     // blockCount 13, table subtree is entries [1, 12).
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -218,7 +218,7 @@ describe('widget-caret: computeIslandCharRange', () => {
   // TABLE/ROW/CELL wrapper back onto whatever line ends up at its old
   // startLine afterward.
   test('4b. table island: x and y survive as separate blocks after delete', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -237,12 +237,12 @@ describe('widget-caret: computeIslandCharRange', () => {
 // empty paragraph at all. Demo-visible because the seeded document puts an
 // empty paragraph immediately before the table island: the overshoot parked
 // the caret inside a claimed range. The wasm lane
-// (crates/wordgard-wasm/tests-node/caret-islands.test.mjs) is the authority
+// (crates/treapwriter-wasm/tests-node/caret-islands.test.mjs) is the authority
 // for this -- the real core's open/close sentinels give an empty block two
 // positions to get wrong, where the mock's single '\n' boundary gives it one.
 describe('widget-caret: blockContentStart stays inside empty blocks', () => {
   test('an empty block resolves to a position it actually owns, not one in the next block', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\n\nb', 1);
     assert.deepEqual(texts(ed), ['a', '', 'b'], 'sanity: the middle block is empty');
 
@@ -252,7 +252,7 @@ describe('widget-caret: blockContentStart stays inside empty blocks', () => {
   });
 
   test('consecutive empty blocks each resolve to their own distinct position', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('\n\n\n', 1);
     const seen = new Set();
     for (let i = 0; i < ed.blockCount() - 1; i++) {
@@ -384,7 +384,7 @@ function fakeEvent(key, overrides = {}) {
 
 describe('widget-caret: _claimAt (EditorView.prototype, fake this)', () => {
   test('resolves the covering claim from a nested entry, not just the firstIdx', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -399,7 +399,7 @@ describe('widget-caret: _claimAt (EditorView.prototype, fake this)', () => {
   });
 
   test('returns null for an uncovered entry and for a negative index', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -421,10 +421,10 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
     // differ. blockAt is monkey-patched here to return a value other than 0
     // for position 0, simulating exactly that nesting without depending on
     // the mock's separate table limitations.
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('ab', 1);
     ed.kinds[0] = CELL;
-    ed.blockAt = (pos) => (pos === 0 ? 7 : WgEditor.prototype.blockAt.call(ed, pos));
+    ed.blockAt = (pos) => (pos === 0 ? 7 : TpwEditor.prototype.blockAt.call(ed, pos));
 
     const claim = syntheticClaim(0, 1);
     const { view, calls } = fakeViewFor(ed, claimsWith(claim));
@@ -442,7 +442,7 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
   });
 
   test('the delete and its kind repair share one undo group', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('ab', 1);
     ed.kinds[0] = CELL;
     const claim = syntheticClaim(0, 1);
@@ -461,7 +461,7 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
   });
 
   test('LOW-4: the repair gate also fires when the ghost wrapper at entry 0 is ROW or TABLE, not just CELL', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('ab', 1);
     ed.kinds[0] = TABLE;
     const claim = syntheticClaim(0, 1);
@@ -475,7 +475,7 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
   });
 
   test('a partial delete starting at 0 that does NOT match the full island range leaves the kind alone', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('ab', 1);
     ed.kinds[0] = CELL;
     const claim = syntheticClaim(0, 1);
@@ -492,7 +492,7 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
   });
 
   test('a burst of plain Backspaces coalesces into one undo press', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('hello', 1);
     ed.setUndoCoalesceMs(500);
     const claims = { starts: new Map(), covered: new Set(), docRev: 0, windowFirst: 0, entries: [] };
@@ -507,7 +507,7 @@ describe('widget-caret: _deleteRange kind-repair gating (EditorView.prototype, f
   });
 
   test('an ordinary from=0 delete with no claim at all never touches setBlockKind', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('ab\ncd', 1);
     const claims = { starts: new Map(), covered: new Set(), docRev: 0, windowFirst: 0, entries: [] };
     const { view, calls } = fakeViewFor(ed, claims);
@@ -540,7 +540,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
   }
 
   test('Delete with caret immediately BEFORE the island selects it, without mutating the doc', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET\nb', 1);
     // Position 1 = right after 'a', right before WIDGET. blockAt(1) === 0
     // (attributed to 'a', not the island) — exactly the bug: without the
@@ -559,7 +559,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
   });
 
   test('Enter with caret immediately BEFORE the island calls focusFirst instead of splitting', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET\nb', 1);
     let focusFirstCalls = 0;
     const widgets = new Map([['spanOne:0:1', { firstIdx: 1, inst: { focusFirst: () => focusFirstCalls++ } }]]);
@@ -575,7 +575,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
   });
 
   test('Enter falls through to the default split when the claim exists but has no mounted widget', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET\nb', 1);
     const { view, calls } = fakeViewFor(ed, widgetClaims()); // no _widgets entry at all
     view.sel = { anchor: 1, head: 1 };
@@ -606,7 +606,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
   }
 
   test('Backspace inside the SECOND of two adjacent islands rings that island, not the one before it', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET\nWIDGET2\nb', 1);
     const { view, calls } = fakeViewFor(ed, twoIslandClaims(1, 2));
     const head = blockContentStart(ed, 2); // the second island's own content start
@@ -623,7 +623,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
   });
 
   test('Backspace with caret immediately AFTER the island selects it (baseline direction)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET\nb', 1);
     const { view, calls } = fakeViewFor(ed, widgetClaims());
     view.sel = { anchor: 9, head: 9 }; // right after WIDGET, right before 'b'
@@ -637,7 +637,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
   });
 
   test("Backspace with caret AT the island's own first char selects it instead of merging it into the previous block (mirror-hole fix)", () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET\nb', 1);
     // Position 2 = WIDGET's own content start. prevBoundaryPos(2) crosses
     // back to position 1, which blockAt() attributes to 'a' (the SAME
@@ -657,7 +657,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
   });
 
   test('a second Backspace press (now a non-empty selection) deletes the selected island via the ordinary path', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET\nb', 1);
     const { view, calls } = fakeViewFor(ed, widgetClaims());
     view.sel = { anchor: 1, head: 8 }; // as left by the first press above
@@ -670,7 +670,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
 
   test('ordinary Delete/Backspace/Enter on plain text with no claims anywhere are unaffected (no false positives)', () => {
     {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('hello world', 1);
       const { view, calls } = fakeViewFor(ed, { starts: new Map(), covered: new Set(), docRev: 0, windowFirst: 0, entries: [] });
       view.sel = { anchor: 5, head: 5 };
@@ -678,7 +678,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
       assert.deepEqual(calls.commitEdit, [{ from: 5, to: 6, text: '' }]);
     }
     {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('hello world', 1);
       const { view, calls } = fakeViewFor(ed, { starts: new Map(), covered: new Set(), docRev: 0, windowFirst: 0, entries: [] });
       view.sel = { anchor: 5, head: 5 };
@@ -686,7 +686,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
       assert.deepEqual(calls.commitEdit, [{ from: 4, to: 5, text: '' }]);
     }
     {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('hello world', 1);
       const { view, calls } = fakeViewFor(ed, { starts: new Map(), covered: new Set(), docRev: 0, windowFirst: 0, entries: [] });
       view.sel = { anchor: 5, head: 5 };
@@ -712,7 +712,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
       entries: [],
     };
     {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('aa\nbb\ncc\nWIDGET', 1);
       const { view, calls } = fakeViewFor(ed, claims);
       view.sel = { anchor: 4, head: 4 }; // between the two 'b's in 'bb'
@@ -721,7 +721,7 @@ describe('widget-caret: Enter/Backspace/Delete at an island boundary (EditorView
       assert.deepEqual(texts(ed), ['aa', 'b', 'cc', 'WIDGET']);
     }
     {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('aa\nbb\ncc\nWIDGET', 1);
       const { view, calls } = fakeViewFor(ed, claims);
       view.sel = { anchor: 4, head: 4 };

@@ -14,8 +14,8 @@ const isContainer = (b) => b.kind >= TABLE && b.kind < 14;
 const drawn = (e) => e.blocks(0, e.blockCount()).map((b) => [b.kind, b.depth, b.text, b.attrs, isContainer(b) ? [] : b.spans]);
 
 // Three lines, or with a table of one row and two cells after the first.
-function open(WgEditor, table) {
-  const e = new WgEditor();
+function open(TpwEditor, table) {
+  const e = new TpwEditor();
   if (!table) {
     e.load('one\ntwo\nthree', 1);
     return e;
@@ -85,11 +85,11 @@ const IN_A_TABLE = {
   'the caret is at the start of its cell after a column went': [(e) => e.tableDeleteColumn(at(e, 2, 3), 0, 1, 10) - at(e, 1), 0],
 };
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   describe(`${name} does what the core does`, () => {
     for (const [scripts, table] of [[SCRIPTS, false], [IN_A_TABLE, true]]) {
       for (const [what, [run, expected]] of Object.entries(scripts)) {
-        test(what, () => assert.deepEqual(run(open(WgEditor, table)), expected));
+        test(what, () => assert.deepEqual(run(open(TpwEditor, table)), expected));
       }
     }
   });
@@ -109,7 +109,7 @@ test('random edits, marks, kinds and undo draw the same on both', { skip: backen
   const BLOCK_ATTRS = [['align', 'center'], ['align', null], ['indent', '2'], ['indent', '99'], ['checked', 'true']];
   for (let seed = 1; seed <= 150; seed++) {
     const rnd = random(seed);
-    const both = backends.map(({ WgEditor }) => open(WgEditor));
+    const both = backends.map(({ TpwEditor }) => open(TpwEditor));
     const log = [];
     for (let step = 1; step <= 25; step++) {
       const lines = leaves(both[1]);

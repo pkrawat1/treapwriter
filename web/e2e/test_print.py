@@ -30,12 +30,12 @@ def paras(n, text=''):
 
 def embed(ed, doc, css='', prepare='', options='{}'):
     ed.page.goto(f'{BASE}/e2e/embed.html')
-    ed.page.wait_for_function('window.wordgard')
+    ed.page.wait_for_function('window.treapwriter')
     if css:
         ed.page.add_style_tag(content=css)
     ed.js("""async ([doc, prepare, options, backend]) => {
       const parent = (prepare && eval(prepare)) || document.getElementById('host');
-      window.ed = await wordgard.createEditor({ parent, backend, doc, ...eval(`(${options})`) });
+      window.ed = await treapwriter.createEditor({ parent, backend, doc, ...eval(`(${options})`) });
     }""", [doc, prepare, options, ed.backend])
 
 
@@ -49,17 +49,17 @@ def on_paper(ed, look):
 
 
 FILL = """(n) => {
-  const e = wg.editor;
+  const e = tpw.editor;
   e.applyEdit(e.len(), e.len(), '\\n' + Array.from({ length: n }, (_, i) => `para ${i} end`).join('\\n'), 1, 0, 0);
-  wg.view._sync();
+  tpw.view._sync();
 }"""
 
 # `text` names the line to look at, else it is the first in the window.
 PLACE = """(text) => {
-  const v = wg.view, t = v.scroller.getBoundingClientRect().top;
+  const v = tpw.view, t = v.scroller.getBoundingClientRect().top;
   const l = v.leaves.find((x) => (text ? x.text === text : x.el.getBoundingClientRect().bottom > t + 1));
   return { text: l?.text, y: l?.el.getBoundingClientRect().top - t, sel: v.getSelection(), focus: document.activeElement === v.root,
-    above: v.virtualizeAbove, windowed: v.rows.length < 1000, marks: document.querySelectorAll('[data-wg-print]').length };
+    above: v.virtualizeAbove, windowed: v.rows.length < 1000, marks: document.querySelectorAll('[data-tpw-print]').length };
 }"""
 
 
@@ -68,10 +68,10 @@ def a_long_document_is_on_paper_once_and_the_page_is_as_it_was(ed):
     ed.open()
     ed.js(FILL, 4900)
     for where in (0.5, 1):
-        ed.js('(k) => { const s = wg.view.scroller; s.scrollTop = s.scrollHeight * k; }', where)
+        ed.js('(k) => { const s = tpw.view.scroller; s.scrollTop = s.scrollHeight * k; }', where)
         wait_frames(ed)
         ed.js("""() => {
-          const v = wg.view, t = v.scroller.getBoundingClientRect().top;
+          const v = tpw.view, t = v.scroller.getBoundingClientRect().top;
           v.focus();
           v.setSelection(v.leaves.find((l) => l.el.getBoundingClientRect().top > t + 100).start + 3);
         }""")
@@ -83,12 +83,12 @@ def a_long_document_is_on_paper_once_and_the_page_is_as_it_was(ed):
         after = ed.js(PLACE, before['text'])
         assert abs(after.pop('y') - before.pop('y')) <= 1, (before, after)
         eq(after, before)
-        text = ed.js('wg.editor.text ? wg.editor.text() : null')
+        text = ed.js('tpw.editor.text ? tpw.editor.text() : null')
         ed.type('Z')
-        ed.page.wait_for_function("wg.view.leaves.some((l) => /^parZa \\d+ end$/.test(l.text))")
+        ed.page.wait_for_function("tpw.view.leaves.some((l) => /^parZa \\d+ end$/.test(l.text))")
         ed.press('Mod+z')
-        ed.page.wait_for_function("!wg.view.leaves.some((l) => l.text.includes('Z'))")
-        eq(ed.js('wg.editor.text ? wg.editor.text() : null'), text)
+        ed.page.wait_for_function("!tpw.view.leaves.some((l) => l.text.includes('Z'))")
+        eq(ed.js('tpw.editor.text ? tpw.editor.text() : null'), text)
 
 
 # The mock takes minutes to read a table that long.
@@ -121,7 +121,7 @@ TWICE = """() => {
   const button = document.createElement('button'), input = document.createElement('input');
   input.type = 'file';
   document.body.append(button, input);
-  window.files = wordgard.attachExport(() => ed.view, button, input);
+  window.files = treapwriter.attachExport(() => ed.view, button, input);
 }"""
 
 
@@ -129,7 +129,7 @@ TWICE = """() => {
 def an_editor_with_a_file_menu_is_prepared_once(ed):
     embed(ed, paras(3000))
     ed.js(TWICE)
-    state = "[document.querySelectorAll('.wg-print-notice').length, ed.view.rows.length < 1000, ed.view.virtualizeAbove]"
+    state = "[document.querySelectorAll('.tpw-print-notice').length, ed.view.rows.length < 1000, ed.view.virtualizeAbove]"
     for lines, printing in ((0, [0, False]), (50_000, [1, True])):
         ed.js("(n) => { ed.editor.applyEdit(0, 0, 'more\\n'.repeat(n), 1, 0, 0); ed.view._sync(); }", lines)
         ed.js("dispatchEvent(new Event('beforeprint'))")
@@ -149,7 +149,7 @@ BOXES = {
     'dialog': ('dialog { width: 600px; height: 400px }', "(() => { const d = document.createElement('dialog'); document.body.append(d); d.showModal(); return d; })()"),
     'shadow': ('', """(() => {
       const root = document.getElementById('host').attachShadow({ mode: 'open' });
-      root.innerHTML = '<link rel="stylesheet" href="/wordgard.css"><div style="height: 400px; overflow: hidden"></div>';
+      root.innerHTML = '<link rel="stylesheet" href="/treapwriter.css"><div style="height: 400px; overflow: hidden"></div>';
       return root.lastChild;
     })()"""),
     'slot': ('', """(() => {
@@ -168,7 +168,7 @@ def what_the_editor_is_in_cuts_nothing_off(ed):
         got = numbers(paper(ed))
         if got != list(range(100)):
             wrong[name] = len(got)
-        eq(ed.js("""[document.querySelectorAll('[data-wg-print]').length, document.adoptedStyleSheets.some((s) => s.cssRules[0]?.cssText.includes('data-wg-print'))]"""), [0, False], name)
+        eq(ed.js("""[document.querySelectorAll('[data-tpw-print]').length, document.adoptedStyleSheets.some((s) => s.cssRules[0]?.cssText.includes('data-tpw-print'))]"""), [0, False], name)
     eq(wrong, {})
 
 
@@ -177,7 +177,7 @@ def the_page_after_the_editor_is_printed_after_it(ed):
     embed(ed, paras(100), prepare="document.body.insertAdjacentHTML('beforeend', '<p>HOST AFTER</p>')")
     pages = paper(ed)
     eq([i for i, p in enumerate(pages) if 'HOST AFTER' in p], [len(pages) - 1])
-    embed(ed, paras(300), '#host { height: 300px; overflow: auto } .wg-editor { height: auto !important }')
+    embed(ed, paras(300), '#host { height: 300px; overflow: auto } .tpw-editor { height: auto !important }')
     ed.js("document.getElementById('host').scrollTop = 2000")
     paper(ed)
     eq(ed.js("document.getElementById('host').scrollTop"), 2000)
@@ -193,12 +193,12 @@ def what_is_selected_does_not_show_on_paper(ed):
     mouse.down()
     mouse.move(b['x'] + 30, b['y'] + 10, steps=5)
     mouse.up()
-    eq(ed.js("document.querySelectorAll('#editor .wg-cell-selected').length"), 4)
-    eq(on_paper(ed, "getComputedStyle(document.querySelector('#editor .wg-cell-selected')).boxShadow"), 'none')
+    eq(ed.js("document.querySelectorAll('#editor .tpw-cell-selected').length"), 4)
+    eq(on_paper(ed, "getComputedStyle(document.querySelector('#editor .tpw-cell-selected')).boxShadow"), 'none')
     ed.page.set_viewport_size({'width': 1200, 'height': 900})
     ed.page.locator('#editor img').click()
-    ed.page.wait_for_selector('#editor .wg-atom-selected')
-    eq(on_paper(ed, "getComputedStyle(document.querySelector('#editor .wg-atom-selected')).outlineStyle"), 'none')
+    ed.page.wait_for_selector('#editor .tpw-atom-selected')
+    eq(on_paper(ed, "getComputedStyle(document.querySelector('#editor .tpw-atom-selected')).outlineStyle"), 'none')
 
 
 @test
@@ -214,24 +214,24 @@ def a_locked_document_prints_no_focus_ring(ed):
 @test
 def suggestions_show_their_bars_and_not_which_one_the_caret_is_in(ed):
     ed.open()
-    ed.js("wg.view.focus(); wg.view.setMode('suggest')")
+    ed.js("tpw.view.focus(); tpw.view.setMode('suggest')")
     ed.caret('This page', 4)
     ed.type(' new')
-    ed.page.wait_for_selector('#editor ins.wg-sug-ins')
+    ed.page.wait_for_selector('#editor ins.tpw-sug-ins')
     ed.caret('Bullets', 7)
     ed.press('Enter')
     ed.type('item')
     r = ed.leaf('Type any')
     ed.select(r['start'], r['start'] + 4)
     ed.press('Mod+b')
-    ed.page.wait_for_selector('#editor span.wg-sug-format')
+    ed.page.wait_for_selector('#editor span.tpw-sug-format')
     ed.select(r['start'] + 2, r['start'] + 2)
-    ed.page.wait_for_selector('#editor span.wg-sug-format.wg-sug-active')
-    active = "getComputedStyle(document.querySelector('#editor span.wg-sug-format')).backgroundColor"
+    ed.page.wait_for_selector('#editor span.tpw-sug-format.tpw-sug-active')
+    active = "getComputedStyle(document.querySelector('#editor span.tpw-sug-format')).backgroundColor"
     assert ed.js(active) != 'rgba(0, 0, 0, 0)'
     eq(on_paper(ed, active), 'rgba(0, 0, 0, 0)')
     # The browser draws nothing left of the text's own box.
-    bars = on_paper(ed, """[...document.querySelectorAll('#editor .wg-sug-block')].map((e) =>
+    bars = on_paper(ed, """[...document.querySelectorAll('#editor .tpw-sug-block')].map((e) =>
       e.getBoundingClientRect().left + parseFloat(getComputedStyle(e, '::after').left))""")
     assert bars and min(bars) > -0.1, bars
 
@@ -246,7 +246,7 @@ def nothing_runs_off_the_right_of_the_paper(ed):
     look = """(() => {
       const paper = document.documentElement.clientWidth;
       const right = (n) => { const r = document.createRange(); r.selectNodeContents(n); return r.getBoundingClientRect().right; };
-      return Math.max(...[...ed.view.root.querySelectorAll('td, p, pre, .wg-math, .wg-math *')].map(right)) - paper;
+      return Math.max(...[...ed.view.root.querySelectorAll('td, p, pre, .tpw-math, .tpw-math *')].map(right)) - paper;
     })()"""
     for name, doc in {'formula': f'<p>{formula}</p>', 'code': f'<pre>{"call(argument) + " * 30}</pre>', 'word': f'<p>{"W" * 300}</p>',
                       '20 columns': wide(20), '40 columns': wide(40), '63 columns': wide(63)}.items():
@@ -258,7 +258,7 @@ def nothing_runs_off_the_right_of_the_paper(ed):
 @test
 def a_table_leaves_no_room_for_its_toolbar(ed):
     embed(ed, '<p>above</p><table><tr><td>a</td></tr></table>')
-    gap = "document.querySelector('#host table').getBoundingClientRect().top - document.querySelector('#host .wg-dom > p').getBoundingClientRect().bottom"
+    gap = "document.querySelector('#host table').getBoundingClientRect().top - document.querySelector('#host .tpw-dom > p').getBoundingClientRect().bottom"
     assert ed.js(gap) > 30
     assert on_paper(ed, gap) <= 16
 
@@ -314,7 +314,7 @@ def a_picture_that_was_never_on_screen_is_waited_for(ed):
         for picture in (False, True):
             src = f'http://127.0.0.1:{server.server_port}/{ed.backend}.png'
             embed(ed, paras(3000) + (f'<p><img src="{src}" width="200"></p>' if picture else '') + '<p>last</p>')
-            eq(ed.js("document.querySelectorAll('#host .wg-dom img').length"), 0)
+            eq(ed.js("document.querySelectorAll('#host .tpw-dom img').length"), 0)
             data = ed.page.pdf(format='A4')
             eq(re.search(rb'/Subtype ?/Image', data) is not None, picture)
     finally:
@@ -351,9 +351,9 @@ def saved_html_prints_by_the_same_rules(ed):
 @test
 def the_collaboration_page_prints_its_documents_only(ed):
     ed.page.goto(f'{BASE}/dom-collab.html' + ('?backend=mock' if ed.backend == 'mock' else ''))
-    ed.page.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
+    ed.page.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
     ed.js("""() => {
-      const { editor, view } = wgc.clients.get('alice');
+      const { editor, view } = tpwc.clients.get('alice');
       editor.applyEdit(0, 0, Array.from({ length: 3000 }, (_, i) => `para ${i} end`).join('\\n') + '\\n', 1, 0, 0);
       view._sync();
     }""")

@@ -85,7 +85,7 @@ def a_fourth_click_still_selects_only_the_paragraph(ed):
     a = ed.leaf('This page edits')
     n = len(ed.leaves())
     box = ed.js("""(() => {
-      const el = wg.view.leaves.find((r) => r.text.startsWith('This page edits')).el;
+      const el = tpw.view.leaves.find((r) => r.text.startsWith('This page edits')).el;
       const r = document.createRange();
       r.setStart(el.firstChild, 6); r.setEnd(el.firstChild, 7);
       const b = r.getBoundingClientRect();
@@ -121,9 +121,9 @@ def selection_restored_after_render(ed):
     ed.caret('Numbered', 4)
     before = ed.sel()
     ed.js("""(() => {
-      const r = wg.view.leaves.find((x) => x.text.startsWith('Bullets'));
-      wg.editor.applyEdit(r.start, r.start, 'remote ', 2, Date.now(), -1);
-      wg.view.refresh();
+      const r = tpw.view.leaves.find((x) => x.text.startsWith('Bullets'));
+      tpw.editor.applyEdit(r.start, r.start, 'remote ', 2, Date.now(), -1);
+      tpw.view.refresh();
     })()""")
     # The core moves the local caret with the remote insert before it.
     sel = ed.sel()
@@ -145,7 +145,7 @@ def mapping_in_table_cells(ed):
     # A DOM point at a cell boundary maps into the cell's paragraph.
     pos = ed.js("""(() => {
       const td = document.querySelectorAll('#editor table td')[2];
-      return wg.view.domToPos(td, 0);
+      return tpw.view.domToPos(td, 0);
     })()""")
     eq(pos, ed.leaf('Notes')['start'])
 
@@ -154,14 +154,14 @@ def mapping_in_table_cells(ed):
 def mapping_next_to_atoms(ed):
     ed.open()
     info = ed.js("""(() => {
-      const atom = document.querySelector('#editor [data-wg-atom="math"]');
+      const atom = document.querySelector('#editor [data-tpw-atom="math"]');
       const p = atom.parentNode;
-      const row = p.wgRow;
+      const row = p.tpwRow;
       return {
         start: row.start, len: row.len,
-        before: wg.view.domToPos(p, 0),
-        after: wg.view.domToPos(p, 1),
-        inside: wg.view.domToPos(atom.firstChild, 0),
+        before: tpw.view.domToPos(p, 0),
+        after: tpw.view.domToPos(p, 1),
+        inside: tpw.view.domToPos(atom.firstChild, 0),
       };
     })()""")
     eq(info['before'], info['start'])
@@ -198,11 +198,11 @@ def clicking_an_image_or_formula_selects_it(ed):
     ed.js("""['copy', 'cut'].forEach((t) => document.addEventListener(t, (e) => {
       window.clip = { text: e.clipboardData.getData('text/plain') };
     }))""")
-    selected = "[...document.querySelectorAll('.wg-atom-selected')].map((n) => n.dataset.wgAtom)"
+    selected = "[...document.querySelectorAll('.tpw-atom-selected')].map((n) => n.dataset.tpwAtom)"
     original = ed.texts()
     for kind, prefix in [('image', '!['), ('math', '$$')]:
         ed.caret('This page', 5)
-        ed.page.click(f'#editor [data-wg-atom="{kind}"]')
+        ed.page.click(f'#editor [data-tpw-atom="{kind}"]')
         atom = ed.leaf(prefix)
         whole = {'anchor': atom['start'], 'head': atom['start'] + atom['len']}
         eq(ed.sel(), whole)
@@ -212,9 +212,9 @@ def clicking_an_image_or_formula_selects_it(ed):
         eq(ed.js('window.clip.text'), atom['text'])
         # A click in the text drops it again.
         ed.page.click('#editor h1')
-        ed.page.wait_for_function("!document.querySelector('.wg-atom-selected')", timeout=2000)
+        ed.page.wait_for_function("!document.querySelector('.tpw-atom-selected')", timeout=2000)
         for key in ('Backspace', 'Delete', 'Mod+x'):
-            ed.page.click(f'#editor [data-wg-atom="{kind}"]')
+            ed.page.click(f'#editor [data-tpw-atom="{kind}"]')
             ed.press(key)
             expected = ['' if t == atom['text'] else t for t in original]
             eq(ed.texts(), expected, key)
@@ -225,11 +225,11 @@ def clicking_an_image_or_formula_selects_it(ed):
             eq(ed.js(selected), [kind])
         # An arrow key lets go of it.
         ed.press('ArrowLeft')
-        ed.page.wait_for_function("!document.querySelector('.wg-atom-selected')", timeout=2000)
+        ed.page.wait_for_function("!document.querySelector('.tpw-atom-selected')", timeout=2000)
     # Shift+click extends the selection up to it, as for text.
     top = ed.leaf('This page')['start']
     ed.caret('This page', 0)
-    ed.page.click('#editor [data-wg-atom="image"]', modifiers=['Shift'])
+    ed.page.click('#editor [data-tpw-atom="image"]', modifiers=['Shift'])
     eq(ed.sel()['anchor'], top)
     eq(ed.js(selected), [])
 
@@ -238,10 +238,10 @@ def clicking_an_image_or_formula_selects_it(ed):
 def arrows_stop_at_a_formula_and_an_image(ed):
     """Each browser passes over them its own way, so the view moves here."""
     ed.open()
-    atoms = ed.js("wg.view.leaves.filter((r) => r.atom).map((r) => [r.start, r.start + r.len])")
+    atoms = ed.js("tpw.view.leaves.filter((r) => r.atom).map((r) => [r.start, r.start + r.len])")
     formula, image = atoms
     after = ed.leaf('const')['start']
-    before = ed.js('(p) => { const l = wg.view.index.prevLeaf(wg.view.index.leafAt(p)); return l.start + l.len; }', formula[0])
+    before = ed.js('(p) => { const l = tpw.view.index.prevLeaf(tpw.view.index.leafAt(p)); return l.start + l.len; }', formula[0])
 
     def walk(key, start, n):
         ed.select(start, start)
@@ -268,7 +268,7 @@ def arrows_go_past_a_formula_the_way_the_hebrew_around_it_reads(ed):
     in Chrome, and Firefox never stopped there."""
     hebrew = 'שלום עולם'
     fresh(ed, [[0, hebrew], [0, '$$x^2$$'], [0, '$$y$$'], [0, ''], [0, hebrew]])
-    rows = ed.js('wg.view.leaves.map((l) => [l.start, l.start + l.len])')
+    rows = ed.js('tpw.view.leaves.map((l) => [l.start, l.start + l.len])')
     (top, over), one, two, (empty, _), (below, _) = rows
     stops = [over, *one, *two, empty, below]
 
@@ -293,7 +293,7 @@ def arrows_go_past_a_formula_the_way_the_hebrew_around_it_reads(ed):
     # At the top of the text a formula goes by the line under it, and the arrow
     # that leads nowhere stands still.
     fresh(ed, [[0, '$$x^2$$'], [0, hebrew]])
-    (start, end), (text, _) = ed.js('wg.view.leaves.map((l) => [l.start, l.start + l.len])')
+    (start, end), (text, _) = ed.js('tpw.view.leaves.map((l) => [l.start, l.start + l.len])')
     eq(walk('ArrowRight', text, 4), [text, end, start, start, start])
     eq(walk('ArrowLeft', start, 2), [start, end, text])
 
@@ -304,7 +304,7 @@ def an_arrow_stops_at_a_formula_below_a_line_of_two_directions(ed):
     is drawn at the edge, and went past the formula."""
     for text, on, back in (('abc שלום', 'ArrowRight', 'ArrowLeft'), ('שלום abc', 'ArrowLeft', 'ArrowRight')):
         fresh(ed, [[0, text], [0, '$$x^2$$'], [0, text]])
-        (top, _), formula, (below, _) = ed.js('wg.view.leaves.map((l) => [l.start, l.start + l.len])')
+        (top, _), formula, (below, _) = ed.js('tpw.view.leaves.map((l) => [l.start, l.start + l.len])')
         for key, start, stops in ((on, top, [*formula, below]), (back, below, [*formula[::-1]])):
             ed.select(start, start)
             out = []

@@ -18,8 +18,8 @@ const ITALIC = 2;
 const CODE_MARK = 8;
 const CODE_BLOCK = 8;
 
-function typist(WgEditor, text = '') {
-  const editor = new WgEditor();
+function typist(TpwEditor, text = '') {
+  const editor = new TpwEditor();
   editor.load(text, 0);
   const index = new ModelIndex(editor);
   const ctx = { editor, index, author: 1, now: () => 0 };
@@ -65,10 +65,10 @@ const LITERAL = [
   'x**2 + y**2',
 ];
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   for (const text of LITERAL) {
     test(`${name}: typing "${text}" keeps every asterisk`, () => {
-      const t = typist(WgEditor).type(text);
+      const t = typist(TpwEditor).type(text);
       assert.equal(t.leaf().text, text);
       assert.equal(t.fired, 0, 'no rule fired on the way');
       assert.deepEqual(t.runs(), [{ text, marks: 0 }]);
@@ -76,7 +76,7 @@ for (const { name, WgEditor } of backends) {
   }
 
   test(`${name}: **bold** and *italic* at a word start still convert`, () => {
-    const t = typist(WgEditor).type('say **hi** and *so* on');
+    const t = typist(TpwEditor).type('say **hi** and *so* on');
     assert.equal(t.leaf().text, 'say hi and so on');
     assert.deepEqual(t.runs(), [
       { text: 'say ', marks: 0 },
@@ -88,18 +88,18 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: emphasis opens after a bracket and at the start of the text`, () => {
-    assert.equal(typist(WgEditor).type('(**b**) [*i*]').leaf().text, '(b) [i]');
-    assert.deepEqual(typist(WgEditor).type('**all**').runs(), [{ text: 'all', marks: BOLD }]);
+    assert.equal(typist(TpwEditor).type('(**b**) [*i*]').leaf().text, '(b) [i]');
+    assert.deepEqual(typist(TpwEditor).type('**all**').runs(), [{ text: 'all', marks: BOLD }]);
   });
 
   test(`${name}: a delimiter with a space just inside it is not emphasis`, () => {
     for (const text of ['a ** x**', 'a **x **', 'a * x*', 'a *x *']) {
-      assert.equal(typist(WgEditor).type(text).leaf().text, text);
+      assert.equal(typist(TpwEditor).type(text).leaf().text, text);
     }
   });
 
   test(`${name}: nothing fires inside inline code`, () => {
-    const t = typist(WgEditor, 'run now');
+    const t = typist(TpwEditor, 'run now');
     t.editor.toggleMark(t.at(0), t.at(7), CODE_MARK, true, 1, 0);
     // Typed at the end of the code run, so the new text is code too.
     t.type(' **x** *y* `z`');
@@ -109,7 +109,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a delimiter sitting in inline code is never consumed`, () => {
-    const t = typist(WgEditor, 'a **b c');
+    const t = typist(TpwEditor, 'a **b c');
     t.editor.toggleMark(t.at(2), t.at(5), CODE_MARK, true, 1, 0);
     t.sticky = 0;
     t.type('**');
@@ -118,7 +118,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: nothing fires in a code block`, () => {
-    const t = typist(WgEditor);
+    const t = typist(TpwEditor);
     t.editor.setBlockKind(t.at(0), t.at(0), CODE_BLOCK, 1, 0);
     t.type('**x** - y');
     assert.equal(t.leaf().text, '**x** - y');
@@ -127,7 +127,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: bold around a link, an italic word and a red word keeps all three`, () => {
     const text = '**go here it red';
-    const t = typist(WgEditor, text);
+    const t = typist(TpwEditor, text);
     const off = (word) => t.at(text.indexOf(word));
     t.editor.setMarkAttr(off('here'), off('here') + 4, 'link', 'https://example.com/', 1, 0);
     t.editor.toggleMark(off('it'), off('it') + 2, ITALIC, true, 1, 0);
@@ -147,7 +147,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: one undo puts both delimiters back and drops the mark`, () => {
-    const t = typist(WgEditor, 'say **hi*');
+    const t = typist(TpwEditor, 'say **hi*');
     t.type('*');
     assert.equal(t.leaf().text, 'say hi');
     assert.notEqual(t.editor.undo(), -1);

@@ -57,24 +57,24 @@ const HOOKS = {
 
 let core = null;
 
-// The compiled editor: { WgEditor, WgServer }. Fetched once per page. A
+// The compiled editor: { TpwEditor, TpwServer }. Fetched once per page. A
 // failed fetch is tried again by the next call.
 export function loadCore() {
-  core ??= import('../pkg/wordgard_wasm.js')
+  core ??= import('../pkg/treapwriter_wasm.js')
     .then(async (mod) => {
       await mod.default();
       return mod;
     })
     .catch((err) => {
       core = null;
-      throw new Error('wordgard: the WebAssembly core did not load', { cause: err });
+      throw new Error('treapwriter: the WebAssembly core did not load', { cause: err });
     });
   return core;
 }
 
 async function editorClass(backend) {
   // No quiet fallback: the mock is for tests and does not sync with the core.
-  return backend === 'mock' ? (await import('./mock-editor.js')).WgEditor : (await loadCore()).WgEditor;
+  return backend === 'mock' ? (await import('./mock-editor.js')).TpwEditor : (await loadCore()).TpwEditor;
 }
 
 // A tag at the start, or one that ends or stands alone anywhere. Text that
@@ -84,11 +84,11 @@ const LOOKS_LIKE_HTML = /^\s*<(?:!doctype|!--|[a-z][a-z0-9]*[\s/>])|<\/[a-z][a-z
 // Any form of `doc` as a snapshot. HTML and text go through an editor of
 // their own, so whatever the load took to build leaves nothing to undo or to
 // send in the one that shows it.
-function toSnapshot(WgEditor, doc, { atoms, author }) {
+function toSnapshot(TpwEditor, doc, { atoms, author }) {
   if (typeof doc === 'string') doc = LOOKS_LIKE_HTML.test(doc) ? { html: doc } : { text: doc };
-  if (doc === null || typeof doc !== 'object') throw new TypeError('wordgard: `doc` must be a snapshot, an HTML string or plain text');
+  if (doc === null || typeof doc !== 'object') throw new TypeError('treapwriter: `doc` must be a snapshot, an HTML string or plain text');
   if (typeof doc.html !== 'string' && typeof doc.text !== 'string') return doc;
-  const scratch = new WgEditor();
+  const scratch = new TpwEditor();
   try {
     scratch.load(typeof doc.html === 'string' ? '' : doc.text.replace(/\r\n?/g, '\n'), author);
     if (typeof doc.html !== 'string') return scratch.toJSON();
@@ -107,17 +107,17 @@ export async function createEditor({
   toolbar = true, find = true, comments = false, suggestions = false, wordCount = false, outline = true, versions = null, inputRules = true, print = true, notify = null,
   onChange, onTransaction, onSelectionChange, onFocus, onBlur,
 } = {}) {
-  if (!parent?.ownerDocument) throw new TypeError('wordgard: createEditor needs a `parent` element');
+  if (!parent?.ownerDocument) throw new TypeError('treapwriter: createEditor needs a `parent` element');
   if (phrases) setPhrases(phrases);
-  const WgEditor = editor ? editor.constructor : await editorClass(backend);
+  const TpwEditor = editor ? editor.constructor : await editorClass(backend);
   const authorId = typeof author === 'function' ? author : () => author;
   const convert = { atoms: new AtomRegistry(atoms), author: authorId() };
   // An editor of the host's may be waiting for its text from a server. One made
   // here has nobody else to give it the line that everything goes into.
   const alone = !editor;
   if (alone) doc ??= '';
-  editor ??= new WgEditor();
-  if (doc !== undefined) editor.fromJSON(toSnapshot(WgEditor, doc, convert));
+  editor ??= new TpwEditor();
+  if (doc !== undefined) editor.fromJSON(toSnapshot(TpwEditor, doc, convert));
   // Else it would keep every change of the day for a server to ask for. Each
   // load takes this back.
   if (alone) editor.setAlone?.(true);
@@ -129,7 +129,7 @@ export async function createEditor({
     into?.append(node);
     return node;
   };
-  const box = el('div', 'wg-editor');
+  const box = el('div', 'tpw-editor');
   const cleanups = [() => box.remove()];
   const destroy = () => {
     // Last built, first gone.
@@ -148,9 +148,9 @@ export async function createEditor({
   if (toolbar === true || toolbar?.nodeType === 1) bar = buildToolbar(toolbar === true ? box : toolbar, el, cleanups);
   else if (toolbar) bar = toolbar;
   // What an earlier version is shown in, over the text.
-  const stage = versions ? el('div', 'wg-stage', box) : box;
-  const scroller = el('div', 'wg-scroller', stage);
-  const sheet = el('div', 'wg-page', scroller);
+  const stage = versions ? el('div', 'tpw-stage', box) : box;
+  const scroller = el('div', 'tpw-scroller', stage);
+  const sheet = el('div', 'tpw-page', scroller);
   const root = el('div', '', sheet);
   root.setAttribute('aria-label', label ?? t('editor.label'));
   // Spaces at a line's end are lost without this, and typing with them, so it
@@ -209,7 +209,7 @@ export async function createEditor({
       ui.suggestions = attachSuggestions(view, { modeHost: bar?.modeHost ?? null, ...(suggestions === true ? {} : suggestions) });
     }
     if (wordCount) {
-      ui.wordCount = keep(new WordCount(wordCount === true ? el('span', '', el('div', 'wg-statusbar', box)) : wordCount));
+      ui.wordCount = keep(new WordCount(wordCount === true ? el('span', '', el('div', 'tpw-statusbar', box)) : wordCount));
       ui.wordCount.attach(view);
     }
     // After the comments, to have them still when the view goes.
@@ -238,7 +238,7 @@ export async function createEditor({
 // The toolbar row createEditor builds when the host brings none of its own:
 // undo and redo, the formatting controls and what can be inserted.
 function buildToolbar(into, el, cleanups) {
-  const row = el('div', 'wg-toolbar wg-fmt-row', into);
+  const row = el('div', 'tpw-toolbar tpw-fmt-row', into);
   cleanups.push(() => row.remove());
   const button = (label) => {
     const b = el('button', '', row);
@@ -286,7 +286,7 @@ function handle(view, ui, convert, destroy, alone) {
     offs[type]?.delete(fn);
   };
   const on = (type, fn) => {
-    if (!Object.hasOwn(HOOKS, type)) throw new TypeError(`wordgard: no event "${type}", only ${Object.keys(HOOKS).join(', ')}`);
+    if (!Object.hasOwn(HOOKS, type)) throw new TypeError(`treapwriter: no event "${type}", only ${Object.keys(HOOKS).join(', ')}`);
     off(type, fn);
     (offs[type] ??= new Map()).set(fn, addHook(view, HOOKS[type], fn));
     return () => off(type, fn);
@@ -295,7 +295,7 @@ function handle(view, ui, convert, destroy, alone) {
   const load = (doc) => {
     // It would replace this copy and tell no one, so peers would be left
     // editing another document.
-    if (editor.collabVersion() > 0) throw new Error('wordgard: this editor is in a collaboration session, so its document is not replaced but edited; see importIR and restoreJSON');
+    if (editor.collabVersion() > 0) throw new Error('treapwriter: this editor is in a collaboration session, so its document is not replaced but edited; see importIR and restoreJSON');
     const snapshot = toSnapshot(editor.constructor, doc, convert);
     ui.versions?.leave({ focus: false });
     ui.versions?.before('file');

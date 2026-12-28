@@ -9,14 +9,14 @@ def at(ed):
     return ed.js("""(() => {
       const el = document.activeElement;
       if (el.id === 'editor') return 'text';
-      const bars = { '.wg-table-toolbar': 'table', '.wg-image-tools': 'picture', '.wg-link-chip': 'link', '#format-toolbar': 'toolbar' };
+      const bars = { '.tpw-table-toolbar': 'table', '.tpw-image-tools': 'picture', '.tpw-link-chip': 'link', '#format-toolbar': 'toolbar' };
       return Object.entries(bars).find(([css]) => el.closest(css))?.[1] ?? el.tagName;
     })()""")
 
 
 def there_and_back(ed, bars):
     """Walks `bars` with Alt+F10 and leaves each with Escape."""
-    sel, cells = ed.sel(), ed.js('wg.view.cells.active')
+    sel, cells = ed.sel(), ed.js('tpw.view.cells.active')
     top = ed.js("document.getElementById('scroller').scrollTop")
     for n in range(1, len(bars) + 2):
         for _ in range(n):
@@ -25,7 +25,7 @@ def there_and_back(ed, bars):
         ed.press('Escape')
         ed.page.wait_for_timeout(30)
         eq(at(ed), 'text')
-        eq((ed.sel(), ed.js('wg.view.cells.active')), (sel, cells), f'Escape after {n} presses')
+        eq((ed.sel(), ed.js('tpw.view.cells.active')), (sel, cells), f'Escape after {n} presses')
         if not cells:
             eq(ed.dom_sel(), sel)
     eq(ed.js("document.getElementById('scroller').scrollTop"), top, 'the page stays')
@@ -34,7 +34,7 @@ def there_and_back(ed, bars):
 def table(ed):
     load(ed, 'one', 'two')
     ed.caret('one', None)
-    ed.js('wg.view.insertTable(3, 3)')
+    ed.js('tpw.view.insertTable(3, 3)')
     ed.type('cell')
 
 
@@ -58,7 +58,7 @@ def selected_cells_stay_selected_while_the_bar_is_used(ed):
     ed.page.mouse.move(box[1]['x'] + 20, box[1]['y'] + 10, steps=5)
     ed.page.mouse.up()
     ed.page.wait_for_timeout(50)
-    assert ed.js('wg.view.cells.active')
+    assert ed.js('tpw.view.cells.active')
     there_and_back(ed, ['table', 'toolbar'])
     if ed.backend == 'mock':
         return  # it cannot merge
@@ -90,7 +90,7 @@ def a_picture_and_a_link_have_their_bar_first(ed):
     # The buttons of the chip, from the keyboard.
     ed.press('Alt+F10')
     ed.press('ArrowLeft')
-    eq(ed.js('document.activeElement.className'), 'wg-link-remove')
+    eq(ed.js('document.activeElement.className'), 'tpw-link-remove')
     ed.press('Enter')
     eq((at(ed), ed.js("document.querySelectorAll('#editor a').length")), ('text', 0))
 
@@ -116,7 +116,7 @@ def a_read_only_view_has_the_link_and_the_outline_to_go_to(ed):
     ed.press('Mod+k')
     ed.type('example.test')
     ed.press('Enter')
-    ed.js('wg.view.setReadOnly(true)')
+    ed.js('tpw.view.setReadOnly(true)')
     ed.select(s + 1, s + 1)
     ed.page.wait_for_timeout(50)
     there_and_back(ed, ['link', 'toolbar'])

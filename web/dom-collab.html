@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8" />
-<title>wordgard-rust: DOM view collaboration</title>
+<title>treapwriter: DOM view collaboration</title>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="stylesheet" href="dom.css" />
 <link rel="stylesheet" href="dom-collab.css" />
@@ -12,16 +12,16 @@
 <link rel="stylesheet" href="ws-recovery.css" />
 <link rel="stylesheet" href="nav.css" />
 <link rel="icon" href="data:," />
-<body class="wg-app">
+<body class="tpw-app">
 
-<div class="wg-toolbar" role="toolbar" aria-label="Collaboration">
+<div class="tpw-toolbar" role="toolbar" aria-label="Collaboration">
   <span class="badge" id="backend-badge">backend: loading</span>
   <span class="badge" id="mode-badge"></span>
   <div class="sep"></div>
   <span class="stats">server v<b id="server-version">0</b></span>
   <span class="convergence-badge pending" id="convergence-badge" role="status">checking</span>
   <div class="spacer"></div>
-  <nav class="wg-nav" aria-label="Demo pages"><a href="dom.html">DOM editor</a><a href="dom-collab.html" aria-current="page">DOM collab</a><a href="canvas.html">Canvas (perf)</a><a href="collab.html">Canvas collab</a></nav>
+  <nav class="tpw-nav" aria-label="Demo pages"><a href="dom.html">DOM editor</a><a href="dom-collab.html" aria-current="page">DOM collab</a><a href="canvas.html">Canvas (perf)</a><a href="collab.html">Canvas collab</a></nav>
 </div>
 
 <div class="collab-people" id="people" role="group" aria-label="Whose screen to show"></div>

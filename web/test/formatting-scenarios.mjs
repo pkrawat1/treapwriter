@@ -1,6 +1,6 @@
 // Formatting scenarios shared by the mock suite (web/test/formatting.test.mjs)
-// and the wasm suite (crates/wordgard-wasm/tests-node/formatting.test.mjs).
-// Each runs against one backend's { WgEditor, WgServer } and returns only
+// and the wasm suite (crates/treapwriter-wasm/tests-node/formatting.test.mjs).
+// Each runs against one backend's { TpwEditor, TpwServer } and returns only
 // what a renderer reads, in block-relative terms, so the two backends'
 // different position models (the core's sentinel tokens, the mock's
 // newlines) cannot show through and both are held to one `expected`.
@@ -62,8 +62,8 @@ function sync(ed, server) {
 export const scenarios = [
   {
     name: 'typing at either edge of a link stays plain, typing inside stays linked',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('go here now', 1);
       ed.setMarkAttr(at(ed, 0, 3), at(ed, 0, 7), 'link', LINK, 1, 1);
       const caret = [3, 5, 7].map((o) => ed.markAttrsAt(at(ed, 0, o)));
@@ -80,8 +80,8 @@ export const scenarios = [
   },
   {
     name: 'at a block start the text to the right decides, except for a link',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('ab', 1);
       ed.setMarkAttr(at(ed, 0), at(ed, 0, 2), 'link', LINK, 1, 1);
       ed.setMarkAttr(at(ed, 0), at(ed, 0, 2), 'color', 'red', 1, 2);
@@ -91,8 +91,8 @@ export const scenarios = [
   },
   {
     name: 'colours extend like bold; a delete drops values and undo restores them',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('abcdef', 1);
       ed.setMarkAttr(at(ed, 0), at(ed, 0, 3), 'color', 'red', 1, 1);
       ed.setMarkAttr(at(ed, 0, 2), at(ed, 0, 5), 'highlight', 'yellow', 1, 2);
@@ -127,8 +127,8 @@ export const scenarios = [
   },
   {
     name: 'undo restores the mixed values a change replaced, redo puts it back',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('abcdefgh', 1);
       ed.setMarkAttr(at(ed, 0, 1), at(ed, 0, 4), 'color', 'red', 1, 1);
       ed.setMarkAttr(at(ed, 0, 5), at(ed, 0, 6), 'color', 'green', 1, 2);
@@ -147,8 +147,8 @@ export const scenarios = [
   },
   {
     name: 'explicit attrs on an insert replace the inherited ones; unknown keys, bad values and unsafe links are dropped',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('ab', 1);
       ed.setMarkAttr(at(ed, 0), at(ed, 0, 2), 'color', 'red', 1, 1);
       const attrs = { link: 'https://b.example', weight: 'bold', highlight: 'x;y' };
@@ -169,8 +169,8 @@ export const scenarios = [
   },
   {
     name: 'strike, subscript and superscript; superscript clears subscript in the same undo press',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('abcd', 1);
       ed.toggleMark(at(ed, 0), at(ed, 0, 4), STRIKE, true, 1, 1);
       ed.toggleMark(at(ed, 0, 1), at(ed, 0, 3), SUB, true, 1, 2);
@@ -187,8 +187,8 @@ export const scenarios = [
   },
   {
     name: 'Enter carries indent and alignment; a new task item starts unchecked',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('task', 1);
       ed.setBlockKind(at(ed, 0), at(ed, 0), TASK, 1, 1);
       ed.setBlockAttr(at(ed, 0), at(ed, 0), 'indent', '2', 1, 2);
@@ -209,8 +209,8 @@ export const scenarios = [
   },
   {
     name: "a join keeps the first block's attrs and undo brings the second's back",
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('one\ntwo', 1);
       ed.setBlockAttr(at(ed, 0), at(ed, 0), 'align', 'right', 1, 1);
       ed.setBlockAttr(at(ed, 1), at(ed, 1), 'indent', '3', 1, 2);
@@ -229,8 +229,8 @@ export const scenarios = [
   },
   {
     name: 'setBlockAttr over several blocks is one undo press; unknown keys and bad values are ignored',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('a\nb\nc', 1);
       ed.setBlockAttr(at(ed, 0), at(ed, 2), 'indent', '1', 1, 1);
       ed.setBlockAttr(at(ed, 0), at(ed, 2), 'indent', '9', 1, 2);
@@ -248,8 +248,8 @@ export const scenarios = [
   },
   {
     name: 'table geometry goes on the containers, by index',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('', 1);
       ed.insertTable(at(ed, 0), 2, 2, 1, 1);
       const kinds = () => ed.blocks(0, ed.blockCount()).map((b) => b.kind);
@@ -273,8 +273,8 @@ export const scenarios = [
   },
   {
     name: 'blocks() spans carry valued marks as a fourth element only where present',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       ed.load('ab\ncd', 1);
       ed.setMarkAttr(at(ed, 1), at(ed, 1, 1), 'link', LINK, 1, 1);
       const blocks = ed.blocks(0, 2);
@@ -294,10 +294,10 @@ export const scenarios = [
   },
   {
     name: 'concurrent valued marks and block attrs converge, the later writer winning an overlap',
-    run({ WgEditor, WgServer }) {
-      const server = new WgServer();
+    run({ TpwEditor, TpwServer }) {
+      const server = new TpwServer();
       const [a, b] = [1, 2].map(() => {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('abcdef\nline two', 0);
         return ed;
       });
@@ -338,7 +338,7 @@ export const scenarios = [
   },
   {
     name: 'every new key takes its well-formed values and refuses the rest',
-    run({ WgEditor }) {
+    run({ TpwEditor }) {
       const long = 'x'.repeat(256);
       const marks = {
         ins: [['a:0:0', 's1:4294967295:mb2k3j4f', 'q9:7:z'], ['a:1', 'A:1:0', 'a:4294967296:0', 'a:1:MB', '']],
@@ -358,7 +358,7 @@ export const scenarios = [
         'x-ref': [['', 'any; <text>', long], [`${long}x`, 'a\nb', '\u0085']],
         'x_ref': [[], ['a']],
       };
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('ab', 1);
       const wrong = [];
       const probe = (set, read, cases) => {
@@ -383,8 +383,8 @@ export const scenarios = [
   },
   {
     name: 'the lists open before a block are numbered by level',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       const items = [[10, 0], [0, 0], [10, 0], [10, 1], [10, 1], [10, 0], [9, 2], [10, 1], [14, 1], [10, 0]];
       ed.load(items.map(() => 'x').join('\n'), 1);
       items.forEach(([kind, level], i) => {
@@ -399,8 +399,8 @@ export const scenarios = [
   },
   {
     name: 'a start attribute sets or continues the number, across the blocks between lists',
-    run({ WgEditor }) {
-      const ed = new WgEditor();
+    run({ TpwEditor }) {
+      const ed = new TpwEditor();
       const items = [[10, '5'], [10], [0], [10, 'continue'], [0], [9], [0]];
       ed.load(items.map(() => 'x').join('\n'), 1);
       items.forEach(([kind, start], i) => {
@@ -416,10 +416,10 @@ export const scenarios = [
   },
   {
     name: 'suggestions and open keys stay on their text, and new text inside a suggested deletion is not deleted',
-    run({ WgEditor }) {
+    run({ TpwEditor }) {
       const out = {};
       for (const [key, value] of [['ins', 'i:2:0'], ['del', 'd:2:0'], ['x-ref', 'r']]) {
-        const ed = new WgEditor();
+        const ed = new TpwEditor();
         ed.load('one two three', 1);
         ed.setMarkAttr(at(ed, 0, 4), at(ed, 0, 7), key, value, 2, 1);
         ed.applyEdit(at(ed, 0, 7), at(ed, 0, 7), '>', 1, 2);

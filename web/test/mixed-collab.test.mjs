@@ -3,7 +3,7 @@
 // pictures on their way to the storage, undo and redo. After every step each
 // document must hold together, and after every pull they must be the same.
 //
-// WG_MIX_SEEDS and WG_MIX_FROM choose more or other runs, WG_MIX_STEPS how
+// TPW_MIX_SEEDS and TPW_MIX_FROM choose more or other runs, TPW_MIX_STEPS how
 // long each is. The mock is left out: its undo and block kinds are simpler.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,9 +23,9 @@ import { pasteIR } from '../src/clipboard-paste.js';
 import { ImageUploads } from '../src/dom/image-upload.js';
 import { WholeAtoms } from '../src/dom/whole-atoms.js';
 
-const SEEDS = Number(process.env.WG_MIX_SEEDS ?? 8);
-const FROM = Number(process.env.WG_MIX_FROM ?? 1);
-const STEPS = Number(process.env.WG_MIX_STEPS ?? 50);
+const SEEDS = Number(process.env.TPW_MIX_SEEDS ?? 8);
+const FROM = Number(process.env.TPW_MIX_FROM ?? 1);
+const STEPS = Number(process.env.TPW_MIX_STEPS ?? 50);
 const PEOPLE = 3;
 
 function mulberry(seed) {
@@ -64,7 +64,7 @@ function world(lib, seed) {
   let ids = 0;
   const now = () => (time += 5000);
   const fresh = () => String.fromCharCode(glyph++);
-  const server = new lib.WgServer();
+  const server = new lib.TpwServer();
 
   const ctx = (p, suggesting = false) => {
     const t = now();
@@ -73,7 +73,7 @@ function world(lib, seed) {
     return { editor, index, author, now: () => t, ...(suggesting ? { suggest } : {}) };
   };
   const people = Array.from({ length: PEOPLE }, (_, i) => {
-    const editor = new lib.WgEditor();
+    const editor = new lib.TpwEditor();
     editor.load('', 0);
     editor.setUndoCoalesceMs(0);
     const p = { name: `person ${i}`, author: i + 1, editor, index: new ModelIndex(editor), offline: 0, jobs: [] };
@@ -322,7 +322,7 @@ function run(lib, seed) {
       }
       settle(`after the last ${which}`);
     }
-    const late = new lib.WgEditor();
+    const late = new lib.TpwEditor();
     late.load('', 0);
     for (const batch of server.changesSince(0)) late.collabReceive(batch, false, []);
     assert.equal(late.docHash(), first.editor.docHash(), 'whoever comes late has the same');
@@ -333,18 +333,18 @@ function run(lib, seed) {
   }
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   if (name === 'mock') continue;
-  const { WgServer } = createRequire(import.meta.url)('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js');
+  const { TpwServer } = createRequire(import.meta.url)('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js');
   test(`${name}: three people doing everything at once keep one sound document`, () => {
     const total = { merges: 0, splits: 0 };
     for (let seed = FROM; seed < FROM + SEEDS; seed++) {
       try {
-        const done = run({ WgEditor, WgServer }, seed);
+        const done = run({ TpwEditor, TpwServer }, seed);
         total.merges += done.merges;
         total.splits += done.splits;
       } catch (err) {
-        err.message = `WG_MIX_FROM=${seed}: ${err.message}`;
+        err.message = `TPW_MIX_FROM=${seed}: ${err.message}`;
         throw err;
       }
     }

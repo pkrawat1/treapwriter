@@ -31,7 +31,7 @@ test('pointInLeaf inverts offsetInLeaf, preferring the earlier text node', () =>
 });
 
 test('an empty leaf maps to its content host, before the filler', () => {
-  const code = h('code', null, h('br', { 'data-wg-filler': '' }));
+  const code = h('code', null, h('br', { 'data-tpw-filler': '' }));
   const leaf = h('pre', null, code);
   const p = pointInLeaf(leaf, 0);
   assert.equal(p.node, code);
@@ -41,7 +41,7 @@ test('an empty leaf maps to its content host, before the filler', () => {
 });
 
 test('an atom counts its model length and maps to either side', () => {
-  const atom = h('span', { 'data-wg-atom': '', 'data-wg-len': '9', 'data-wg-text': '$$x^2$$..' }, h('sup', null, t('2')));
+  const atom = h('span', { 'data-tpw-atom': '', 'data-tpw-len': '9', 'data-tpw-text': '$$x^2$$..' }, h('sup', null, t('2')));
   const leaf = h('p', null, atom);
   assert.equal(nodeUnits(leaf), 9);
   assert.deepEqual(pointInLeaf(leaf, 0), { node: leaf, offset: 0 });
@@ -57,5 +57,5 @@ test('readLeafText turns newlines and inner brs into soft breaks, drops a traili
   assert.equal(readLeafText(h('p', null, t('a'), h('br'), t('b'), h('br')), SB), `a${SB}b`);
   assert.equal(readLeafText(h('p', null, t('a'), h('br'), h('br')), SB), `a${SB}`);
   assert.equal(readLeafText(h('p', null, h('br')), SB), '');
-  assert.equal(readLeafText(h('p', null, t('x'), h('br', { 'data-wg-filler': '' })), SB), 'x');
+  assert.equal(readLeafText(h('p', null, t('x'), h('br', { 'data-tpw-filler': '' })), SB), 'x');
 });

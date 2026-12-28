@@ -2,13 +2,13 @@
 from harness import test, eq, run
 from test_breaks import doc
 
-PICKER = '.wg-symbols'
+PICKER = '.tpw-symbols'
 FOCUSED = "document.activeElement.getAttribute('aria-label')"
-SHOWN = "[...document.querySelectorAll('.wg-symbols-grid button')].filter((b) => b.offsetParent).map((b) => b.textContent)"
+SHOWN = "[...document.querySelectorAll('.tpw-symbols-grid button')].filter((b) => b.offsetParent).map((b) => b.textContent)"
 
 
 def opened(ed):
-    ed.js("wg.ed.ui.symbols.open()")
+    ed.js("tpw.ed.ui.symbols.open()")
 
 
 @test
@@ -18,7 +18,7 @@ def by_name_and_enter(ed):
     if not ed.page.locator('[data-cmd=break]').is_visible():
         ed.page.click('[data-cmd=more]')
     ed.page.click('[data-cmd=break]')
-    ed.page.click('.wg-tb-choice >> text=Special character')
+    ed.page.click('.tpw-tb-choice >> text=Special character')
     eq(ed.js(FOCUSED), 'Search by name')
     ed.type('eur')
     eq(ed.js(SHOWN), ['\u20ac'])
@@ -49,7 +49,7 @@ def those_used_lately_are_first(ed):
     eq(ed.texts(), ['x\u03c9\u2014\u03c9'])
     opened(ed)
     eq(ed.js(SHOWN)[:3], ['\u03c9', '\u2014', '\u2013'])
-    eq(ed.js("wg.ed.ui.symbols.recent"), ['\u03c9', '\u2014'])
+    eq(ed.js("tpw.ed.ui.symbols.recent"), ['\u03c9', '\u2014'])
     # By its code, or by the character itself, and once.
     ed.type('U+03A9')
     eq(ed.js(SHOWN), ['\u03a9'])
@@ -94,8 +94,8 @@ def it_takes_the_format_and_the_place_of_what_is_selected(ed):
     opened(ed)
     ed.type('degree')
     ed.press('Enter')
-    eq(ed.js("[...document.querySelectorAll('.wg-dom p')][0].querySelector('strong, b, [style*=\"font-weight\"]')?.textContent"), '\u00b0')
-    ed.js("(() => { const s = wg.view.index.leafAt(wg.view.getSelection().head).start; wg.view.setSelection(s + 5, s + 8); })()")
+    eq(ed.js("[...document.querySelectorAll('.tpw-dom p')][0].querySelector('strong, b, [style*=\"font-weight\"]')?.textContent"), '\u00b0')
+    ed.js("(() => { const s = tpw.view.index.leafAt(tpw.view.getSelection().head).start; tpw.view.setSelection(s + 5, s + 8); })()")
     opened(ed)
     ed.type('inf')
     ed.page.click(f'{PICKER} button[aria-label="infinity"]')
@@ -108,18 +108,18 @@ def it_takes_the_format_and_the_place_of_what_is_selected(ed):
 def a_suggestion_while_suggesting_and_nothing_when_locked(ed):
     doc(ed, ['word'])
     ed.caret('word', 4)
-    ed.js("wg.view.setMode('suggest')")
+    ed.js("tpw.view.setMode('suggest')")
     opened(ed)
     ed.type('euro')
     ed.press('Enter')
-    eq(ed.js("document.querySelector('.wg-dom ins')?.textContent"), '\u20ac')
-    ed.js("wg.suggestions.rejectAll()")
+    eq(ed.js("document.querySelector('.tpw-dom ins')?.textContent"), '\u20ac')
+    ed.js("tpw.suggestions.rejectAll()")
     eq(ed.texts(), ['word'])
     opened(ed)
-    ed.js("wg.view.setReadOnly(true)")
+    ed.js("tpw.view.setReadOnly(true)")
     eq(ed.page.locator(PICKER).is_visible(), False)
-    eq(ed.js("wg.ed.ui.symbols.open()"), False)
-    eq(ed.js("import('/src/index.js').then((m) => m.typeText(wg.view, 'x'))"), False)
+    eq(ed.js("tpw.ed.ui.symbols.open()"), False)
+    eq(ed.js("import('/src/index.js').then((m) => m.typeText(tpw.view, 'x'))"), False)
 
 
 if __name__ == '__main__':

@@ -92,7 +92,7 @@ class DragMove {
     this.view = view;
     const { doc, root } = view;
     this.line = doc.createElement('div');
-    this.line.className = 'wg-drop-cursor';
+    this.line.className = 'tpw-drop-cursor';
     this.line.hidden = true;
     // Beside the text, never in it.
     (root.parentElement ?? doc.body).appendChild(this.line);
@@ -117,7 +117,7 @@ class DragMove {
   // would put a caret there on release.
   press(e) {
     const { view } = this;
-    e.target.closest('[data-wg-atom]').draggable = true;
+    e.target.closest('[data-tpw-atom]').draggable = true;
     const done = new AbortController();
     const opts = { capture: true, signal: done.signal };
     view.doc.addEventListener('mouseup', (up) => {
@@ -136,7 +136,7 @@ class DragMove {
     // A drag of selected text starts at its text node, and the placeholder of
     // an image has one.
     const el = e.target.nodeType === 1 ? e.target : e.target.parentElement;
-    const row = el?.closest('[data-wg-atom]') ? view._leafElFor(el)?.wgRow : null;
+    const row = el?.closest('[data-tpw-atom]') ? view._leafElFor(el)?.tpwRow : null;
     const atom = Boolean(row?.atom);
     let { from, to } = view._range();
     if (atom) {
@@ -227,7 +227,7 @@ class DragMove {
   _show({ pos, leaf, edge }) {
     const { line, view } = this;
     const r = (edge ? null : view._caretRect(leaf, pos)) ?? leaf.el.getBoundingClientRect();
-    line.classList.toggle('wg-drop-block', Boolean(edge));
+    line.classList.toggle('tpw-drop-block', Boolean(edge));
     line.hidden = false;
     // A page the host zooms scales the line's place and size with the text,
     // and one it shows scaled also moves what is fixed in it. A hundred

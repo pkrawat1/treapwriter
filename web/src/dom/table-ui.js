@@ -32,7 +32,7 @@ export class TableToolbar {
     this.signal = this._abort.signal;
     const doc = page.ownerDocument;
     this.el = doc.createElement('div');
-    this.el.className = 'wg-table-toolbar';
+    this.el.className = 'tpw-table-toolbar';
     this.el.setAttribute('contenteditable', 'false');
     this.el.setAttribute('role', 'toolbar');
     this.el.setAttribute('aria-label', t('table.label'));
@@ -73,7 +73,7 @@ export class TableToolbar {
     // As tall as the table and the bar over it. The bar sticks inside, which
     // the browser does without the lag of a scroll handler.
     this.track = doc.createElement('div');
-    this.track.className = 'wg-table-track';
+    this.track.className = 'tpw-table-track';
     this.track.append(this.el);
     page.append(this.track);
     keepPlaced(this.el, () => this._place(), this.signal);
@@ -128,8 +128,8 @@ export class TableToolbar {
       const what = rows && cols ? 'table.bothLeftOut' : rows ? 'table.rowsLeftOut' : 'table.columnsLeftOut';
       this.notify(t(what, ...[rows, cols].filter(Boolean)));
     };
-    root.addEventListener('wg-unmarked-change', unmarked);
-    root.addEventListener('wg-cells-left-out', leftOut);
+    root.addEventListener('tpw-unmarked-change', unmarked);
+    root.addEventListener('tpw-cells-left-out', leftOut);
     // A tap where the caret is already moves nothing that would tell of it.
     const pressed = () => {
       if (!this.el.hidden && this.more.hidden === view.finger) this.update();
@@ -144,8 +144,8 @@ export class TableToolbar {
         this.update();
       },
       destroy: () => {
-        root.removeEventListener('wg-unmarked-change', unmarked);
-        root.removeEventListener('wg-cells-left-out', leftOut);
+        root.removeEventListener('tpw-unmarked-change', unmarked);
+        root.removeEventListener('tpw-cells-left-out', leftOut);
         root.removeEventListener('click', pressed);
         this._close();
         this.view = null;

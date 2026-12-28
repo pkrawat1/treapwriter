@@ -106,8 +106,8 @@ test('spanWidth accepts HTML span layouts and refuses a full grid with spans', (
 });
 
 // "x", then a 3x3 table holding A1..C3 (row letter, column number).
-function tableDoc(WgEditor) {
-  const ed = new WgEditor();
+function tableDoc(TpwEditor) {
+  const ed = new TpwEditor();
   ed.load(ed.blockModel === 'newline' ? 'x\n' : 'x', 1);
   ed.insertTable(ed.len(), 3, 3, 1, 0);
   const tpos = tablePos(ed);
@@ -135,14 +135,14 @@ function texts(ed) {
   }));
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`[${name}] cellContent spans exactly a cell's text`, () => {
-    const ed = tableDoc(WgEditor);
+    const ed = tableDoc(TpwEditor);
     assert.deepEqual(texts(ed), [['A1', 'A2', 'A3'], ['B1', 'B2', 'B3'], ['C1', 'C2', 'C3']]);
   });
 
   test(`[${name}] clearCells empties a rectangle as one undo step`, () => {
-    const ed = tableDoc(WgEditor);
+    const ed = tableDoc(TpwEditor);
     const ctx = ctxOf(ed);
     const g = ed.tableAt(tablePos(ed));
     const rect = cellRect(g, cellAtSlot(g, 0, 1), cellAtSlot(g, 1, 2));
@@ -158,7 +158,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`[${name}] tableRectToClipIR copies just the sub-table`, () => {
-    const ed = tableDoc(WgEditor);
+    const ed = tableDoc(TpwEditor);
     const ctx = ctxOf(ed);
     const g = ed.tableAt(tablePos(ed));
     const ir = tableRectToClipIR(ctx.index, g.index, { top: 1, left: 1, bottom: 2, right: 2 });
@@ -168,7 +168,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`[${name}] header row and column widths are table attributes`, () => {
-    const ed = tableDoc(WgEditor);
+    const ed = tableDoc(TpwEditor);
     const ctx = ctxOf(ed);
     let g = ed.tableAt(tablePos(ed));
     assert.equal(isHeaderRow(g), false);
@@ -184,7 +184,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`[${name}] merge and split go through the core, or are off`, () => {
-    const ed = tableDoc(WgEditor);
+    const ed = tableDoc(TpwEditor);
     const ctx = ctxOf(ed);
     const g = ed.tableAt(tablePos(ed));
     const rect = { top: 0, left: 0, bottom: 1, right: 1 };

@@ -1,4 +1,4 @@
-# wordgard-rust
+# treapwriter
 
 A Rust + WebAssembly editor engine inspired by [Wordgard](https://wordgard.net/) (Marijn Haverbeke's 2026 successor to ProseMirror), focused on the parts that make collaborative editors hard:
 
@@ -18,7 +18,7 @@ The editor is a `contentEditable` view (`web/src/dom/`). The older canvas render
 Build the core once with `./scripts/build-wasm.sh`. `web/` is then a package with no dependencies and no build step, and `web/src/index.js` is its entry point.
 
 ```html
-<link rel="stylesheet" href="/web/wordgard.css" />
+<link rel="stylesheet" href="/web/treapwriter.css" />
 <div id="here" style="height: 600px"></div>
 <script type="module">
   import { createEditor } from '/web/src/index.js';
@@ -36,7 +36,7 @@ The editor fills the height of `parent` and scrolls inside it. In a parent witho
 | Option | Meaning |
 |---|---|
 | `doc` | A snapshot from `getJSON()`, an HTML string or plain text. A string counts as HTML when it holds markup. `{ html }` and `{ text }` say which it is. |
-| `editor` | A `WgEditor` you made yourself, in place of `doc`. A collaboration session starts this way. An editor made from `doc` is for one person: it does not keep its changes for a server, and `collabSendable()` throws once some are gone. For an editor of your own that no session will ever use, `editor.setAlone(true)` saves that memory too. |
+| `editor` | A `TpwEditor` you made yourself, in place of `doc`. A collaboration session starts this way. An editor made from `doc` is for one person: it does not keep its changes for a server, and `collabSendable()` throws once some are gone. For an editor of your own that no session will ever use, `editor.setAlone(true)` saves that memory too. |
 | `author` | The number edits are attributed to, or a function that returns it. Default 1. |
 | `readOnly`, `mode`, `label` | Start read-only. `mode` is `'edit'`, `'suggest'` (edits become suggestions to accept or reject) or `'view'`. The accessible name of the text. |
 | `plugins`, `atoms`, `keymap` | See below. `keymap: false` or a list of names leaves built-in shortcuts out. |
@@ -51,7 +51,7 @@ It returns `{ view, editor, ui, getJSON, setJSON, getHTML, setHTML, setReadOnly,
 
 The colours follow the `color-scheme` of the page around the editor. `data-theme="light"` or `"dark"` on the root element picks one.
 
-In a shadow root the page's styles do not reach the editor, so link `wordgard.css` in there. Set colours of your own on the element that holds the root: the sheet sets them anew for what is inside, over what the page around it gives.
+In a shadow root the page's styles do not reach the editor, so link `treapwriter.css` in there. Set colours of your own on the element that holds the root: the sheet sets them anew for what is inside, over what the page around it gives.
 
 With `print` on, the whole document is on paper and not only the part in the window. For as long as that takes, the elements around the editor lose their height, clipping, transforms and fixed position in print, and nothing else of the page changes. The paper size and margins are the page's own until the document has a page setup, whose header and footer Firefox does not print. Above 50,000 blocks a notice says that only the part on screen is printed.
 
@@ -125,13 +125,13 @@ atoms: {
 
 ### Your own attributes
 
-A mark or block attribute whose name starts with `x-` is yours, except for `x-wg-`, where the editor keeps the names that links to headings use, which text is a footnote and the page setup: `x-`, then 1 to 32 lowercase letters, digits or hyphens, with a value of at most 256 bytes and no control characters. Set one inside `view.command` with `ctx.editor.setMarkAttr(from, to, 'x-mention', 'u1', ctx.author, ctx.now())`, or `setBlockAttr` for the blocks from `from` to `to`. It shows as `data-x-...` on the element of its run or block, syncs to peers, and goes through copy, paste and HTML both ways. HTML does not keep one set on a table row.
+A mark or block attribute whose name starts with `x-` is yours, except for `x-tpw-`, where the editor keeps the names that links to headings use, which text is a footnote and the page setup: `x-`, then 1 to 32 lowercase letters, digits or hyphens, with a value of at most 256 bytes and no control characters. Set one inside `view.command` with `ctx.editor.setMarkAttr(from, to, 'x-mention', 'u1', ctx.author, ctx.now())`, or `setBlockAttr` for the blocks from `from` to `to`. It shows as `data-x-...` on the element of its run or block, syncs to peers, and goes through copy, paste and HTML both ways. HTML does not keep one set on a table row.
 
 Do not trust the value. It can come from a peer or from any page the user copied from.
 
 ## Text from outside
 
-A pasted page, an opened file and a peer's edit are all text somebody else wrote. None of it becomes markup: the document holds text, marks and attributes, each attribute is checked where it enters (`crates/wordgard-core/src/marks.rs`, `block.rs`) and again where it is drawn or exported, and a link opens only as `http`, `https`, `mailto` or `tel`.
+A pasted page, an opened file and a peer's edit are all text somebody else wrote. None of it becomes markup: the document holds text, marks and attributes, each attribute is checked where it enters (`crates/treapwriter-core/src/marks.rs`, `block.rs`) and again where it is drawn or exported, and a link opens only as `http`, `https`, `mailto` or `tel`.
 
 One thing does reach the network without a click: a picture whose address is `http` or `https` is fetched when it is shown, whoever put it there, as in any page. A host that wants none of that says so with `img-src`.
 
@@ -145,15 +145,15 @@ script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blo
 
 A pattern typed into the find bar that could take very long (`(a+)+$`) is tried in a worker first (`web/src/dom/find-worker.js`, loaded from beside `find-trial.js`) and given up after 5 seconds. Where a page allows no worker, the pattern runs on the page as it is. Replace all runs a pattern on the page without the trial.
 
-`wordgard-server` has no accounts: whoever can reach it and knows a document's id reads and writes that document. It takes a socket only from a page it served itself, or from an origin named with `--allow-origin`. Behind a proxy that changes the `Host` header, name the public origin there. One submit is at most 256 MB and has ten minutes to arrive while others wait for it, a document keeps at most 32 MB of comment operations, and nothing limits how many documents there are or how long their logs get. A batch is refused if it could leave one block or one run of text with more than 64 attributes that are not the editor's own (`x-` keys, and keys this version does not know).
+`treapwriter-server` has no accounts: whoever can reach it and knows a document's id reads and writes that document. It takes a socket only from a page it served itself, or from an origin named with `--allow-origin`. Behind a proxy that changes the `Host` header, name the public origin there. One submit is at most 256 MB and has ten minutes to arrive while others wait for it, a document keeps at most 32 MB of comment operations, and nothing limits how many documents there are or how long their logs get. A batch is refused if it could leave one block or one run of text with more than 64 attributes that are not the editor's own (`x-` keys, and keys this version does not know).
 
 ## Layout
 
 ```
-crates/wordgard-core       editor kernel: rope text, changesets, authorship treap, marks, blocks, history, collab
-crates/wordgard-wasm       wasm-bindgen bindings (WgEditor / WgServer)
-crates/wordgard-server     WebSocket authority for collaboration
-crates/wordgard-pm-bridge  reads ProseMirror steps into the core
+crates/treapwriter-core       editor kernel: rope text, changesets, authorship treap, marks, blocks, history, collab
+crates/treapwriter-wasm       wasm-bindgen bindings (TpwEditor / TpwServer)
+crates/treapwriter-server     WebSocket authority for collaboration
+crates/treapwriter-pm-bridge  reads ProseMirror steps into the core
 web/                       the editor and its demo pages (no framework, no bundler)
 docs/superpowers/          design specs (specs/) + execution plans (plans/)
 ```
@@ -176,9 +176,9 @@ python3 web/e2e/serve.py 8737 web
 ```sh
 cargo test --workspace
 node --test web/test/*.test.mjs                          # set TSC to a TypeScript compiler to check index.d.ts too
-node --test crates/wordgard-wasm/tests-node/*.test.mjs   # the core through its bindings
+node --test crates/treapwriter-wasm/tests-node/*.test.mjs   # the core through its bindings
 bash web/e2e/run.sh                                      # Chrome through Playwright for Python
-WG_BROWSER=firefox bash web/e2e/run.sh                   # the same tests in an installed Firefox, over WebDriver BiDi
+TPW_BROWSER=firefox bash web/e2e/run.sh                   # the same tests in an installed Firefox, over WebDriver BiDi
 python3 scripts/e2e-collab-ws.py                         # editors on the WebSocket server
 python3 scripts/long-session.py solo                     # a working day of one person, measured as it goes
 python3 scripts/long-session.py people                   # and of three, on the release server

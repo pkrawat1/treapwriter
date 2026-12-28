@@ -1,13 +1,13 @@
 // Dev-only fixture generator: drives REAL ProseMirror (prosemirror-model +
 // prosemirror-transform, with node/mark specs sourced from
 // prosemirror-schema-basic/-schema-list/-tables) to produce doc/step JSON
-// fixtures for crates/wordgard-pm-bridge/tests/fixtures/*.json. Never
+// fixtures for crates/treapwriter-pm-bridge/tests/fixtures/*.json. Never
 // invoked by `cargo test` — fixtures are committed files; see the crate
 // README's "Fixture validation" section.
 //
 // ## Schema naming
 //
-// The bridge's schema mapping (crates/wordgard-pm-bridge/src/schema_map.rs)
+// The bridge's schema mapping (crates/treapwriter-pm-bridge/src/schema_map.rs)
 // targets the camelCase PM node/mark type names a Tiptap editor
 // emits — "bulletList"/"orderedList"/"listItem"/"codeBlock"/
 // "hardBreak"/"tableRow"/"tableCell"/"tableHeader", marks "bold"/"italic"/
@@ -34,7 +34,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OUT_DIR = path.join(__dirname, "..", "..", "crates", "wordgard-pm-bridge", "tests", "fixtures");
+const OUT_DIR = path.join(__dirname, "..", "..", "crates", "treapwriter-pm-bridge", "tests", "fixtures");
 
 function buildSchema() {
   const withLists = addListNodes(basicSchema.spec.nodes, "paragraph block*", "block");
@@ -390,7 +390,7 @@ fixtures.push(
 // END of a heading. Real PM's `splitBlock` computes `typesAfter` from the
 // heading's *parent* content model when splitting at the heading's own
 // end, giving a trailing PARAGRAPH (not a second heading) — see
-// `splitTypesAfter` above. This is exactly what `crates/wordgard-pm-bridge`'s
+// `splitTypesAfter` above. This is exactly what `crates/treapwriter-pm-bridge`'s
 // `elide_last` rule (steps.rs) must match; see the crate README / task
 // report for which way this landed.
 fixtures.push(

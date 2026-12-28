@@ -78,7 +78,7 @@ const FILES = [
 ];
 
 test('the scan finds the kinds of literal it is meant to', () => {
-  const found = literals("a('Find and replace'); // 'Not this'\nb(`Replaced ${n}`, `${x} characters excluding spaces`, 'wg-find-row', 'aria-label');").filter(looksLikeText);
+  const found = literals("a('Find and replace'); // 'Not this'\nb(`Replaced ${n}`, `${x} characters excluding spaces`, 'tpw-find-row', 'aria-label');").filter(looksLikeText);
   assert.deepEqual(found, ['Find and replace', 'Replaced ${n}', '${x} characters excluding spaces']);
 });
 

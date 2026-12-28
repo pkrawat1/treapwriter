@@ -1,10 +1,10 @@
 // Footnotes and endnotes, as they are kept in the document.
 //
 // A note is text like any other: ordinary blocks at the end of the document
-// with the block attribute `x-wg-note=<id>`. So it takes formatting, links,
+// with the block attribute `x-tpw-note=<id>`. So it takes formatting, links,
 // comments, suggestions, undo and several writers at once as the rest does. Its
 // reference is one character of the text, a dagger with the mark attribute
-// `x-wg-note=<id>`. An editor from before notes shows a dagger there and the
+// `x-tpw-note=<id>`. An editor from before notes shows a dagger there and the
 // text at the end, and passes both on, since it does so with any `x-` key.
 //
 // The id starts with `f` for a footnote and `e` for an endnote. Numbers are
@@ -13,8 +13,8 @@
 // dagger, a block in a table, a value that is no id, a dagger in a note) is
 // text like any other.
 
-export const NOTE_KEY = 'x-wg-note';
-export const MARK_KEY = 'x-wg-mark';
+export const NOTE_KEY = 'x-tpw-note';
+export const MARK_KEY = 'x-tpw-mark';
 export const REF = '\u2020';
 const ID = /^[fe][a-z0-9]{1,40}$/;
 

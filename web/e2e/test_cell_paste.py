@@ -3,7 +3,7 @@ menu from the keyboard, and the collab page's table and find UI."""
 from harness import test, eq, run, BASE, MOD
 
 FILL = """(() => {
-  const v = wg.view, e = wg.editor;
+  const v = tpw.view, e = tpw.editor;
   const name = v.leaves.find((r) => r.text === 'Name');
   const g = e.tableAt(name.start);
   for (let i = g.cells.length - 1; i >= 0; i--) {
@@ -26,11 +26,11 @@ def fill(ed):
 
 
 def selected(ed, root='#editor'):
-    return ed.js(f"[...document.querySelectorAll('{root} td.wg-cell-selected')].map((td) => td.textContent)")
+    return ed.js(f"[...document.querySelectorAll('{root} td.tpw-cell-selected')].map((td) => td.textContent)")
 
 
 def cellsel_on(ed):
-    return ed.js("document.getElementById('editor').classList.contains('wg-cellsel')")
+    return ed.js("document.getElementById('editor').classList.contains('tpw-cellsel')")
 
 
 def cell_center(ed, text):
@@ -123,13 +123,13 @@ def clip_repeats_over_a_larger_selection(ed):
     ed.open()
     fill(ed)
     ed.js("""(() => {
-      const e = wg.editor, at = wg.view.leaves.find((r) => r.text === 'Name').start;
+      const e = tpw.editor, at = tpw.view.leaves.find((r) => r.text === 'Name').start;
       e.tableInsertRow(at, 2, true, 1, 0);
       e.tableInsertColumn(at, 2, true, 1, 0);
       const g = e.tableAt(at);
       const last = g.cells.find((c) => c.row === 3 && c.col === 3);
       e.applyEdit(last.pos, last.pos, 'end', 1, 0);
-      wg.view.refresh();
+      tpw.view.refresh();
     })()""")
     select_cells(ed, 'Name', 'end')
     eq(len(selected(ed)), 16)
@@ -146,8 +146,8 @@ def grid_over_merged_cells_loses_nothing(ed):
     ed.open()
     fill(ed)
     ed.js("""(() => {
-      wg.editor.tableMergeCells(wg.view.leaves.find((r) => r.text === 'b1').start, 1, 0, 1, 1, 1, 0);
-      wg.view.refresh();
+      tpw.editor.tableMergeCells(tpw.view.leaves.find((r) => r.text === 'b1').start, 1, 0, 1, 1, 1, 0);
+      tpw.view.refresh();
     })()""")
     eq(grid(ed)[1], ['b1|b2', 'b3'])
     ed.caret('b1', 0)
@@ -210,7 +210,7 @@ def undo_of_a_merge_selects_the_cells_again(ed):
     ed.open()
     fill(ed)
     select_cells(ed, 'b1', 'c2')
-    ed.page.click('.wg-table-toolbar [data-action=merge]')
+    ed.page.click('.tpw-table-toolbar [data-action=merge]')
     eq(len(grid(ed)[1]), 2)
     ed.press('Mod+z')
     eq(grid(ed)[1:], [['b1', 'b2', 'b3'], ['c1', 'c2', 'c3']])
@@ -219,7 +219,7 @@ def undo_of_a_merge_selects_the_cells_again(ed):
 
 def open_menu(ed, text):
     ed.page.mouse.click(*cell_center(ed, text), button='right')
-    ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
+    ed.page.wait_for_selector('.tpw-table-menu:not([hidden])')
 
 
 @test
@@ -230,7 +230,7 @@ def undo_of_a_new_or_deleted_row_or_column_selects_the_cells_again(ed):
         # A press on what is selected would drag it in Firefox.
         ed.caret('b3')
         select_cells(ed, 'b1', 'b2')
-        ed.page.click(f'.wg-table-toolbar [data-action={name}]')
+        ed.page.click(f'.tpw-table-toolbar [data-action={name}]')
         ed.press('Mod+z')
         eq(selected(ed), ['b1', 'b2'], name)
 
@@ -241,10 +241,10 @@ def table_menu_works_from_the_keyboard(ed):
     fill(ed)
     ed.caret('b2', 1)
     open_menu(ed, 'b2')
-    eq(ed.js("document.querySelector('.wg-table-menu').getAttribute('role')"), 'menu')
-    items = ed.js("[...document.querySelectorAll('.wg-table-menu [role^=menuitem]')].map((b) => b.textContent)")
+    eq(ed.js("document.querySelector('.tpw-table-menu').getAttribute('role')"), 'menu')
+    items = ed.js("[...document.querySelectorAll('.tpw-table-menu [role^=menuitem]')].map((b) => b.textContent)")
     assert 'Insert row below' in items
-    disabled = ed.js("[...document.querySelectorAll('.wg-table-menu [aria-disabled=true]')].map((b) => b.textContent)")
+    disabled = ed.js("[...document.querySelectorAll('.tpw-table-menu [aria-disabled=true]')].map((b) => b.textContent)")
     assert 'Split cell' in disabled or ed.backend == 'mock', disabled
     ed.press('ArrowDown')
     eq(ed.js("document.activeElement.textContent"), 'Insert row above')
@@ -256,20 +256,20 @@ def table_menu_works_from_the_keyboard(ed):
     ed.press('ArrowDown')
     eq(ed.js("document.activeElement.textContent"), 'Insert row below')
     ed.press('Enter')
-    assert ed.page.is_hidden('.wg-table-menu')
+    assert ed.page.is_hidden('.tpw-table-menu')
     eq(len(grid(ed)), 4, f'Enter ran the item {grid(ed)}')
     eq(ed.js("document.activeElement === document.querySelector('#editor') || document.querySelector('#editor').contains(document.activeElement)"), True)
     # Escape closes the menu and the caret stays in the cell.
     open_menu(ed, 'b2')
     ed.press('ArrowUp')
     ed.press('Escape')
-    assert ed.page.is_hidden('.wg-table-menu')
+    assert ed.page.is_hidden('.tpw-table-menu')
     ed.type('!')
     eq(grid(ed)[1][1], 'b2!')
     # Space runs an item too; the Menu key opens it from the caret.
     ed.press('ContextMenu')
-    ed.page.wait_for_selector('.wg-table-menu:not([hidden])')
-    eq(ed.js("document.activeElement.closest('.wg-table-menu') !== null"), True, 'keyboard open takes focus')
+    ed.page.wait_for_selector('.tpw-table-menu:not([hidden])')
+    eq(ed.js("document.activeElement.closest('.tpw-table-menu') !== null"), True, 'keyboard open takes focus')
     ed.press('ArrowDown')
     ed.press('Space')
     eq(len(grid(ed)), 5)
@@ -279,24 +279,24 @@ def table_menu_works_from_the_keyboard(ed):
 def collab_page_has_table_ui_and_find(ed):
     p = ed.page
     p.goto(f'{BASE}/dom-collab.html?latency=50')
-    p.wait_for_function('window.wgc && window.wgc.ready', timeout=15000)
-    p.wait_for_function('wgc.converged()', timeout=10000)
-    eq(p.evaluate("document.querySelectorAll('.wg-table-toolbar').length"), 2)
-    eq(p.evaluate("document.querySelectorAll('.wg-find').length"), 2)
-    p.evaluate("(() => { const v = wgc.clients.get('alice').view; v.focus(); v.insertTable(2, 2); })()")
+    p.wait_for_function('window.tpwc && window.tpwc.ready', timeout=15000)
+    p.wait_for_function('tpwc.converged()', timeout=10000)
+    eq(p.evaluate("document.querySelectorAll('.tpw-table-toolbar').length"), 2)
+    eq(p.evaluate("document.querySelectorAll('.tpw-find').length"), 2)
+    p.evaluate("(() => { const v = tpwc.clients.get('alice').view; v.focus(); v.insertTable(2, 2); })()")
     p.wait_for_selector('#alice-editor td')
-    p.wait_for_selector('.collab-client:first-of-type .wg-table-toolbar:not([hidden])')
+    p.wait_for_selector('.collab-client:first-of-type .tpw-table-toolbar:not([hidden])')
     box = p.evaluate("""(() => {
       const r = document.querySelector('#alice-editor td').getBoundingClientRect();
       return [r.left + 10, r.top + r.height / 2];
     })()""")
     p.mouse.click(*box, button='right')
-    p.wait_for_selector('.wg-table-menu:not([hidden])')
+    p.wait_for_selector('.tpw-table-menu:not([hidden])')
     p.keyboard.press('Escape')
     p.mouse.click(*box)
     p.keyboard.press(f'{MOD}+f')
-    p.wait_for_selector('.collab-client:first-of-type .wg-find:not([hidden])')
-    eq(p.evaluate("document.querySelectorAll('.wg-find:not([hidden])').length"), 1, 'only the focused column opens its bar')
+    p.wait_for_selector('.collab-client:first-of-type .tpw-find:not([hidden])')
+    eq(p.evaluate("document.querySelectorAll('.tpw-find:not([hidden])').length"), 1, 'only the focused column opens its bar')
 
 
 if __name__ == '__main__':

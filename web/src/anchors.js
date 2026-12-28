@@ -1,5 +1,5 @@
 // Places in the document that a link leads to. A block has one block attribute
-// for each name it is known by, `x-wg-at-<name>`, and a link to it is
+// for each name it is known by, `x-tpw-at-<name>`, and a link to it is
 // `#<name>`. A key each, so that two people who link to one heading at the same
 // time both keep their name for it. An editor from before this keeps an `x-`
 // attribute as one of the host's: it stays with the block through edits, copies
@@ -8,8 +8,8 @@
 import { blockText, breakOf, contentsLevels, isHeadingKind, pushInline } from './clipboard-ir.js';
 import { wordsOf } from './notes.js';
 
-const KEY = 'x-wg-at-';
-const NAME = /^[a-z0-9][a-z0-9-]{0,25}$/;
+const KEY = 'x-tpw-at-';
+const NAME = /^[a-z0-9][a-z0-9-]{0,24}$/;
 // What an id or a bookmark on a block may be called here.
 const MAX_FILE_NAME = 200;
 
@@ -204,7 +204,7 @@ function isStruck({ text, spans, attrs }) {
 // --- HTML
 
 // An id of ours on a page that has ids of its own.
-const ID = 'wg-';
+const ID = 'tpw-';
 export const htmlId = (name) => ID + name;
 const nameOfId = (id) => (id.startsWith(ID) && NAME.test(id.slice(ID.length)) ? id.slice(ID.length) : null);
 

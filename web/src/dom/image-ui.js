@@ -73,12 +73,12 @@ class ImageUi {
 
     const { signal } = this._abort;
     const { root } = view;
-    root.addEventListener('wg-paste-rejected', (e) => this._rejected(e.detail), { signal });
-    root.addEventListener('wg-paste-changed', (e) => {
+    root.addEventListener('tpw-paste-rejected', (e) => this._rejected(e.detail), { signal });
+    root.addEventListener('tpw-paste-changed', (e) => {
       const what = [...e.detail.changed].map(([name, n]) => t(`docx.${name}`, n));
       this._say(t('paste.changed', what.join(', ')));
     }, { signal });
-    root.addEventListener('wg-upload-failed', (e) => this.notify(t('image.uploadFailed', e.detail.name || t('image.unnamed'))), { signal });
+    root.addEventListener('tpw-upload-failed', (e) => this.notify(t('image.uploadFailed', e.detail.name || t('image.unnamed'))), { signal });
     // An image has its size only once it is loaded, and load does not bubble.
     root.addEventListener('load', () => this._place(), { signal, capture: true });
     onScroll(root, () => this._place(), signal);
@@ -123,17 +123,17 @@ class ImageUi {
   // --- inserting
 
   _buildForm() {
-    const form = this._el('form', 'wg-image-pop wg-image-form', { role: 'dialog', 'aria-label': t('image.insert') });
+    const form = this._el('form', 'tpw-image-pop tpw-image-form', { role: 'dialog', 'aria-label': t('image.insert') });
     form.hidden = true;
     this.form = form;
-    this.fileInput = this._el('input', 'wg-image-file', { type: 'file', accept: IMAGE_ACCEPT, multiple: '', tabindex: '-1', 'aria-label': t('image.choose') });
+    this.fileInput = this._el('input', 'tpw-image-file', { type: 'file', accept: IMAGE_ACCEPT, multiple: '', tabindex: '-1', 'aria-label': t('image.choose') });
     this.fileInput.hidden = true;
-    const choose = this._el('button', 'wg-image-choose', { type: 'button' }, t('image.choose'));
-    this.urlInput = this._el('input', 'wg-image-url', {
+    const choose = this._el('button', 'tpw-image-choose', { type: 'button' }, t('image.choose'));
+    this.urlInput = this._el('input', 'tpw-image-url', {
       type: 'text', inputmode: 'url', placeholder: t('image.url'), 'aria-label': t('image.urlLabel'), spellcheck: 'false',
     });
-    this.newAlt = this._el('input', 'wg-image-new-alt', { type: 'text', placeholder: t('image.alt'), 'aria-label': t('image.altLabel') });
-    this.applyButton = this._el('button', 'wg-image-apply', { type: 'submit' }, t('image.apply'));
+    this.newAlt = this._el('input', 'tpw-image-new-alt', { type: 'text', placeholder: t('image.alt'), 'aria-label': t('image.altLabel') });
+    this.applyButton = this._el('button', 'tpw-image-apply', { type: 'submit' }, t('image.apply'));
     this.chooseButton = choose;
     form.append(this.fileInput, choose, this.urlInput, this.newAlt, this.applyButton);
     this.host.appendChild(form);
@@ -220,18 +220,18 @@ class ImageUi {
   // --- the selected image
 
   _buildPopover() {
-    const pop = this._el('div', 'wg-image-pop wg-image-tools', { role: 'dialog', 'aria-label': t('image.label') });
+    const pop = this._el('div', 'tpw-image-pop tpw-image-tools', { role: 'dialog', 'aria-label': t('image.label') });
     pop.hidden = true;
     this.pop = pop;
-    this.altInput = this._el('input', 'wg-image-alt', { type: 'text', placeholder: t('image.alt'), 'aria-label': t('image.altLabel') });
-    const widths = this._el('span', 'wg-image-widths', { role: 'group', 'aria-label': t('image.width') });
+    this.altInput = this._el('input', 'tpw-image-alt', { type: 'text', placeholder: t('image.alt'), 'aria-label': t('image.altLabel') });
+    const widths = this._el('span', 'tpw-image-widths', { role: 'group', 'aria-label': t('image.width') });
     this.widthButtons = [...WIDTHS, null].map((pct) => {
       const b = this._el('button', '', { type: 'button', 'data-width': pct ?? 'original' }, pct ? t('image.percent', pct) : t('image.original'));
       b.addEventListener('click', () => this._resize(pct ? this._percent(pct) : undefined));
       widths.appendChild(b);
       return { pct, b };
     });
-    const remove = this._el('button', 'wg-image-delete', { type: 'button' }, t('image.delete'));
+    const remove = this._el('button', 'tpw-image-delete', { type: 'button' }, t('image.delete'));
     remove.addEventListener('click', () => this._delete());
     pop.append(this.altInput, widths, remove);
     this.host.appendChild(pop);
@@ -325,7 +325,7 @@ class ImageUi {
   // The rendered image, found anew each time: any render may replace it.
   _img() {
     const leaf = this._leaf();
-    return (leaf && this.view._leafRowAt(leaf.start)?.el?.querySelector('[data-wg-atom]')) ?? null;
+    return (leaf && this.view._leafRowAt(leaf.start)?.el?.querySelector('[data-tpw-atom]')) ?? null;
   }
 
   _place() {
@@ -337,7 +337,7 @@ class ImageUi {
     const left = this._side(img) < 0;
     const seen = clipToTable(img, r);
     this.handle.style.visibility = seen && (left ? seen.left === r.left : seen.right === r.right) ? '' : 'hidden';
-    this.handle.classList.toggle('wg-image-handle-left', left);
+    this.handle.classList.toggle('tpw-image-handle-left', left);
     this.handle.style.left = `${(left ? r.left : r.right) - host.left}px`;
     this.handle.style.top = `${r.bottom - host.top}px`;
     if (!this.pop.hidden) placeBy(this.pop, seen ?? r, { gap: 8, within: this.host });
@@ -380,7 +380,7 @@ class ImageUi {
 
   // The widest the image can show, which is its paragraph's width.
   _room() {
-    const el = this._img()?.closest('.wg-atom-block');
+    const el = this._img()?.closest('.tpw-atom-block');
     if (!el) return 0;
     const { paddingLeft, paddingRight } = this.doc.defaultView.getComputedStyle(el);
     return el.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
@@ -393,7 +393,7 @@ class ImageUi {
   // --- the corner handle
 
   _buildHandle() {
-    this.handle = this._el('div', 'wg-image-handle', { title: t('image.resize') });
+    this.handle = this._el('div', 'tpw-image-handle', { title: t('image.resize') });
     this.handle.hidden = true;
     this.host.appendChild(this.handle);
     let start = null;
@@ -446,7 +446,7 @@ class ImageUi {
   // How much wider the image gets per pixel the handle moves right. A centred
   // one grows on both sides, and one on the right has its handle on the left.
   _side(img) {
-    const block = img.closest('.wg-atom-block');
+    const block = img.closest('.tpw-atom-block');
     const { textAlign, direction } = this.doc.defaultView.getComputedStyle(block);
     if (textAlign === 'center') return 2;
     const right = textAlign === 'right' || textAlign === (direction === 'rtl' ? 'start' : 'end');

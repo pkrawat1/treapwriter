@@ -9,8 +9,8 @@ import { placeIn } from './anchors.js';
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
 
-export const NOTE_ATTR = 'data-wg-note';
-export const NOTE_MARK_ATTR = 'data-wg-note-mark';
+export const NOTE_ATTR = 'data-tpw-note';
+export const NOTE_MARK_ATTR = 'data-tpw-note-mark';
 
 const TO_NOTE = /^(?:_(?:ftn|edn)\d+|ftnt\d+|sd(?:foot|end)note\d+sym|(?:user-content-)?(?:fn|en)(?:[-:]\S+|\d+))$/i;
 const TO_REFERENCE = /^(?:_(?:ftn|edn)ref\d+|ftnt_ref\d+|sd(?:foot|end)note\d+anc|(?:user-content-)?(?:fn|en)ref\S+)$/i;

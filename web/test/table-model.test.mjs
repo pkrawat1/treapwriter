@@ -6,7 +6,7 @@
 // section).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { TABLE, ROW, CELL, PARAGRAPH } from '../src/canvas/layout.js';
 import { isLowSurrogate } from '../src/utf16.js';
 import { tableModel, textDelta } from '../src/plugins/table-model.js';
@@ -29,7 +29,7 @@ import { tableModel, textDelta } from '../src/plugins/table-model.js';
 // blockCount 13; table subtree is the 11 entries [1,12) -- matches Task 1's
 // independently-derived span of 11 for the same 2x2 shape (task-1-report.md).
 function buildFilledTableDoc() {
-  const ed = new WgEditor();
+  const ed = new TpwEditor();
   ed.load('x\n', 1);
   ed.insertTable(ed.len(), 2, 2, 1, 0);
   ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);

@@ -267,7 +267,7 @@ export const autoformatRules = {
 export function taskMouseDown(view, e) {
   if (e.button !== 0 || view.readOnly) return false;
   const li = e.target?.closest?.('li[data-kind="14"]');
-  if (!li || !li.wgRow || !view.root.contains(li)) return false;
+  if (!li || !li.tpwRow || !view.root.contains(li)) return false;
   const style = view.doc.defaultView.getComputedStyle(li);
   const box = li.getBoundingClientRect();
   const rtl = style.direction === 'rtl';
@@ -275,7 +275,7 @@ export function taskMouseDown(view, e) {
   const line = (parseFloat(style.fontSize) || 16) * 1.7;
   if ((rtl ? box.right - e.clientX : e.clientX - box.left) >= pad || e.clientY - box.top > line) return false;
   e.preventDefault();
-  const pos = li.wgRow.start;
+  const pos = li.tpwRow.start;
   view.command((ctx, from, to, sel) => (toggleChecked(ctx, pos) ? sel : null), 'block');
   return true;
 }
@@ -291,7 +291,7 @@ export function linkClick(view, e) {
     e.preventDefault();
     return true;
   }
-  const entry = e.button === 0 && !e.shiftKey && e.target?.closest?.('.wg-toc-link');
+  const entry = e.button === 0 && !e.shiftKey && e.target?.closest?.('.tpw-toc-link');
   if (entry) {
     e.preventDefault();
     view.contents.follow(entry);
@@ -303,7 +303,7 @@ export function linkClick(view, e) {
   e.preventDefault();
   // The click that ends a drag over the link's text selects it. Any click on
   // a picture does.
-  if (!mod && !selectionBy(view.root).isCollapsed && !a.querySelector('[data-wg-atom]')) return true;
+  if (!mod && !selectionBy(view.root).isCollapsed && !a.querySelector('[data-tpw-atom]')) return true;
   followLink(view, a.getAttribute('href'));
   return true;
 }

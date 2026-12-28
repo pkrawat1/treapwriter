@@ -1,13 +1,13 @@
 // Types of src/index.js. Written by hand, except for the core's own, which
 // wasm-pack writes beside the compiled module (scripts/build-wasm.sh).
 import type {
-  Attrs, Batch, Block, Snapshot, TextChange, WgEditor, WgServer,
-} from './pkg/wordgard_wasm.js';
+  Attrs, Batch, Block, Snapshot, TextChange, TpwEditor, TpwServer,
+} from './pkg/treapwriter_wasm.js';
 
 export type {
   Applied, Attrs, Batch, Block, Deletion, LogEntry, Sendable, Snapshot, SnapshotBlock, SnapshotRun, SnapshotStyle,
-  Span, TableCell, TableGrid, TextChange, WgEditor, WgServer,
-} from './pkg/wordgard_wasm.js';
+  Span, TableCell, TableGrid, TextChange, TpwEditor, TpwServer,
+} from './pkg/treapwriter_wasm.js';
 
 /** Positions count UTF-16 units, and each edge of a block takes one. */
 export interface Selection {
@@ -123,7 +123,7 @@ export interface AtomType<T extends object = any> {
 
 /** What `view.command` hands to its function. */
 export interface CommandContext {
-  editor: WgEditor;
+  editor: TpwEditor;
   index: ModelIndex;
   author: number;
   time: number;
@@ -155,10 +155,10 @@ export interface DomViewOptions {
 
 /** The editable document without anything around it. `createEditor` makes one. */
 export class DomView {
-  constructor(root: HTMLElement, editor: WgEditor, options?: DomViewOptions);
+  constructor(root: HTMLElement, editor: TpwEditor, options?: DomViewOptions);
   readonly root: HTMLElement;
   readonly doc: Document;
-  readonly editor: WgEditor;
+  readonly editor: TpwEditor;
   readonly readOnly: boolean;
   readonly index: ModelIndex;
   readonly mode: Mode;
@@ -199,7 +199,7 @@ export class DomView {
     kind?: ChangeKind,
   ): boolean;
   /** Runs `edit` as a change the user did not make: undo passes it over. */
-  applyUntracked(edit: (editor: WgEditor, ctx: CommandContext) => void, kind?: ChangeKind): void;
+  applyUntracked(edit: (editor: TpwEditor, ctx: CommandContext) => void, kind?: ChangeKind): void;
   /** Applies steps from the authority. Returns `extra` moved with the text. */
   applyRemote(batch: Batch, own?: boolean, extra?: number[]): number[];
   /** Tells the view that `editor` was changed directly. */
@@ -240,7 +240,7 @@ export interface EditorOptions {
   /** Opened before the editor shows, so it cannot be undone. */
   doc?: DocumentSource;
   /** An editor the host made, for instance one that joined a collaboration session. */
-  editor?: WgEditor;
+  editor?: TpwEditor;
   /** 'mock' runs without WebAssembly. For tests only. */
   backend?: 'mock';
   /** Who the user's edits belong to, 1 by default. */
@@ -290,7 +290,7 @@ export interface EditorOptions {
 
 export interface Editor {
   readonly view: DomView;
-  readonly editor: WgEditor;
+  readonly editor: TpwEditor;
   /** The parts around the text. Null for those left out. */
   readonly ui: EditorUi;
   getJSON(): Snapshot;
@@ -355,7 +355,7 @@ export interface FormatToolbar {
 export function createEditor(options: EditorOptions): Promise<Editor>;
 
 /** Fetches the compiled core once per page. */
-export function loadCore(): Promise<{ WgEditor: typeof WgEditor; WgServer: typeof WgServer }>;
+export function loadCore(): Promise<{ TpwEditor: typeof TpwEditor; TpwServer: typeof TpwServer }>;
 
 /** Replaces every earlier replacement, for controls built from now on. */
 export function setPhrases(phrases: Record<string, string | ((...args: any[]) => string)>): void;

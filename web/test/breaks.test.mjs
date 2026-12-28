@@ -36,9 +36,9 @@ describe('how a break is kept', () => {
   });
 
   test('what such an editor may write of it is still the break', () => {
-    assert.equal(breakIn('![Another name](wg:page-break =200)'), 'page-break');
-    assert.equal(breakIn('![](wg:line)'), 'line');
-    for (const text of ['![a](wg:lines)', 'a ![a](wg:line)', '![a](https://a.example/wg:line)', '---', '']) assert.equal(breakIn(text), null, text);
+    assert.equal(breakIn('![Another name](tpw:page-break =200)'), 'page-break');
+    assert.equal(breakIn('![](tpw:line)'), 'line');
+    for (const text of ['![a](tpw:lines)', 'a ![a](tpw:line)', '![a](https://a.example/tpw:line)', '---', '']) assert.equal(breakIn(text), null, text);
     assert.equal(breakOf({ kind: 8, inlines: [{ text: RULE, marks: 0 }] }), null, 'code is text');
   });
 
@@ -153,7 +153,7 @@ describe('Word files', () => {
     assert.equal(xml.match(/<w:pBdr>/g).length, 2);
     const [a, b] = xml.match(/<w:bottom [^>]*>/g);
     assert.notEqual(a, b, 'Word would draw one line for the two');
-    assert.doesNotMatch(xml, /wg:/);
+    assert.doesNotMatch(xml, /tpw:/);
     assert.deepEqual(shown((await docxToIR(bytes)).ir), LOOK);
   });
 
@@ -198,6 +198,6 @@ describe('Word files', () => {
 });
 
 test('saved HTML has no trace of how it is kept', () => {
-  assert.doesNotMatch(irToHtml(ALL), /wg:/);
-  assert.doesNotMatch(irToMarkdown(ALL), /wg:/);
+  assert.doesNotMatch(irToHtml(ALL), /tpw:/);
+  assert.doesNotMatch(irToMarkdown(ALL), /tpw:/);
 });

@@ -2,7 +2,7 @@
   "name": "pm-fixtures",
   "private": true,
   "version": "0.0.0",
-  "description": "Dev-only fixture generator: drives real ProseMirror (model/transform + schema packages) to produce doc/step JSON fixtures for crates/wordgard-pm-bridge/tests/fixtures. Not part of any build; cargo tests never invoke node.",
+  "description": "Dev-only fixture generator: drives real ProseMirror (model/transform + schema packages) to produce doc/step JSON fixtures for crates/treapwriter-pm-bridge/tests/fixtures. Not part of any build; cargo tests never invoke node.",
   "type": "module",
   "scripts": {
     "generate": "node generate.mjs"

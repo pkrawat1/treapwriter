@@ -15,7 +15,7 @@ FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'test'
 # what is wrong. The style of a suggestion lists its parts in no fixed order.
 SOUND = """async (client) => {
   const { DomView } = await import('/src/dom/dom-view.js');
-  const v = client ? wgc.clients.get(client).view : wg.view;
+  const v = client ? tpwc.clients.get(client).view : tpw.view;
   const lines = (root) => {
     const out = [];
     const walk = (n) => {
@@ -23,7 +23,7 @@ SOUND = """async (client) => {
       if (n.nodeType !== Node.ELEMENT_NODE) return;
       const type = ['OL', 'UL', 'LI', 'TD'].includes(n.tagName) ? [n.getAttribute('data-level'), n.getAttribute('value'), n.colSpan] : [];
       out.push([n.tagName, ...type].join(' '));
-      if (!n.dataset.wgAtom) n.childNodes.forEach(walk);
+      if (!n.dataset.tpwAtom) n.childNodes.forEach(walk);
     };
     root.childNodes.forEach(walk);
     return out;
@@ -60,7 +60,7 @@ def point(ed, text, off=0, client=''):
     `text`, scrolled to with the wheel if it is out of sight."""
     for _ in range(40):
         x, y, top, bottom = ed.js("""([text, off, client]) => {
-          const view = client ? wgc.clients.get(client).view : wg.view;
+          const view = client ? tpwc.clients.get(client).view : tpw.view;
           const walk = document.createTreeWalker(view.root, NodeFilter.SHOW_TEXT);
           for (let n = walk.nextNode(); n; n = walk.nextNode()) {
             const i = n.data.indexOf(text);
@@ -175,7 +175,7 @@ def a_caret_the_browser_takes_out_of_the_document_comes_back(ed):
         ed.js("document.getSelection().collapse(document.getElementById('wordcount').firstChild, 3)")
     ed.page.wait_for_function("""(end) => {
       const s = document.getSelection();
-      return wg.view.getSelection().head === end && wg.view.domToPos(s.anchorNode, s.anchorOffset) === end;
+      return tpw.view.getSelection().head === end && tpw.view.domToPos(s.anchorNode, s.anchorOffset) === end;
     }""", arg=end)
     eq(ed.sel(), {'anchor': end, 'head': end})
     eq(ed.dom_sel(), {'anchor': end, 'head': end})
@@ -190,7 +190,7 @@ def the_first_drag_keeps_where_it_began(ed):
     # from under a drag. Chrome then lost the start of the selection once the
     # mouse came back over it.
     ed.open()
-    top = lambda: ed.js("document.querySelector('.wg-statusbar').getBoundingClientRect().top")
+    top = lambda: ed.js("document.querySelector('.tpw-statusbar').getBoundingClientRect().top")
     before = top()
     start = ed.leaf('Type anywhere')['start']
     mouse = ed.page.mouse
@@ -342,7 +342,7 @@ def a_word_file_edited_saved_and_opened_again(ed):
     ed.open()
     with open(os.path.join(FIXTURES, 'word-lists-table.docx'), 'rb') as f:
         open_file(f.read())
-    ed.page.wait_for_function("wg.view.leaves.some((l) => l.text === 'Second')")
+    ed.page.wait_for_function("tpw.view.leaves.some((l) => l.text === 'Second')")
     click(ed, 'Second', 3)
     ed.press('Mod+ArrowRight')
     ed.press('Enter')
@@ -363,7 +363,7 @@ def a_word_file_edited_saved_and_opened_again(ed):
     ed.press('Mod+a')
     ed.press('Delete')
     open_file(data)
-    ed.page.wait_for_function("wg.view.leaves.some((l) => l.text === 'Between')")
+    ed.page.wait_for_function("tpw.view.leaves.some((l) => l.text === 'Between')")
     eq(ed.leaves(), edited)
     sound(ed, 'opened again')
 
@@ -375,7 +375,7 @@ def a_teacher_and_two_students_on_one_page(ed):
     p.set_viewport_size({'width': 1680, 'height': 950})
     pane = lambda who: f'.collab-client[data-client="{who}"]'
     agree = lambda after: (wait_converged(p), [sound(ed, f'{after}, for {who}', who) for who in ('alice', 'bob', 'carol')])
-    texts = lambda: p.evaluate("wgc.clients.get('alice').view.leaves.map((l) => l.text)")
+    texts = lambda: p.evaluate("tpwc.clients.get('alice').view.leaves.map((l) => l.text)")
 
     click(ed, 'Move the', 2, 'alice')
     ed.press('Mod+ArrowDown')
@@ -383,7 +383,7 @@ def a_teacher_and_two_students_on_one_page(ed):
     ed.type('The bee is a worker. It visits a thousand flowers a day.')
     ed.press('Enter')
     # This page has no button for a table.
-    p.evaluate("wgc.clients.get('alice').view.insertTable(2, 2)")
+    p.evaluate("tpwc.clients.get('alice').view.insertTable(2, 2)")
     for cell in ('Nurse', 'feeds brood', 'Guard'):
         ed.type(cell)
         ed.press('Tab')

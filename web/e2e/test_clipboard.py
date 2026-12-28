@@ -57,7 +57,7 @@ def end_paragraph(ed):
 def a_pasted_word_list_that_looks_different_here_says_so(ed):
     ed.open()
     end_paragraph(ed)
-    toast = "[...document.querySelectorAll('.wg-toast')].filter((t) => !t.hidden && t.textContent).map((t) => t.textContent).join()"
+    toast = "[...document.querySelectorAll('.tpw-toast')].filter((t) => !t.hidden && t.textContent).map((t) => t.textContent).join()"
     ed.js(PASTE_FIXTURE, 'word-mixed.html')
     assert 'looks as it did' not in ed.js(toast), 'an ordinary list has nothing to say'
     item = lambda sign, text: f"<p class=MsoListParagraph style='mso-list:l0 level1 lfo1'><span style='mso-list:Ignore'>{sign}<span>&nbsp; </span></span>{text}</p>"
@@ -80,7 +80,7 @@ def paste_word_html(ed):
     eq([(k, t) for k, t, _ in leaves[j:j + 5]], [
         (9, 'First point'), (9, 'Nested point'), (9, 'Second point'), (10, 'Step one'), (10, 'Step two H2O x2'),
     ], 'Word list paragraphs become lists without their marker text')
-    attrs = ed.js("(i) => wg.editor.blocks(i, i + 1)[0].attrs", ed.leaf('Nested point')['idx'])
+    attrs = ed.js("(i) => tpw.editor.blocks(i, i + 1)[0].attrs", ed.leaf('Nested point')['idx'])
     eq(attrs.get('indent'), '1', 'Word list level 2 is indent 1')
     for cell in ['Region', 'Total', 'North', '42']:
         assert cell in texts, f'table cell {cell} missing'
@@ -146,7 +146,7 @@ def mod_shift_v_without_a_paste_event_reads_the_clipboard(ed):
       document.getElementById('editor').dispatchEvent(new KeyboardEvent('keydown',
         { key: 'V', code: 'KeyV', [/Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey']: true, shiftKey: true, bubbles: true, cancelable: true }));
     }""")
-    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'two')", timeout=3000)
+    ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text === 'two')", timeout=3000)
     eq(ed.leaf('Numbered items')['text'], 'Numbered items count themselvesone')
     eq(ed.leaf('two')['kind'], 10)
 
@@ -166,10 +166,10 @@ def paste_in_code_block_is_plain(ed):
 def cell_leaves(ed, text):
     """[kind, text] of every block in the cell holding the leaf `text`."""
     return ed.js("""(t) => {
-      const e = wg.editor;
-      const g = e.tableAt(wg.view.leaves.find((r) => r.text.startsWith(t)).start);
+      const e = tpw.editor;
+      const g = e.tableAt(tpw.view.leaves.find((r) => r.text.startsWith(t)).start);
       const all = e.blocks(0, e.blockCount());
-      const at = wg.view.leaves.find((r) => r.text.startsWith(t)).idx;
+      const at = tpw.view.leaves.find((r) => r.text.startsWith(t)).idx;
       const c = g.cells.filter((c) => c.index < at).pop();
       const out = [];
       for (let i = c.index + 1; i < all.length && all[i].depth > all[c.index].depth; i++) out.push([all[i].kind, all[i].text]);
@@ -198,7 +198,7 @@ def paste_into_table_cell_keeps_blocks(ed):
 def image_pasted_into_a_table_cell_shows_there(ed):
     ed.open()
     cell = ed.js("""(() => {
-      const g = wg.editor.tableAt(wg.view.leaves.find((r) => r.text === 'Name').start);
+      const g = tpw.editor.tableAt(tpw.view.leaves.find((r) => r.text === 'Name').start);
       return g.cells.filter((c) => c.row === 1).map((c) => c.pos);
     })()""")
     ed.select(cell[1], cell[1])
@@ -222,7 +222,7 @@ def code_block_survives_select_all_cut_and_paste(ed):
     paste(ed, "<p>above</p><pre><code class='language-js'>const a = 1;\n  if (a) b();\n\n}</code></pre><p>below</p>", 'plain')
     want = [[0, 'above', None], [8, 'const a = 1;', 'js'], [8, '  if (a) b();', 'js'], [8, '', 'js'], [8, '}', 'js'], [0, 'below', None]]
     tail = """(n) => {
-      const e = wg.editor;
+      const e = tpw.editor;
       return e.blocks(e.blockCount() - n, e.blockCount()).map((b) => [b.kind, b.text, b.attrs?.lang ?? null]);
     }"""
     eq(ed.js(tail, len(want)), want, 'pasted from a page')
@@ -237,15 +237,15 @@ def code_block_survives_select_all_cut_and_paste(ed):
 def code_only_document_keeps_its_language_through_cut_and_paste(ed):
     ed.open()
     ed.press('Mod+a')
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     ed.press('Mod+a')
     ed.press('Backspace')
-    ed.js("wg.editor.setBlockKind(wg.view.leaves[0].start, wg.view.leaves[0].start, 0, 1, 0); wg.view.refresh()")
+    ed.js("tpw.editor.setBlockKind(tpw.view.leaves[0].start, tpw.view.leaves[0].start, 0, 1, 0); tpw.view.refresh()")
     paste(ed, "<pre><code class='language-js'>let x;\nlet y;</code></pre>", 'plain')
     ed.press('Mod+a')
     data = ed.js(CUT)
     paste(ed, data['html'], data['text'])
-    got = ed.js("wg.editor.blocks(0, wg.editor.blockCount()).map((b) => [b.kind, b.text, b.attrs?.lang ?? null])")
+    got = ed.js("tpw.editor.blocks(0, tpw.editor.blockCount()).map((b) => [b.kind, b.text, b.attrs?.lang ?? null])")
     eq(got, [[8, 'let x;', 'js'], [8, 'let y;', 'js']])
 
 
@@ -263,7 +263,7 @@ def own_copy_keeps_every_space_and_tab(ed):
     ed.open()
     start = end_paragraph(ed)
     text = '  lead  two   three\ttabbed '
-    ed.js("(a) => { wg.editor.applyEdit(a.pos, a.pos, a.text, 1, 0); wg.view.refresh(); }", {'pos': start, 'text': text})
+    ed.js("(a) => { tpw.editor.applyEdit(a.pos, a.pos, a.text, 1, 0); tpw.view.refresh(); }", {'pos': start, 'text': text})
     ed.select(start, start + len(text))
     data = ed.js(COPY)
     eq(data['text'], text)
@@ -288,7 +288,7 @@ def header_row_and_caption_survive(ed):
     data = ed.js(COPY)
     assert '<thead><tr><th scope="col"' in data['html'], data['html']
     n = ed.js("document.querySelectorAll('#editor table').length")
-    ed.js("(() => { const l = wg.view.leaves; const r = l[l.length - 1]; wg.view.setSelection(r.start, r.start); })()")
+    ed.js("(() => { const l = tpw.view.leaves; const r = l[l.length - 1]; tpw.view.setSelection(r.start, r.start); })()")
     paste(ed, data['html'], data['text'])
     eq(ed.js("document.querySelectorAll('#editor table').length"), n + 1)
     eq(ed.js(f"{last}.dataset.headerRow"), 'true', 'our own header row comes back')
@@ -301,20 +301,20 @@ def sheets_cell_formatting_reaches_the_text(ed):
     paste(ed, '<google-sheets-html-origin><table><tbody><tr>'
               '<td style="font-weight:bold;font-style:italic;color:#ff0000;background-color:#ffff00;text-align:right">s1</td>'
               '<td>s2</td></tr></tbody></table>', 's1\ts2')
-    row = ed.js("(i) => { const b = wg.editor.blocks(i, i + 1)[0]; return [b.spans[0][2], b.spans[0][3] ?? null, b.attrs?.align ?? null]; }", ed.leaf('s1')['idx'])
+    row = ed.js("(i) => { const b = tpw.editor.blocks(i, i + 1)[0]; return [b.spans[0][2], b.spans[0][3] ?? null, b.attrs?.align ?? null]; }", ed.leaf('s1')['idx'])
     # A mock cell holds inline content only, so it has no alignment.
     eq(row, [3, {'color': '#ff0000'}, 'right' if ed.backend == 'wasm' else None])
-    eq(ed.js("(i) => wg.editor.blocks(i, i + 1)[0].spans[0][2]", ed.leaf('s2')['idx']), 0)
+    eq(ed.js("(i) => tpw.editor.blocks(i, i + 1)[0].spans[0][2]", ed.leaf('s2')['idx']), 0)
 
 
 @test
 def pasted_list_nests_from_the_item_it_lands_in(ed):
     ed.open()
     r = ed.leaf('Bullets group')
-    ed.js("(p) => { wg.editor.setBlockAttr(p, p, 'indent', '1', 1, 0); wg.view.refresh(); }", r['start'])
+    ed.js("(p) => { tpw.editor.setBlockAttr(p, p, 'indent', '1', 1, 0); tpw.view.refresh(); }", r['start'])
     ed.caret('Bullets group', None)
     paste(ed, '<ul><li>x1</li><li>x2<ul><li>x3</li></ul></li></ul>', 'x')
-    level = lambda t: ed.js("(i) => wg.editor.blocks(i, i + 1)[0].attrs?.indent ?? '0'", ed.leaf(t)['idx'])
+    level = lambda t: ed.js("(i) => tpw.editor.blocks(i, i + 1)[0].attrs?.indent ?? '0'", ed.leaf(t)['idx'])
     eq([level('Bullets group'), level('x2'), level('x3')], ['1', '1', '2'])
     # Copying the two nested items brings no empty wrapper bullet.
     a, b = ed.leaf('x2'), ed.leaf('x3')
@@ -375,7 +375,7 @@ def paste_table_into_empty_paragraph(ed):
     for cell in ['x1', 'y1', 'x2', 'y2']:
         assert cell in last
     eq(ed.leaves()[-1][:2], [0, ''], 'an empty paragraph stays after the table')
-    eq(ed.sel()['head'], ed.js('(() => { const l = wg.view.leaves; return l[l.length - 1].start; })()'), 'the caret ends below the table')
+    eq(ed.sel()['head'], ed.js('(() => { const l = tpw.view.leaves; return l[l.length - 1].start; })()'), 'the caret ends below the table')
 
 
 @test
@@ -400,13 +400,13 @@ def copy_writes_semantic_html_and_text(ed):
 @test
 def copy_all_carries_marks_quote_code_and_table(ed):
     ed.open()
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     ed.press('Mod+a')
     html = ed.js(COPY)['html']
-    for frag in ['<h1>Wordgard DOM view</h1>', '<strong>bold</strong>', '<em>italic</em>', '<u>underlined</u>', '<code>code</code>',
+    for frag in ['<h1>Treapwriter DOM view</h1>', '<strong>bold</strong>', '<em>italic</em>', '<u>underlined</u>', '<code>code</code>',
                  '<blockquote><p>A quote line.', '<table', '<td', 'Name', '<pre><code>const greet']:
         assert frag in html, f'{frag} missing'
-    assert '<script' not in html and 'class="wg' not in html
+    assert '<script' not in html and 'class="tpw' not in html
 
 
 @test
@@ -431,7 +431,7 @@ def oversized_image_is_refused_and_reported(ed):
     n = len(ed.leaves())
     ed.js("""(a) => {
       window.__rejected = null;
-      document.getElementById('editor').addEventListener('wg-paste-rejected', (e) => { window.__rejected = e.detail; });
+      document.getElementById('editor').addEventListener('tpw-paste-rejected', (e) => { window.__rejected = e.detail; });
       const dt = (%s)(a);
       document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     }""" % MAKE_FILE, {'size': 6 * 1024 * 1024, 'name': 'huge.png'})
@@ -453,14 +453,14 @@ def pictures_that_word_left_on_its_own_disk_are_reported(ed):
         document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
       };
       window.__rejected = [];
-      document.getElementById('editor').addEventListener('wg-paste-rejected', (e) => { window.__rejected.push(e.detail.rejected); });
+      document.getElementById('editor').addEventListener('tpw-paste-rejected', (e) => { window.__rejected.push(e.detail.rejected); });
       paste('<p>no picture</p>');
       const img = (n) => `<img width=60 height=60 src="file:///C:/Temp/clip_image00${n}.png">`;
       paste(`<p class=MsoNormal>Beside ${img(1)}the text${img(2)}</p>`);
     }""")
     assert any('Beside' in t for t in ed.texts())
     eq(ed.js('window.__rejected'), [[{'name': 'Images in the pasted text (2)', 'reason': 'read'}]])
-    assert ed.js("[...document.querySelectorAll('.wg-toast')].some((e) => !e.hidden && e.textContent === 'Images in the pasted text (2) could not be read.')")
+    assert ed.js("[...document.querySelectorAll('.tpw-toast')].some((e) => !e.hidden && e.textContent === 'Images in the pasted text (2) could not be read.')")
 
 
 @test
@@ -475,7 +475,7 @@ def dropped_image_file_lands_where_dropped(ed):
       ed.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true }));
       ed.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true }));
     }""" % MAKE_FILE, {'b64': PIXEL, 'name': 'dropped.png'})
-    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.startsWith('![dropped]'))", timeout=5000)
+    ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text.startsWith('![dropped]'))", timeout=5000)
     texts = ed.texts()
     i = texts.index('Numbered items count themselves')
     assert texts[i + 1].startswith('![dropped](data:image/png;base64,'), texts[i + 1]
@@ -539,14 +539,14 @@ def what_another_page_copied_pastes_with_its_formats(ed):
     end_paragraph(ed)
     n = len(ed.leaves()) - 1
     ed.press('Mod+v')
-    ed.page.wait_for_function("wg.editor.textContent(0, wg.editor.len()).includes('Head')", timeout=5000)
+    ed.page.wait_for_function("tpw.editor.textContent(0, tpw.editor.len()).includes('Head')", timeout=5000)
     eq(ed.leaves()[n:][:6], [[2, 'Head', 0], [0, 'Plain bold link', 0], [9, 'one', 0], [9, 'two', 0], [0, 'a', 3], [0, 'b', 3]])
     html = ed.html()
     assert '<strong>bold</strong>' in html and 'href="https://a.example/x"' in html
 
 
 RUNS = """(i) => {
-  const [b] = wg.editor.blocks(i, i + 1);
+  const [b] = tpw.editor.blocks(i, i + 1);
   let at = 0;
   return b.spans.map(([len, , marks, attrs]) => [b.text.slice(at, (at += len)), marks, attrs ?? {}]).filter(([t]) => t);
 }"""
@@ -558,7 +558,7 @@ def runs(ed, text):
 
 
 def block_attrs(ed, text):
-    return ed.js('(i) => wg.editor.blocks(i, i + 1)[0].attrs', ed.leaf(text)['idx'])
+    return ed.js('(i) => tpw.editor.blocks(i, i + 1)[0].attrs', ed.leaf(text)['idx'])
 
 
 def pasted_at_end(ed, html, text='fallback', more=None):
@@ -691,7 +691,7 @@ def a_picture_copied_in_word_is_pasted_from_the_file_beside_it(ed):
       dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 'image.png', { type: 'image/png' }));
       document.getElementById('editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     }""", PIXEL)
-    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.startsWith('![image](data:image/png'))")
+    ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text.startsWith('![image](data:image/png'))")
 
 
 @test
@@ -702,7 +702,7 @@ def words_pasted_over_a_whole_line_keep_its_bullet_or_heading(ed):
     for start, kind in [('Bullets group', 9), ('Lists', 2)]:
         n = next(i for i, (_, t, _) in enumerate(leaves) if t.startswith(start))
         for html in (word, '<meta charset="utf-8"><p>new words</p>', '<meta charset="utf-8"><span>new words</span>'):
-            ed.js("""(n) => { const l = wg.view.leaves[n]; wg.view.setSelection(l.start, l.start + l.len); wg.view.root.focus(); }""", n)
+            ed.js("""(n) => { const l = tpw.view.leaves[n]; tpw.view.setSelection(l.start, l.start + l.len); tpw.view.root.focus(); }""", n)
             paste(ed, html, 'new words')
             eq([list(x[:2]) for x in ed.leaves()], [[k, 'new words' if i == n else t] for i, (k, t, _) in enumerate(leaves)], (start, html))
             eq(ed.leaves()[n][0], kind)
@@ -718,7 +718,7 @@ def paragraphs_pasted_into_an_empty_bullet_heading_or_quote_leave_the_first_in_i
     for start, kind in [('Bullets group', 9), ('Lists', 2), ('A quote line', 7)]:
         n = next(i for i, (_, t, _) in enumerate(leaves) if t.startswith(start))
         for html in (word, '<meta charset="utf-8"><p>one</p><p>two</p>'):
-            ed.js("""(n) => { const l = wg.view.leaves[n]; wg.view.setSelection(l.start, l.start + l.len); wg.view.root.focus(); }""", n)
+            ed.js("""(n) => { const l = tpw.view.leaves[n]; tpw.view.setSelection(l.start, l.start + l.len); tpw.view.root.focus(); }""", n)
             ed.press('Delete')
             eq(ed.leaves()[n][:2], [kind, ''])
             paste(ed, html, 'one\ntwo')

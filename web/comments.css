@@ -1,66 +1,66 @@
 /* Comment anchors and the panel of cards. Print draws neither. */
 @media screen {
-  .wg-comment.wg-comment-on {
-    background: var(--wg-comment);
-    border-bottom: 2px solid var(--wg-comment-line);
+  .tpw-comment.tpw-comment-on {
+    background: var(--tpw-comment);
+    border-bottom: 2px solid var(--tpw-comment-line);
   }
 
-  .wg-comment.wg-comment-active {
-    background: var(--wg-comment-active);
+  .tpw-comment.tpw-comment-active {
+    background: var(--tpw-comment-active);
   }
 
   /* A picture hides its own background, and a border would make it larger. */
-  .wg-comment.wg-image.wg-comment-on {
+  .tpw-comment.tpw-image.tpw-comment-on {
     border-bottom: 0;
-    box-shadow: 0 0 0 4px var(--wg-comment-line);
+    box-shadow: 0 0 0 4px var(--tpw-comment-line);
   }
 
-  .wg-comment.wg-image.wg-comment-active {
-    box-shadow: 0 0 0 4px var(--wg-comment-accent);
+  .tpw-comment.tpw-image.tpw-comment-active {
+    box-shadow: 0 0 0 4px var(--tpw-comment-accent);
   }
 
   /* The panel sits right of the page. A page with that much room beside it
      stays where it is, and one without moves left by what is missing. */
-  @container wg-scroller (min-width: 900px) {
-    .wg-scroller.wg-has-comments > .wg-page {
+  @container tpw-scroller (min-width: 900px) {
+    .tpw-scroller.tpw-has-comments > .tpw-page {
       margin-right: max(288px, (100cqw - 816px) / 2);
     }
   }
 }
 
-.wg-comments {
+.tpw-comments {
   position: absolute;
   top: 0;
   left: calc(100% + 16px);
   width: 264px;
   font: 13px/1.4 system-ui, sans-serif;
-  color: var(--wg-text);
+  color: var(--tpw-text);
 }
 
-.wg-comment-card {
+.tpw-comment-card {
   position: absolute;
   left: 0;
   width: 100%;
   box-sizing: border-box;
   padding: 8px 10px;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 8px;
-  box-shadow: 0 1px 2px var(--wg-shadow);
+  box-shadow: 0 1px 2px var(--tpw-shadow);
 }
 
-.wg-comment-card.wg-active,
-.wg-comment-composer {
-  border-color: var(--wg-comment-accent);
-  box-shadow: 0 2px 8px var(--wg-shadow);
+.tpw-comment-card.tpw-active,
+.tpw-comment-composer {
+  border-color: var(--tpw-comment-accent);
+  box-shadow: 0 2px 8px var(--tpw-shadow);
 }
 
-.wg-comment-card.wg-resolved {
+.tpw-comment-card.tpw-resolved {
   opacity: 0.65;
 }
 
-.wg-cc-head,
-.wg-cc-by {
+.tpw-cc-head,
+.tpw-cc-by {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -69,100 +69,100 @@
 
 /* A long name wraps beside the buttons, unless words of theirs in another
    language leave it no room to be read in. */
-.wg-cc-by {
+.tpw-cc-by {
   flex: 1 1 90px;
   min-width: 0;
 }
 
-.wg-cc-author {
+.tpw-cc-author {
   font-weight: 600;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.wg-cc-time {
-  color: var(--wg-text-muted);
+.tpw-cc-time {
+  color: var(--tpw-text-muted);
   font-size: 11px;
 }
 
-.wg-cc-actions {
+.tpw-cc-actions {
   margin-inline-start: auto;
   display: flex;
   gap: 4px;
 }
 
-.wg-comments button {
+.tpw-comments button {
   font: inherit;
   font-size: 12px;
   padding: 1px 6px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--tpw-border);
   border-radius: 4px;
-  background: var(--wg-control-bg);
+  background: var(--tpw-control-bg);
   cursor: pointer;
 }
 
-.wg-cc-quote {
+.tpw-cc-quote {
   margin: 6px 0 4px;
   padding-inline-start: 8px;
-  border-inline-start: 3px solid var(--wg-comment-accent);
-  color: var(--wg-text-muted);
+  border-inline-start: 3px solid var(--tpw-comment-accent);
+  color: var(--tpw-text-muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
 
 /* What people write reads the way its own letters do, whatever the page does. */
-.wg-cc-quote,
-.wg-cc-body,
-.wg-comments textarea {
+.tpw-cc-quote,
+.tpw-cc-body,
+.tpw-comments textarea {
   unicode-bidi: plaintext;
 }
 
-.wg-cc-body {
+.tpw-cc-body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.wg-cc-reply {
+.tpw-cc-reply {
   margin-top: 8px;
   padding-top: 6px;
-  border-top: 1px solid var(--wg-border);
+  border-top: 1px solid var(--tpw-border);
 }
 
-.wg-cc-replyform,
-.wg-cc-note:not(:empty) {
+.tpw-cc-replyform,
+.tpw-cc-note:not(:empty) {
   margin-top: 6px;
 }
 
-.wg-cc-row {
+.tpw-cc-row {
   display: flex;
   align-items: flex-end;
   gap: 4px;
   margin-top: 8px;
 }
 
-.wg-comments textarea {
+.tpw-comments textarea {
   flex: 1;
   min-width: 0;
   font: inherit;
   resize: vertical;
   box-sizing: border-box;
-  border: 1px solid var(--wg-field-border);
+  border: 1px solid var(--tpw-field-border);
   border-radius: 4px;
   padding: 3px 6px;
-  background: var(--wg-page-bg);
+  background: var(--tpw-page-bg);
   color: inherit;
 }
 
-.wg-comments textarea::placeholder {
-  color: var(--wg-text-muted);
+.tpw-comments textarea::placeholder {
+  color: var(--tpw-text-muted);
   opacity: 1;
 }
 
-.wg-comment-composer textarea {
+.tpw-comment-composer textarea {
   width: 100%;
 }
 
-.wg-cc-toggle {
+.tpw-cc-toggle {
   position: absolute;
   top: 0;
   left: 0;
@@ -170,16 +170,16 @@
 
 /* No room beside the page: the panel lies over it, and comments.js shows
    only the card in use, below the text it is about. */
-@container wg-scroller (max-width: 899.98px) {
-  .wg-comments {
-    --wg-comments-over: 1;
+@container tpw-scroller (max-width: 899.98px) {
+  .tpw-comments {
+    --tpw-comments-over: 1;
     left: auto;
     right: 8px;
     width: min(320px, 100% - 16px);
     z-index: 6;
   }
 
-  .wg-cc-toggle {
+  .tpw-cc-toggle {
     top: 6px;
     left: auto;
     right: 0;
@@ -187,12 +187,12 @@
 }
 
 @media (pointer: coarse) {
-  .wg-comments button {
+  .tpw-comments button {
     min-width: 40px;
     min-height: 40px;
   }
 
-  .wg-comments textarea {
+  .tpw-comments textarea {
     min-height: 40px;
   }
 }

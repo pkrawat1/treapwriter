@@ -17,8 +17,8 @@ import { NEVER } from '../src/dom/sliced.js';
 const LETTERS = 'abcdefgh';
 
 // 'above', a table of `rows` by `cols` that says a1 a2 / b1 b2 ..., 'below'.
-export function setup(WgEditor, rows = 3, cols = 2) {
-  const editor = new WgEditor();
+export function setup(TpwEditor, rows = 3, cols = 2) {
+  const editor = new TpwEditor();
   editor.load('above\nbelow', 0);
   const index = new ModelIndex(editor);
   let ids = 0;
@@ -63,11 +63,11 @@ export function setup(WgEditor, rows = 3, cols = 2) {
   return { editor, index, edit, sug, grid, pos, run, doc, show, say, texts, all };
 }
 
-for (const { name, WgEditor } of backends) {
-  const merges = WgEditor === backends.at(-1).WgEditor && name !== 'mock';
+for (const { name, TpwEditor } of backends) {
+  const merges = TpwEditor === backends.at(-1).TpwEditor && name !== 'mock';
 
   test(`${name}: a row inserted in suggest mode is there, marked, and goes when it is rejected`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     const before = s.doc();
     const { caret } = s.run(s.sug(), 'insertRow', 1, 1, 1);
     assert.deepEqual(s.show(), ['|a1|a2', '+t0||', '|b1|b2', '|c1|c2']);
@@ -88,7 +88,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a row deleted in suggest mode stays, struck, until that is accepted`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     const before = s.doc();
     const at = s.pos(0, 0);
     assert.deepEqual(s.run(s.sug(), 'deleteRow', 1), { caret: at, keep: true });
@@ -106,7 +106,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: rows side by side make one suggestion, others one each`, () => {
-    const s = setup(WgEditor, 4);
+    const s = setup(TpwEditor, 4);
     s.run(s.sug(), 'deleteRow', 1, 2);
     assert.deepEqual(s.show(), ['|a1|a2', '-t0|b1|b2', '-t0|c1|c2', '|d1|d2']);
     assert.deepEqual(s.say(), ['Remove 2 rows']);
@@ -126,7 +126,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: what the author types in a suggested row is part of it, and what someone else types goes with it`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     const before = s.doc();
     s.run(s.sug(), 'insertRow', 3);
     insertText(s.sug(), s.pos(3, 0), s.pos(3, 0), 'new');
@@ -147,7 +147,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a row the author suggested adding really goes, whatever is in it`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     const before = s.doc();
     s.run(s.sug(), 'insertRow', 1);
     insertText(s.sug(), s.pos(1, 0), s.pos(1, 0), 'new');
@@ -165,7 +165,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: a row one person added and another struck goes either way`, () => {
     for (const answer of [acceptAll, rejectAll]) {
-      const s = setup(WgEditor);
+      const s = setup(TpwEditor);
       s.run(s.sug(1), 'insertRow', 1);
       s.run(s.sug(2), 'deleteRow', 1);
       assert.deepEqual(s.show(), ['|a1|a2', '+t0-t1||', '|b1|b2', '|c1|c2']);
@@ -177,7 +177,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: deleting the table, or every row of it, suggests that the table goes`, () => {
     for (const change of [(s, who) => s.run(s.sug(who), 'deleteTable', 0), (s, who) => s.run(s.sug(who), 'deleteRow', 0, 2)]) {
-      const s = setup(WgEditor);
+      const s = setup(TpwEditor);
       const before = s.doc();
       assert.equal(change(s).keep, true);
       const table = s.all().find((r) => r.kind === TABLE);
@@ -198,7 +198,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: a header row turned on or off in suggest mode has a card and goes back`, () => {
     for (const had of [false, true]) {
-      const s = setup(WgEditor);
+      const s = setup(TpwEditor);
       if (had) toggleHeaderRow(s.edit(), s.grid());
       const table = () => s.all().find((r) => r.kind === TABLE).attrs;
       const [before, head] = [s.doc(), table().headerrow];
@@ -227,7 +227,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: the header row of a table the author suggested is part of that`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     s.editor.setBlockAttrAt(s.grid().index, 'ins', 'x1:1:rs', 1, 5);
     toggleHeaderRow(s.sug(1), s.grid());
     assert.deepEqual(s.say(), ['Add table']);
@@ -236,7 +236,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: whoever changes a table in a way that has no card is told`, { skip: !merges && 'no merges here' }, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     const said = [];
     const heard = (who) => {
       const ctx = s.sug(who);
@@ -260,7 +260,7 @@ for (const { name, WgEditor } of backends) {
   test(`${name}: column widths set beside suggested columns stay with their columns`, () => {
     for (const [op, kept, gone] of [['insertCol', '10,20,30,40', '10,30,40'], ['deleteCol', '10,20,30', '10,30']]) {
       for (const accept of [true, false]) {
-        const s = setup(WgEditor, 2, 3);
+        const s = setup(TpwEditor, 2, 3);
         const widths = () => s.all().find((r) => r.kind === TABLE).attrs.colwidths;
         s.run(s.sug(1), op, 1);
         setColumnWidths(s.sug(2), s.grid(), kept.split(',').map(Number));
@@ -276,7 +276,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: a cell merged out of a suggested column and another is not marked as if all of it were`, { skip: !merges && 'no merges here' }, () => {
     for (const op of ['insertCol', 'deleteCol']) {
-      const s = setup(WgEditor, 2, 3);
+      const s = setup(TpwEditor, 2, 3);
       s.run(s.sug(1), op, 1);
       mergeRect(s.edit(), s.grid(), { top: 0, left: 1, bottom: 0, right: 2 });
       assert.deepEqual(s.show()[0], op === 'insertCol' ? '|a1|a2|a3' : '|a1|a2a3');
@@ -284,7 +284,7 @@ for (const { name, WgEditor } of backends) {
         ? [['|a1|a2|a3', '|b1|b2|b3'], ['|a1|a2|a3', '|b1||b2|b3']]
         : [['|a1|a2a3', '|b1|b2|b3'], ['|a1|a3', '|b1|b3']]);
       // All of a struck column merged is still that.
-      const t = setup(WgEditor, 2, 3);
+      const t = setup(TpwEditor, 2, 3);
       t.run(t.sug(1), op, 1);
       mergeRect(t.edit(), t.grid(), { top: 0, left: 1, bottom: 1, right: 1 });
       assert.match(t.show()[0], op === 'insertCol' ? /^\|a1\|\+t0\|/ : /^\|a1\|-t0a2b2\|/);
@@ -299,7 +299,7 @@ for (const { name, WgEditor } of backends) {
       ['deleteRow', 1, at(0, 1, 1, 1), ['|a1|a2b2', '-t0|b1'], ['|a1|a2']],
       ['deleteRow', 0, at(0, 0, 1, 0), ['-t0|a1b1|a2', '|b2'], ['|b1|b2']],
     ]) {
-      const s = setup(WgEditor, 2, 2);
+      const s = setup(TpwEditor, 2, 2);
       s.run(s.sug(2), op, line);
       const before = s.doc();
       mergeRect(s.sug(1), s.grid(), rect);
@@ -318,7 +318,7 @@ for (const { name, WgEditor } of backends) {
   test(`${name}: whoever merges away the last cell of a suggested column is told, in any mode`, { skip: !merges && 'no merges here' }, () => {
     for (const op of ['insertCol', 'deleteCol']) {
       for (const mode of ['edit', 'sug']) {
-        const s = setup(WgEditor, 2, 3);
+        const s = setup(TpwEditor, 2, 3);
         const said = [];
         const ctx = () => ({ ...s[mode](), tell: (what) => said.push(what) });
         s.run(s.sug(2), op, 1);
@@ -329,14 +329,14 @@ for (const { name, WgEditor } of backends) {
       }
     }
     // Two columns of one suggestion merged with each other are still in it.
-    const t = setup(WgEditor, 2, 3);
+    const t = setup(TpwEditor, 2, 3);
     t.run(t.sug(2), 'deleteCol', 0, 1);
     mergeRect({ ...t.edit(), tell: (what) => assert.fail(what) }, t.grid(), { top: 0, left: 0, bottom: 1, right: 1 });
     assert.deepEqual(t.show(), ['|-t0a1a2b1b2|a3', '|b3']);
   });
 
   test(`${name}: a table of one column keeps its empty first row when the rows below go`, () => {
-    const s = setup(WgEditor, 2, 1);
+    const s = setup(TpwEditor, 2, 1);
     s.run(s.sug(1), 'insertRow', 0);
     s.run(s.sug(2), 'deleteRow', 1);
     s.run(s.sug(3), 'deleteRow', 2);
@@ -347,7 +347,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a table the author suggested adding is changed for real, and its deletion leaves nothing behind`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     s.run(s.edit(), 'deleteTable', 0);
     s.editor.clearHistory?.();
     const before = s.doc();
@@ -367,7 +367,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: every answer to rows and the text around and in them comes out right at once`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     const before = s.doc();
     const leaf = (text) => s.all().find((r) => r.leaf && r.text === text);
     // Joins above, in and below the table, and rows between them.
@@ -392,7 +392,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: the index of suggestions follows rows as they change`, () => {
-    const s = setup(WgEditor, 6);
+    const s = setup(TpwEditor, 6);
     const index = new SuggestionIndex(s.editor, { pacer: NEVER });
     const same = (what) => {
       index.update();
@@ -419,7 +419,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: rows that merged cells go through come back as they were`, { skip: !merges && 'no merges here' }, () => {
-    const s = setup(WgEditor, 4, 3);
+    const s = setup(TpwEditor, 4, 3);
     // a1 takes in b1, and b3 takes in c3 and d3.
     s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 1, 0, 1, 0);
     s.editor.tableMergeCells(s.pos(0, 0), 1, 2, 3, 2, 1, 0);
@@ -442,7 +442,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a column inserted in suggest mode is there, marked, and goes when it is rejected`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     s.editor.tableSetColumnWidths(s.pos(0, 0), [100, 200], 1, 0);
     s.editor.clearHistory?.();
     const before = s.doc();
@@ -468,7 +468,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a column deleted in suggest mode stays, struck, until that is accepted`, () => {
-    const s = setup(WgEditor, 2, 4);
+    const s = setup(TpwEditor, 2, 4);
     const before = s.doc();
     assert.deepEqual(s.run(s.sug(), 'deleteCol', 1, 2), { caret: s.pos(0, 0), keep: true });
     assert.deepEqual(s.show(), ['|a1|-t0a2|-t0a3|a4', '|b1|-t0b2|-t0b3|b4']);
@@ -492,7 +492,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a column the author suggested adding really goes, and every column is the table`, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     const before = s.doc();
     s.run(s.sug(), 'insertCol', 2);
     insertText(s.sug(), s.pos(1, 2), s.pos(1, 2), 'x');
@@ -508,7 +508,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: rows and columns added and struck by two people are answered one by one and at once`, () => {
     const build = () => {
-      const s = setup(WgEditor);
+      const s = setup(TpwEditor);
       s.run(s.sug(1), 'insertCol', 1);
       s.run(s.sug(2), 'insertRow', 1);
       s.run(s.sug(2), 'deleteCol', 0);
@@ -537,7 +537,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: the index of suggestions follows columns as they change`, () => {
-    const s = setup(WgEditor, 3, 3);
+    const s = setup(TpwEditor, 3, 3);
     const index = new SuggestionIndex(s.editor, { pacer: NEVER });
     const same = (what) => {
       index.update();
@@ -565,7 +565,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: columns that merged cells go through come back as they were`, { skip: !merges && 'no merges here' }, () => {
-    const s = setup(WgEditor, 3, 4);
+    const s = setup(TpwEditor, 3, 4);
     // a1 takes in a2, and b2 takes in b3.
     s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 0, 1, 1, 0);
     s.editor.tableMergeCells(s.pos(0, 0), 1, 1, 1, 2, 1, 0);
@@ -584,7 +584,7 @@ for (const { name, WgEditor } of backends) {
     assert.equal(s.editor.tablesValid(), true);
     assert.deepEqual(s.show(), ['|a1a2|a3|a4', '|b1||b2b3|b4', '|c1||c3|c4']);
     // Both columns of a merged cell take it with them.
-    const m = setup(WgEditor, 2, 3);
+    const m = setup(TpwEditor, 2, 3);
     m.editor.tableMergeCells(m.pos(0, 0), 0, 0, 0, 1, 1, 0);
     m.run(m.sug(), 'deleteCol', 0, 1);
     assert.deepEqual(m.show(), ['|-t0a1a2|a3', '|-t0b1|-t0b2|b3']);
@@ -595,7 +595,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: a column whose only cell is in a suggested row goes with either`, { skip: !merges && 'no merges here' }, () => {
     const build = () => {
-      const s = setup(WgEditor, 2, 3);
+      const s = setup(TpwEditor, 2, 3);
       s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 1, 1, 1, 0);
       s.editor.clearHistory();
       const before = s.doc();
@@ -619,7 +619,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a cell of a suggested column merged with one beside it takes no other column along`, { skip: !merges && 'no merges here' }, () => {
-    const s = setup(WgEditor);
+    const s = setup(TpwEditor);
     s.run(s.sug(), 'insertCol', 0);
     // As a peer that knows nothing of suggested columns does it.
     s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 0, 1, 1, 0);
@@ -634,7 +634,7 @@ for (const { name, WgEditor } of backends) {
     const split = (s) => splitCell(s.edit(), s.grid(), s.grid().cells[0]);
     const left = (s) => rejectedAndAccepted(s).map((rows) => rows.join(' '));
     // A new line in front of the one the text is in.
-    const col = setup(WgEditor);
+    const col = setup(TpwEditor);
     const before = col.doc();
     col.run(col.sug(), 'insertCol', 0);
     merge(col, 0, 1);
@@ -645,20 +645,20 @@ for (const { name, WgEditor } of backends) {
     col.editor.undo();
     col.editor.undo();
     assert.deepEqual(col.doc(), before);
-    const row = setup(WgEditor);
+    const row = setup(TpwEditor);
     row.run(row.sug(), 'insertRow', 0);
     merge(row, 1, 0);
     const caret = split(row);
     assert.equal(caret, row.pos(1, 0), 'the caret is with the text');
     assert.deepEqual(row.show(), ['+t0||', '|a1|a2', '|b1|b2', '|c1|c2']);
     // One that is struck: what was merged into it is not.
-    const struck = setup(WgEditor);
+    const struck = setup(TpwEditor);
     struck.run(struck.sug(), 'deleteCol', 0);
     merge(struck, 0, 1);
     split(struck);
     assert.deepEqual(struck.show(), ['|-t0|a1a2', '|-t0b1|b2', '|-t0c1|c2']);
     // All of it in one suggestion stays in it.
-    const own = setup(WgEditor, 1);
+    const own = setup(TpwEditor, 1);
     own.run(own.sug(), 'insertCol', 0);
     own.run(own.sug(), 'insertCol', 0);
     merge(own, 0, 1);
@@ -675,7 +675,7 @@ for (const { name, WgEditor } of backends) {
         x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;
         return (x >> 8) % n;
       };
-      const s = setup(WgEditor, 2 + rand(3), 2 + rand(3));
+      const s = setup(TpwEditor, 2 + rand(3), 2 + rand(3));
       const before = words(s);
       const height = s.grid().rows.length;
       const log = [];
@@ -721,7 +721,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a column change with no cell to mark is made at once and says so`, { skip: !merges && 'no merges here' }, () => {
-    const s = setup(WgEditor, 1, 3);
+    const s = setup(TpwEditor, 1, 3);
     s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 0, 2, 1, 0);
     const said = [];
     const ctx = s.sug();
@@ -734,7 +734,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: what is struck in a table is neither counted, found nor copied`, () => {
-    const s = setup(WgEditor, 4, 3);
+    const s = setup(TpwEditor, 4, 3);
     s.run(s.sug(), 'deleteRow', 1);
     s.run(s.sug(2), 'deleteCol', 0);
     s.run(s.sug(), 'insertRow', 4);
@@ -747,7 +747,7 @@ for (const { name, WgEditor } of backends) {
     const copied = readCopy(() => rangeToClipIR(s.index, 0, s.editor.len()));
     const texts = (ir) => ir.find((b) => b.table).table.rows.map((row) => row.map((c) => c.blocks.map((b) => b.inlines.map((r) => r.text).join('')).join('/')));
     assert.deepEqual(texts(copied), [['a2', 'a3'], ['2', 'c3'], ['d2', 'd3'], ['', '']]);
-    assert.doesNotMatch(irToClipboardHtml(copied), /data-wg-(ins|del|sug)/);
+    assert.doesNotMatch(irToClipboardHtml(copied), /data-tpw-(ins|del|sug)/);
     // Only what is struck: that is what was asked for.
     const row = readCopy(() => rangeToClipIR(s.index, s.pos(1, 0), s.pos(1, 2) + 2));
     assert.deepEqual(texts(row), [['b1', 'b2', 'b3']]);
@@ -759,7 +759,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a copy without the struck rows and columns of merged cells is a whole table`, { skip: !merges && 'no merges here' }, () => {
-    const s = setup(WgEditor, 4, 4);
+    const s = setup(TpwEditor, 4, 4);
     s.editor.tableMergeCells(s.pos(0, 0), 0, 0, 1, 1, 1, 0);
     s.editor.tableMergeCells(s.pos(0, 0), 2, 2, 3, 3, 1, 0);
     s.run(s.sug(), 'deleteRow', 0);
@@ -781,7 +781,7 @@ for (const { name, WgEditor } of backends) {
         x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;
         return (x >> 8) % n;
       };
-      const s = setup(WgEditor, 2 + rand(3), 2 + rand(3));
+      const s = setup(TpwEditor, 2 + rand(3), 2 + rand(3));
       if (merges && rand(2)) {
         const [r, c] = [rand(s.grid().rows.length), rand(s.grid().width)];
         s.editor.tableMergeCells(s.pos(0, 0), r, c, Math.min(r + rand(2), s.grid().rows.length - 1), Math.min(c + 1, s.grid().width - 1), 1, 0);

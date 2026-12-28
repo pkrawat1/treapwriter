@@ -170,9 +170,9 @@ test('styledSegments: authorship spans split into runs', () => {
 test('styledSegments: decorations cut across span boundaries additively', () => {
   const e = entry('abcdef');
   e.spans = [[6, 1, 0]];
-  const segs = styledSegments(e, [{ from: 2, to: 4, cls: 'wg-search-match' }]);
+  const segs = styledSegments(e, [{ from: 2, to: 4, cls: 'tpw-search-match' }]);
   assert.equal(segs.length, 3);
-  assert.deepEqual(segs[1], { from: 2, to: 4, author: 1, marks: 0, decoCls: ['wg-search-match'] });
+  assert.deepEqual(segs[1], { from: 2, to: 4, author: 1, marks: 0, decoCls: ['tpw-search-match'] });
   assert.deepEqual(segs[2].decoCls, []);
 });
 
@@ -187,13 +187,13 @@ test('styledSegments: empty text -> no segments', () => {
 });
 
 test('styledSegments: a deco range produces a segment carrying its class over exactly that range', () => {
-  const segs = styledSegments(entry('abcdefgh'), [{ from: 3, to: 6, cls: 'wg-code-str' }]);
-  const withCls = segs.filter((s) => s.decoCls.includes('wg-code-str'));
+  const segs = styledSegments(entry('abcdefgh'), [{ from: 3, to: 6, cls: 'tpw-code-str' }]);
+  const withCls = segs.filter((s) => s.decoCls.includes('tpw-code-str'));
   assert.equal(withCls.length, 1, 'exactly one segment carries the class');
   assert.equal(withCls[0].from, 3);
   assert.equal(withCls[0].to, 6);
   for (const s of segs) {
-    if (s !== withCls[0]) assert.ok(!s.decoCls.includes('wg-code-str'), 'class must not leak past its range');
+    if (s !== withCls[0]) assert.ok(!s.decoCls.includes('tpw-code-str'), 'class must not leak past its range');
   }
 });
 
@@ -207,30 +207,30 @@ test('decoTextColor: no decoration classes -> null', () => {
 
 test('decoTextColor: a fill-only (string-registered) class has no text color', () => {
   // Mirrors the shape registerDecorationStyle normalizes a bare string into.
-  const styles = { 'wg-search-match': { fill: 'rgba(255, 214, 51, 0.38)' } };
-  assert.equal(decoTextColor(['wg-search-match'], styles), null);
+  const styles = { 'tpw-search-match': { fill: 'rgba(255, 214, 51, 0.38)' } };
+  assert.equal(decoTextColor(['tpw-search-match'], styles), null);
 });
 
 test('decoTextColor: a class with a color returns it', () => {
-  const styles = { 'wg-code-kw': { color: '#c586c0' } };
-  assert.equal(decoTextColor(['wg-code-kw'], styles), '#c586c0');
+  const styles = { 'tpw-code-kw': { color: '#c586c0' } };
+  assert.equal(decoTextColor(['tpw-code-kw'], styles), '#c586c0');
 });
 
 test('decoTextColor: two color classes -> the last one (in decoCls order) wins', () => {
   const styles = {
-    'wg-code-kw': { color: '#c586c0' },
-    'wg-code-str': { color: '#ce9178' },
+    'tpw-code-kw': { color: '#c586c0' },
+    'tpw-code-str': { color: '#ce9178' },
   };
-  assert.equal(decoTextColor(['wg-code-kw', 'wg-code-str'], styles), '#ce9178');
-  assert.equal(decoTextColor(['wg-code-str', 'wg-code-kw'], styles), '#c586c0');
+  assert.equal(decoTextColor(['tpw-code-kw', 'tpw-code-str'], styles), '#ce9178');
+  assert.equal(decoTextColor(['tpw-code-str', 'tpw-code-kw'], styles), '#c586c0');
 });
 
 test('decoTextColor: a fill-only class mixed with a color class -> the color wins', () => {
   const styles = {
-    'wg-search-match': { fill: 'rgba(255, 214, 51, 0.38)' },
-    'wg-code-kw': { color: '#c586c0' },
+    'tpw-search-match': { fill: 'rgba(255, 214, 51, 0.38)' },
+    'tpw-code-kw': { color: '#c586c0' },
   };
-  assert.equal(decoTextColor(['wg-search-match', 'wg-code-kw'], styles), '#c586c0');
+  assert.equal(decoTextColor(['tpw-search-match', 'tpw-code-kw'], styles), '#c586c0');
 });
 
 test('decoTextColor: a trailing fill-only class does not clear an earlier color', () => {
@@ -239,10 +239,10 @@ test('decoTextColor: a trailing fill-only class does not clear an earlier color'
   // fill-only class (e.g. search-match) coming AFTER a color class in
   // decoCls order must not null it back out.
   const styles = {
-    'wg-code-kw': { color: '#c586c0' },
-    'wg-search-match': { fill: 'rgba(255, 214, 51, 0.38)' },
+    'tpw-code-kw': { color: '#c586c0' },
+    'tpw-search-match': { fill: 'rgba(255, 214, 51, 0.38)' },
   };
-  assert.equal(decoTextColor(['wg-code-kw', 'wg-search-match'], styles), '#c586c0');
+  assert.equal(decoTextColor(['tpw-code-kw', 'tpw-search-match'], styles), '#c586c0');
 });
 
 // --- isCellDuplicate ------------------------------------------------------------

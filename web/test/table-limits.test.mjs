@@ -24,15 +24,15 @@ const wordsIn = (blocks) => blocks.flatMap((b) => (b.table
   : b.inlines.flatMap((run) => run.text.split(/[\s\u2028]+/)))).filter(Boolean);
 const allNames = (rows, cols) => Array.from({ length: rows * cols }, (_, k) => name(Math.floor(k / cols), k % cols)).sort();
 
-function setup(WgEditor, rows = 0, cols = 0) {
-  const ed = new WgEditor();
+function setup(TpwEditor, rows = 0, cols = 0) {
+  const ed = new TpwEditor();
   ed.load('', 1);
   if (rows) ed.insertTable(0, rows, cols, 1, 0);
   const index = new ModelIndex(ed);
   const ctx = { editor: ed, index, author: 1, now: () => 0, suggest: null };
   const root = new EventTarget();
   const told = [];
-  root.addEventListener('wg-cells-left-out', (e) => told.push(e.detail));
+  root.addEventListener('tpw-cells-left-out', (e) => told.push(e.detail));
   const view = { editor: ed, root, sel: { anchor: 0, head: 0 }, cells: { state: () => null, select() {} }, _run: (fn) => Boolean(fn(ctx)) };
   const grid = () => ed.tableAt(ed.blockModel === 'newline' ? 0 : 1);
   const caretIn = (r, c) => {
@@ -106,11 +106,11 @@ for (const [rows, cols] of [[2100, 2], [20, 70]]) {
   });
 }
 
-for (const { name: core, WgEditor } of backends) {
+for (const { name: core, TpwEditor } of backends) {
   // The mock takes minutes to build a table of that many rows.
   for (const [rows, cols] of core === 'mock' ? [[4, 70]] : [[2100, 1], [4, 70]]) {
     test(`[${core}] a pasted table of ${rows} rows and ${cols} columns loses nothing`, () => {
-      const { ed, index, ctx } = setup(WgEditor);
+      const { ed, index, ctx } = setup(TpwEditor);
       const end = index.leafAt(ed.len())?.start ?? 0;
       pasteIR(ctx, end, end, read(htmlOf(rows, cols)));
       assert.ok(ed.tablesValid());
@@ -123,7 +123,7 @@ for (const { name: core, WgEditor } of backends) {
   }
 
   test(`[${core}] a paste into cells tells which columns did not fit`, () => {
-    const { view, told, grid, caretIn } = setup(WgEditor, 3, 60);
+    const { view, told, grid, caretIn } = setup(TpwEditor, 3, 60);
     caretIn(1, 58);
     const row = (n) => Array(n).fill('v').join('\t');
     pasteIntoCells(view, plainTextToIR(`${row(5)}\n${row(5)}`));
@@ -136,7 +136,7 @@ for (const { name: core, WgEditor } of backends) {
 
   if (core !== 'mock') {
     test(`[${core}] a paste into cells tells which rows did not fit`, () => {
-      const { view, told, grid, caretIn } = setup(WgEditor, maxRows(2) - 1, 1);
+      const { view, told, grid, caretIn } = setup(TpwEditor, maxRows(2) - 1, 1);
       caretIn(maxRows(2) - 2, 0);
       pasteIntoCells(view, plainTextToIR('a\tb\nc\td\ne\tf\ng\th'));
       assert.deepEqual([grid().rows.length, grid().width], [maxRows(2), 2]);
@@ -144,7 +144,7 @@ for (const { name: core, WgEditor } of backends) {
     });
 
     test(`[${core}] a table that is over the limit already keeps its rows when a paste ends in it`, () => {
-      const { view, told, grid, caretIn } = setup(WgEditor, maxRows(1) + 10, 1);
+      const { view, told, grid, caretIn } = setup(TpwEditor, maxRows(1) + 10, 1);
       caretIn(maxRows(1), 0);
       pasteIntoCells(view, plainTextToIR('a\tb\nc\td'));
       assert.deepEqual([grid().rows.length, grid().width, told.length], [maxRows(1) + 10, 2, 0]);
@@ -152,7 +152,7 @@ for (const { name: core, WgEditor } of backends) {
   }
 
   test(`[${core}] cells read together are what each is alone`, () => {
-    const { ed, index, grid } = setup(WgEditor, 12, 5);
+    const { ed, index, grid } = setup(TpwEditor, 12, 5);
     grid().cells.reverse().forEach((c, i) => ed.applyEdit(c.pos, c.pos, i % 3 && core !== 'mock' ? 'a\nbc'.slice(0, i % 5) : 'x'.repeat(i % 3), 1, 0));
     const { cells } = grid();
     for (const some of [cells, cells.filter((c) => c.col > 2), cells.slice(7, 9), cells.slice(-1), []]) {
@@ -162,7 +162,7 @@ for (const { name: core, WgEditor } of backends) {
 
   test(`[${core}] rows put in and taken out together are those done one by one`, () => {
     for (const [at, below] of [[0, false], [2, true], [1, false]]) {
-      const [many, single] = [setup(WgEditor, 4, 3), setup(WgEditor, 4, 3)];
+      const [many, single] = [setup(TpwEditor, 4, 3), setup(TpwEditor, 4, 3)];
       const p = many.grid().cells[4].pos;
       const caret = many.ed.tableInsertRows(p, at, below, 3, 1, 0);
       for (let k = 0; k < 3; k++) single.ed.tableInsertRow(p, at + (below ? k : 0), below, 1, 0);

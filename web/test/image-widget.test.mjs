@@ -8,7 +8,7 @@
 // split).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { PARAGRAPH, CODE, H1 } from '../src/canvas/layout.js';
 import { blockContentStart } from '../src/view.js';
 import {
@@ -27,7 +27,7 @@ import { parseImageText } from '../src/clipboard-ir.js';
 // non-doc-end entryIdx (1), same fixture shape as math-widget.test.mjs's
 // buildMathDoc().
 function buildImageDoc(pattern) {
-  const ed = new WgEditor();
+  const ed = new TpwEditor();
   ed.load(`before\n${pattern}\nafter`, 1);
   return ed;
 }
@@ -402,7 +402,7 @@ describe('image-widget: imageWidget()', () => {
   });
 
   test('2. toolbarItems[0].run(view) delegates to insertBlockLine(SAMPLE_IMAGE_LINE) -- exact resulting doc text, valid image pattern, under the 500-char line budget, no stray empty block', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('before', 1);
     const head = ed.len(); // caret at the end of "before" (doc end)
     const { view, calls } = recordingView(ed, 4, { delegate: true, head, withNotifyChange: true });
@@ -441,7 +441,7 @@ describe('image-widget: imageWidget()', () => {
   });
 
   test('3. [supplementary] the inserted sample src passes the same security gate the widget applies at render time', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('before', 1);
     const { view, calls } = recordingView(ed, 4, { head: ed.len() });
 

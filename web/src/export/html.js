@@ -3,7 +3,7 @@
 // the same structure; the head adds the page chrome and our generator marker,
 // which makes a re-import keep fonts and sizes. It prints by the rules that
 // export.css has for the editor, so a change there belongs here too.
-import { irToHtml, escapeHtml, escapeAttr, WG_MARKER } from '../clipboard-html.js';
+import { irToHtml, escapeHtml, escapeAttr, TPW_MARKER } from '../clipboard-html.js';
 import { isHeadingKind, H1, safeImageUrl, safeAlt } from '../clipboard-ir.js';
 import { wordsOf } from '../notes.js';
 
@@ -18,7 +18,7 @@ li[data-type=taskItem]::before{content:'\\2610';display:inline-block;width:1.4em
 li[data-checked=true]::before{content:'\\2611'}
 [role=doc-endnotes]{font-size:.86em}[role=doc-endnotes]>hr{width:33%;margin:2em auto .8em 0}[role=doc-endnotes] p{margin:.3em 0}
 a[role=doc-noteref],a[role=doc-backlink]{text-decoration:none}
-nav[data-wg-toc] ul{list-style:none;margin:0;padding-inline-start:1.5em}nav[data-wg-toc]>ul{margin:1em 0;padding:0}
+nav[data-tpw-toc] ul{list-style:none;margin:0;padding-inline-start:1.5em}nav[data-tpw-toc]>ul{margin:1em 0;padding:0}
 @media print{body{max-width:none;margin:0;padding:0;font-size:11pt;color:#000;print-color-adjust:exact;-webkit-print-color-adjust:exact}
 h1,h2,h3,h4,h5,h6{break-after:avoid}p,li{orphans:2;widows:2}img,tr,blockquote{break-inside:avoid}
 img{max-height:96vh;object-fit:contain}pre{white-space:pre-wrap;overflow:visible;overflow-wrap:anywhere}td,th{overflow-wrap:anywhere}
@@ -57,6 +57,6 @@ function withAltForUnsafeImages(blocks) {
 // of its page setup (page-setup.js), in the place of the usual ones.
 export function irToHtmlDocument(rawBlocks, { title = documentTitle(rawBlocks), lang = '', paper = PAPER } = {}) {
   const blocks = withAltForUnsafeImages(rawBlocks);
-  return `<!doctype html>\n<html${lang ? ` lang="${escapeAttr(lang)}"` : ''}><head><meta charset="utf-8">${WG_MARKER}<title>${escapeHtml(title)}</title><style>${CSS}
+  return `<!doctype html>\n<html${lang ? ` lang="${escapeAttr(lang)}"` : ''}><head><meta charset="utf-8">${TPW_MARKER}<title>${escapeHtml(title)}</title><style>${CSS}
 ${paper}</style></head><body>\n${irToHtml(blocks)}\n</body></html>\n`;
 }

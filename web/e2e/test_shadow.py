@@ -14,9 +14,9 @@ PIC = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUl
 
 def shadow(ed, mode, doc=DOC, options=''):
     ed.page.goto(f'{BASE}/e2e/embed.html')
-    ed.page.wait_for_function('window.wordgard')
+    ed.page.wait_for_function('window.treapwriter')
     ed.js(f"""(async () => {{
-      window.wg?.destroy();
+      window.tpw?.destroy();
       document.getElementById('host').replaceChildren();
       const shell = document.createElement('div');
       shell.style.height = '100%';
@@ -24,13 +24,13 @@ def shadow(ed, mode, doc=DOC, options=''):
       window.tree = shell.attachShadow({{ mode: '{mode}' }});
       const css = document.createElement('link');
       css.rel = 'stylesheet';
-      css.href = '../wordgard.css';
+      css.href = '../treapwriter.css';
       const box = document.createElement('div');
       box.style.height = '100%';
       const ready = new Promise((r) => (css.onload = r));
       tree.append(css, box);
       await ready;
-      window.wg = await wordgard.createEditor({{ parent: box, backend: '{ed.backend}', comments: {{ user: {{ id: 'a', name: 'Alice' }} }}, suggestions: true, doc: {json.dumps(doc)}, {options} }});
+      window.tpw = await treapwriter.createEditor({{ parent: box, backend: '{ed.backend}', comments: {{ user: {{ id: 'a', name: 'Alice' }} }}, suggestions: true, doc: {json.dumps(doc)}, {options} }});
       window.$ = (s) => tree.querySelector(s);
       window.seen = (s) => {{ const el = $(s); return Boolean(el && el.checkVisibility() && el.getClientRects().length); }};
       window.focused = () => tree.activeElement;
@@ -65,18 +65,18 @@ def click(ed, css, **how):
 def on_text(ed, leaf, off):
     """The point in front of unit `off` of the text of a leaf."""
     return ed.js(f"""(() => {{
-      const row = wg.view.leaves[{leaf}];
-      const b = wg.view._caretRect(row, row.start + {off});
+      const row = tpw.view.leaves[{leaf}];
+      const b = tpw.view._caretRect(row, row.start + {off});
       return [b.left + 1, (b.top + b.bottom) / 2];
     }})()""")
 
 
 def select(ed, leaf, a, b):
-    ed.js(f'(() => {{ const {{ start }} = wg.view.leaves[{leaf}]; wg.focus(); wg.view.setSelection(start + {a}, start + {b}); }})()')
+    ed.js(f'(() => {{ const {{ start }} = tpw.view.leaves[{leaf}]; tpw.focus(); tpw.view.setSelection(start + {a}, start + {b}); }})()')
 
 
 def leaf(ed, n):
-    return ed.js(f'wg.view.leaves[{n}].text')
+    return ed.js(f'tpw.view.leaves[{n}].text')
 
 
 def the_mouse_and_the_keys_select_text(ed, mode, safari=False):
@@ -86,13 +86,13 @@ def the_mouse_and_the_keys_select_text(ed, mode, safari=False):
         ed.js('void delete ShadowRoot.prototype.getSelection')
     # What the browser selected is what a command acts on.
     ed.page.mouse.click(*on_text(ed, 1, 2))
-    eq(ed.js('wg.view.getSelection().head - wg.view.leaves[1].start'), 2)
+    eq(ed.js('tpw.view.getSelection().head - tpw.view.leaves[1].start'), 2)
     ed.press('Shift+ArrowRight')
     ed.press('Shift+ArrowRight')
-    eq(ed.js('(({ anchor, head }) => [anchor, head].map((p) => p - wg.view.leaves[1].start))(wg.view.getSelection())'), [2, 4])
+    eq(ed.js('(({ anchor, head }) => [anchor, head].map((p) => p - tpw.view.leaves[1].start))(tpw.view.getSelection())'), [2, 4])
     ed.press('ArrowRight')
     ed.press('Shift+ArrowLeft')
-    eq(ed.js('(({ anchor, head }) => [anchor, head].map((p) => p - wg.view.leaves[1].start))(wg.view.getSelection())'), [4, 3])
+    eq(ed.js('(({ anchor, head }) => [anchor, head].map((p) => p - tpw.view.leaves[1].start))(tpw.view.getSelection())'), [4, 3])
     ed.page.mouse.click(*on_text(ed, 0, 5))
     ed.type('!')
     eq(leaf(ed, 0), 'Hello! brave world')
@@ -124,26 +124,26 @@ def the_toolbar_acts_on_the_text_and_gives_the_keyboard_back(ed, mode):
     shadow(ed, mode)
     select(ed, 0, 0, 5)
     click(ed, '[data-cmd="bold"]')
-    eq(ed.js('wg.view.hasFocus()'), True)
-    assert '<strong>Hello' in ed.js('wg.getHTML()') or '<b>Hello' in ed.js('wg.getHTML()'), ed.js('wg.getHTML()')
+    eq(ed.js('tpw.view.hasFocus()'), True)
+    assert '<strong>Hello' in ed.js('tpw.getHTML()') or '<b>Hello' in ed.js('tpw.getHTML()'), ed.js('tpw.getHTML()')
     # A palette stays open until a colour in it is pressed.
     click(ed, '[data-cmd="color"]')
-    eq(ed.js("seen('[data-cmd=\"color\"] + .wg-tb-palette')"), True)
-    x, y = middle(ed, "$('[data-cmd=\"color\"] + .wg-tb-palette [data-value=\"#cc0000\"]')")
+    eq(ed.js("seen('[data-cmd=\"color\"] + .tpw-tb-palette')"), True)
+    x, y = middle(ed, "$('[data-cmd=\"color\"] + .tpw-tb-palette [data-value=\"#cc0000\"]')")
     ed.page.mouse.move(x, y)
     ed.page.mouse.down()
-    eq(ed.js("seen('[data-cmd=\"color\"] + .wg-tb-palette')"), True, 'the press on a colour closed the palette under it')
+    eq(ed.js("seen('[data-cmd=\"color\"] + .tpw-tb-palette')"), True, 'the press on a colour closed the palette under it')
     ed.page.mouse.up()
-    assert 'cc0000' in ed.js('wg.getHTML()') or '204, 0, 0' in ed.js('wg.getHTML()'), ed.js('wg.getHTML()')
-    eq(ed.js('wg.view.hasFocus()'), True)
+    assert 'cc0000' in ed.js('tpw.getHTML()') or '204, 0, 0' in ed.js('tpw.getHTML()'), ed.js('tpw.getHTML()')
+    eq(ed.js('tpw.view.hasFocus()'), True)
     # From the keyboard: Alt+F10 to the row, an arrow to the next control.
     ed.press('Alt+F10')
-    eq(ed.js("Boolean(focused()?.closest('.wg-fmt-toolbar'))"), True)
+    eq(ed.js("Boolean(focused()?.closest('.tpw-fmt-toolbar'))"), True)
     ed.js("$('[data-cmd=\"bold\"]').focus()")
     ed.press('ArrowRight')
     eq(ed.js('focused().dataset.cmd'), 'italic')
     ed.press('Enter')
-    eq(ed.js('wg.view.hasFocus()'), True)
+    eq(ed.js('tpw.view.hasFocus()'), True)
     ed.type('Oh')
     eq(leaf(ed, 0), 'Oh brave world')
 
@@ -153,11 +153,11 @@ def the_style_list_keeps_what_is_being_chosen_in_it(ed, mode):
     """The list shows the block at the caret, except while it is open."""
     shadow(ed, mode)
     select(ed, 0, 0, 0)
-    ed.js("(() => { const s = $('[data-cmd=\"style\"]'); s.focus(); s.value = '2'; wg.ui.toolbar.update(); })()")
+    ed.js("(() => { const s = $('[data-cmd=\"style\"]'); s.focus(); s.value = '2'; tpw.ui.toolbar.update(); })()")
     eq(ed.js("$('[data-cmd=\"style\"]').value"), '2')
     ed.js("$('[data-cmd=\"style\"]').dispatchEvent(new Event('change', { bubbles: true }))")
-    assert '<h2>Hello' in ed.js('wg.getHTML()'), ed.js('wg.getHTML()')
-    eq(ed.js('wg.view.hasFocus()'), True)
+    assert '<h2>Hello' in ed.js('tpw.getHTML()'), ed.js('tpw.getHTML()')
+    eq(ed.js('tpw.view.hasFocus()'), True)
 
 
 @both
@@ -170,16 +170,16 @@ def the_menu_of_a_narrow_toolbar_can_be_used(ed, mode):
     select(ed, 0, 0, 5)
     click(ed, '[data-cmd="more"]')
     name = ed.js("""(() => {
-      const more = wg.ui.toolbar.more.menu;
+      const more = tpw.ui.toolbar.more.menu;
       return [...more.querySelectorAll('button[data-cmd]')].find((b) => ['strike', 'code', 'bullet', 'underline', 'italic'].includes(b.dataset.cmd)).dataset.cmd;
     })()""")
-    before = ed.js('wg.getHTML()')
+    before = ed.js('tpw.getHTML()')
     x, y = middle(ed, f"$('[data-cmd=\"{name}\"]')")
     ed.page.mouse.move(x, y)
     ed.page.mouse.down()
     eq(ed.js(f"seen('[data-cmd=\"{name}\"]')"), True, 'the press closed the menu under it')
     ed.page.mouse.up()
-    assert ed.js('wg.getHTML()') != before, name
+    assert ed.js('tpw.getHTML()') != before, name
     ed.page.set_viewport_size({'width': 1200, 'height': 900})
 
 
@@ -188,21 +188,21 @@ def the_link_form_opens_from_the_toolbar_and_its_chip_follows_the_caret(ed, mode
     shadow(ed, mode)
     select(ed, 0, 6, 11)
     click(ed, '[data-cmd="link"]')
-    eq(ed.js("focused()?.className"), 'wg-link-url', 'the form keeps the keyboard')
+    eq(ed.js("focused()?.className"), 'tpw-link-url', 'the form keeps the keyboard')
     ed.type('example.com')
     ed.press('Enter')
-    assert 'example.com' in ed.js('wg.getHTML()'), ed.js('wg.getHTML()')
+    assert 'example.com' in ed.js('tpw.getHTML()'), ed.js('tpw.getHTML()')
     ed.page.mouse.click(*on_text(ed, 0, 8))
-    ed.page.wait_for_function("seen('.wg-link-chip')", timeout=3000)
+    ed.page.wait_for_function("seen('.tpw-link-chip')", timeout=3000)
     # Work in the find bar is not covered by the chip.
     ed.press('Mod+f')
-    eq(ed.js("focused()?.className"), 'wg-find-input')
-    ed.js('wg.ui.linkUi.update()')
-    eq(ed.js("seen('.wg-link-chip')"), False)
+    eq(ed.js("focused()?.className"), 'tpw-find-input')
+    ed.js('tpw.ui.linkUi.update()')
+    eq(ed.js("seen('.tpw-link-chip')"), False)
     ed.press('Escape')
     select(ed, 0, 9, 9)
-    click(ed, '.wg-link-remove')
-    assert 'example.com' not in ed.js('wg.getHTML()'), ed.js('wg.getHTML()')
+    click(ed, '.tpw-link-remove')
+    assert 'example.com' not in ed.js('tpw.getHTML()'), ed.js('tpw.getHTML()')
 
 
 @both
@@ -210,28 +210,28 @@ def an_image_is_added_and_described(ed, mode):
     shadow(ed, mode)
     select(ed, 0, 17, 17)
     ed.js("$('[data-cmd=\"image\"]').click()")
-    eq(ed.js("focused()?.className"), 'wg-image-url')
+    eq(ed.js("focused()?.className"), 'tpw-image-url')
     ed.js(f'focused().value = {json.dumps(PIC)}')
     ed.press('Enter')
-    ed.page.wait_for_function("$('img[data-wg-atom], [data-wg-atom] img')?.complete")
-    at = ed.js("wg.view.leaves.findIndex((r) => r.atom?.type === 'image')")
-    ed.js(f'(() => {{ const r = wg.view.leaves[{at}]; wg.focus(); wg.view.setSelection(r.start, r.start + r.len); }})()')
-    eq(ed.js("seen('.wg-image-tools')"), True)
+    ed.page.wait_for_function("$('img[data-tpw-atom], [data-tpw-atom] img')?.complete")
+    at = ed.js("tpw.view.leaves.findIndex((r) => r.atom?.type === 'image')")
+    ed.js(f'(() => {{ const r = tpw.view.leaves[{at}]; tpw.focus(); tpw.view.setSelection(r.start, r.start + r.len); }})()')
+    eq(ed.js("seen('.tpw-image-tools')"), True)
     ed.press('Alt+F10')
-    eq(ed.js("focused()?.className"), 'wg-image-alt')
+    eq(ed.js("focused()?.className"), 'tpw-image-alt')
     ed.type('A sta')
     # What a peer does meanwhile does not take the words back out of the field.
-    ed.js("wg.view.applyUntracked((e) => e.applyEdit(wg.view.leaves[0].start, wg.view.leaves[0].start, 'AB', 2, 0, -1))")
-    eq(ed.js("$('.wg-image-alt').value"), 'A sta')
+    ed.js("tpw.view.applyUntracked((e) => e.applyEdit(tpw.view.leaves[0].start, tpw.view.leaves[0].start, 'AB', 2, 0, -1))")
+    eq(ed.js("$('.tpw-image-alt').value"), 'A sta')
     ed.type('r')
     ed.press('Enter')
-    eq(ed.js(f'wg.view.leaves[{at}].atom.alt'), 'A star')
+    eq(ed.js(f'tpw.view.leaves[{at}].atom.alt'), 'A star')
     # Left for another field, the words are kept and so is the field.
     ed.press('Alt+F10')
     ed.type('A sun')
     ed.press('Mod+f')
-    ed.page.wait_for_function(f"wg.view.leaves[{at}].atom.alt === 'A sun'")
-    eq(ed.js("focused()?.className"), 'wg-find-input')
+    ed.page.wait_for_function(f"tpw.view.leaves[{at}].atom.alt === 'A sun'")
+    eq(ed.js("focused()?.className"), 'tpw-find-input')
 
 
 @both
@@ -239,56 +239,56 @@ def find_and_replace_keep_to_the_bar(ed, mode):
     shadow(ed, mode, '<p>one two one</p><p>one</p>')
     select(ed, 0, 0, 0)
     ed.press('Mod+h')
-    eq(ed.js("[getComputedStyle($('.wg-find')).position, focused()?.className]"), ['fixed', 'wg-find-input'])
+    eq(ed.js("[getComputedStyle($('.tpw-find')).position, focused()?.className]"), ['fixed', 'tpw-find-input'])
     ed.type('one')
-    ed.page.wait_for_function("wg.ui.find.res?.starts.length === 3")
-    ed.js("$('.wg-find-replace').focus()")
+    ed.page.wait_for_function("tpw.ui.find.res?.starts.length === 3")
+    ed.js("$('.tpw-find-replace').focus()")
     ed.type('six')
     ed.press('Enter')
-    eq(ed.js("focused()?.className"), 'wg-find-replace', 'after one is replaced')
-    ed.page.wait_for_function("wg.view.leaves[0].text === 'six two one'")
-    click(ed, '.wg-find-replace-all')
+    eq(ed.js("focused()?.className"), 'tpw-find-replace', 'after one is replaced')
+    ed.page.wait_for_function("tpw.view.leaves[0].text === 'six two one'")
+    click(ed, '.tpw-find-replace-all')
     eq([leaf(ed, 0), leaf(ed, 1)], ['six two six', 'six'])
     ed.press('Escape')
-    eq(ed.js("[seen('.wg-find'), wg.view.hasFocus()]"), [False, True])
+    eq(ed.js("[seen('.tpw-find'), tpw.view.hasFocus()]"), [False, True])
 
 
 @both
 def a_comment_is_written_answered_and_left(ed, mode):
     shadow(ed, mode)
     select(ed, 0, 0, 5)
-    ed.js('wg.ui.comments.beginComment()')
-    eq(ed.js("focused()?.className"), 'wg-cc-new')
+    ed.js('tpw.ui.comments.beginComment()')
+    eq(ed.js("focused()?.className"), 'tpw-cc-new')
     ed.type('Why?')
-    click(ed, '.wg-cc-submit')
-    ed.page.wait_for_function("$('.wg-comment-card[data-thread]')")
+    click(ed, '.tpw-cc-submit')
+    ed.page.wait_for_function("$('.tpw-comment-card[data-thread]')")
     # A card that changes under the keyboard keeps it.
-    ed.js("$('.wg-cc-resolve').focus()")
-    ed.js("wg.view.applyUntracked((e) => e.applyEdit(wg.view.leaves[0].start + 2, wg.view.leaves[0].start + 2, 'AB', 2, 0, -1))")
-    ed.page.wait_for_function("$('.wg-cc-quote')?.textContent.includes('AB')")
-    eq(ed.js("Boolean(focused()?.closest('.wg-comment-card'))"), True)
+    ed.js("$('.tpw-cc-resolve').focus()")
+    ed.js("tpw.view.applyUntracked((e) => e.applyEdit(tpw.view.leaves[0].start + 2, tpw.view.leaves[0].start + 2, 'AB', 2, 0, -1))")
+    ed.page.wait_for_function("$('.tpw-cc-quote')?.textContent.includes('AB')")
+    eq(ed.js("Boolean(focused()?.closest('.tpw-comment-card'))"), True)
     # Escape goes back to the text.
     ed.press('Escape')
-    eq(ed.js('wg.view.hasFocus()'), True)
+    eq(ed.js('tpw.view.hasFocus()'), True)
 
 
 @both
 def the_table_menu_and_the_borders_work(ed, mode):
     shadow(ed, mode, '<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table><p>x</p>')
-    rows = "tree.querySelectorAll('.wg-page tr').length"
+    rows = "tree.querySelectorAll('.tpw-page tr').length"
     ed.page.mouse.click(*middle(ed, "$('td')"), button='right')
-    eq(ed.js("seen('.wg-table-menu')"), True)
+    eq(ed.js("seen('.tpw-table-menu')"), True)
     # It looks like a menu, so it lies where the editor's styles reach.
-    eq(ed.js("getComputedStyle($('.wg-table-menu')).position"), 'fixed')
+    eq(ed.js("getComputedStyle($('.tpw-table-menu')).position"), 'fixed')
     ed.press('ArrowDown')
     first = ed.js('focused()?.textContent')
     ed.press('ArrowDown')
     assert first and ed.js('focused()?.textContent') != first, 'the arrows walk the menu'
     n = ed.js(rows)
-    x, y = middle(ed, "[...$('.wg-table-menu').children].find((b) => /row below/i.test(b.textContent))")
+    x, y = middle(ed, "[...$('.tpw-table-menu').children].find((b) => /row below/i.test(b.textContent))")
     ed.page.mouse.move(x, y)
     ed.page.mouse.down()
-    eq(ed.js("seen('.wg-table-menu')"), True, 'the press closed the menu under it')
+    eq(ed.js("seen('.tpw-table-menu')"), True, 'the press closed the menu under it')
     ed.page.mouse.up()
     eq(ed.js(rows), n + 1)
     # A border is dragged.
@@ -305,7 +305,7 @@ def the_table_menu_and_the_borders_work(ed, mode):
     ed.page.mouse.down()
     ed.page.mouse.move(*middle(ed, "tree.querySelectorAll('td')[3]"), steps=6)
     ed.page.mouse.up()
-    eq(ed.js('wg.view.cells.active'), True)
+    eq(ed.js('tpw.view.cells.active'), True)
 
 
 @both
@@ -313,20 +313,20 @@ def a_suggestion_is_judged_from_its_card(ed, mode):
     shadow(ed, mode, options="mode: 'suggest'")
     select(ed, 0, 5, 5)
     ed.type('!!')
-    ed.page.wait_for_function("$('.wg-sug-card')")
-    ed.js("$('.wg-sug-reject').focus()")
+    ed.page.wait_for_function("$('.tpw-sug-card')")
+    ed.js("$('.tpw-sug-reject').focus()")
     # A peer types in the middle of it: the card is built anew under the keyboard.
-    ed.js("wg.view.applyUntracked((e) => { const at = wg.view.leaves[0].start + 6; e.applyEdit(at, at, 'AB', 2, 0, -1); })")
-    ed.page.wait_for_function("$('.wg-sug-what').textContent.includes('!AB!')")
-    eq(ed.js("focused()?.className"), 'wg-sug-reject')
-    ed.js("$('.wg-sug-accept').focus()")
+    ed.js("tpw.view.applyUntracked((e) => { const at = tpw.view.leaves[0].start + 6; e.applyEdit(at, at, 'AB', 2, 0, -1); })")
+    ed.page.wait_for_function("$('.tpw-sug-what').textContent.includes('!AB!')")
+    eq(ed.js("focused()?.className"), 'tpw-sug-reject')
+    ed.js("$('.tpw-sug-accept').focus()")
     ed.press('Enter')
-    eq(ed.js("Boolean($('.wg-sug-card'))"), False)
+    eq(ed.js("Boolean($('.tpw-sug-card'))"), False)
     ed.page.mouse.click(*on_text(ed, 1, 2))
     ed.type('?')
-    ed.page.wait_for_function("$('.wg-sug-card')")
+    ed.page.wait_for_function("$('.tpw-sug-card')")
     # The menu over all suggestions.
-    click(ed, '.wg-sug-menu-btn')
+    click(ed, '.tpw-sug-menu-btn')
     menu = "[...tree.querySelectorAll('[role=menu]')].find((m) => /all/i.test(m.textContent) && !m.hidden)"
     eq(ed.js(f"getComputedStyle({menu}).position"), 'fixed')
     first = ed.js('focused()?.textContent')
@@ -337,7 +337,7 @@ def a_suggestion_is_judged_from_its_card(ed, mode):
     ed.page.mouse.down()
     assert ed.js(f'Boolean({menu})'), 'the press closed the menu under it'
     ed.page.mouse.up()
-    eq(ed.js("Boolean($('.wg-sug-card'))"), False)
+    eq(ed.js("Boolean($('.tpw-sug-card'))"), False)
 
 
 @both
@@ -347,7 +347,7 @@ def a_selection_is_dragged_to_another_place(ed, mode):
     shadow(ed, mode)
     select(ed, 0, 0, 6)
     drag(ed, on_text(ed, 0, 2), on_text(ed, 0, 12))
-    ed.page.wait_for_function("wg.view.leaves[0].text === 'brave Hello world'", timeout=3000)
+    ed.page.wait_for_function("tpw.view.leaves[0].text === 'brave Hello world'", timeout=3000)
 
 
 @both
@@ -356,29 +356,29 @@ def a_long_text_is_drawn_as_it_scrolls_and_what_hangs_on_it_follows(ed, mode):
     long = ''.join(f'<p>line {n} <a href="https://example.com/{n}">link</a></p>' for n in range(3000))
     shadow(ed, mode, long)
     for top in (20000, 40000):
-        ed.js(f'void (wg.ui.scroller.scrollTop = {top})')
+        ed.js(f'void (tpw.ui.scroller.scrollTop = {top})')
         ed.page.wait_for_function("""(() => {
-          const pane = wg.ui.scroller.getBoundingClientRect();
-          return wg.view.rows.some((r) => {
+          const pane = tpw.ui.scroller.getBoundingClientRect();
+          return tpw.view.rows.some((r) => {
             const b = r.leaf && r.el.getBoundingClientRect();
             return b && b.top > pane.top + 50 && b.bottom < pane.bottom - 50;
           });
         })()""", timeout=3000)
     # The chip of a link goes with it.
     ed.js("""(() => {
-      const pane = wg.ui.scroller.getBoundingClientRect();
-      const r = wg.view.leaves.find((r) => r.el.getBoundingClientRect().top > pane.top + pane.height / 2);
-      wg.focus();
-      wg.view.setSelection(r.start + r.len - 2);
+      const pane = tpw.ui.scroller.getBoundingClientRect();
+      const r = tpw.view.leaves.find((r) => r.el.getBoundingClientRect().top > pane.top + pane.height / 2);
+      tpw.focus();
+      tpw.view.setSelection(r.start + r.len - 2);
     })()""")
-    ed.page.wait_for_function("seen('.wg-link-chip')")
+    ed.page.wait_for_function("seen('.tpw-link-chip')")
     gap = """(() => {
-      const chip = $('.wg-link-chip').getBoundingClientRect();
-      const line = wg.view._leafRowAt(wg.view.getSelection().head).el.getBoundingClientRect();
+      const chip = $('.tpw-link-chip').getBoundingClientRect();
+      const line = tpw.view._leafRowAt(tpw.view.getSelection().head).el.getBoundingClientRect();
       return Math.max(chip.top - line.bottom, line.top - chip.bottom);
     })()"""
     assert ed.js(gap) < 20, ed.js(gap)
-    ed.js('void (wg.ui.scroller.scrollTop += 60)')
+    ed.js('void (tpw.ui.scroller.scrollTop += 60)')
     ed.page.wait_for_timeout(150)
     assert ed.js(gap) < 20, 'the chip stayed behind when the text was scrolled'
 
@@ -389,12 +389,12 @@ def an_editor_made_before_it_is_in_the_component_follows_what_scrolls_there(ed, 
     shadow(ed, mode)
     long = ''.join(f'<p>line {n} <a href="https://example.com/{n}">link</a></p>' for n in range(3000))
     ed.js(f"""(async () => {{
-      const old = wg.ui.box.parentNode;
-      wg.destroy();
+      const old = tpw.ui.box.parentNode;
+      tpw.destroy();
       const made = document.createElement('div');
-      window.wg = await wordgard.createEditor({{ parent: made, backend: '{ed.backend}', doc: {json.dumps(long)} }});
-      made.style.height = wg.ui.box.style.height = 'auto';
-      wg.ui.scroller.style.cssText = 'overflow: visible; height: auto; flex: none';
+      window.tpw = await treapwriter.createEditor({{ parent: made, backend: '{ed.backend}', doc: {json.dumps(long)} }});
+      made.style.height = tpw.ui.box.style.height = 'auto';
+      tpw.ui.scroller.style.cssText = 'overflow: visible; height: auto; flex: none';
       window.pane = document.createElement('section');
       pane.style.cssText = 'height: 400px; overflow: auto';
       pane.append(made);
@@ -405,7 +405,7 @@ def an_editor_made_before_it_is_in_the_component_follows_what_scrolls_there(ed, 
         ed.js(f'void (pane.scrollTop = {top})')
         ed.page.wait_for_function("""(() => {
           const box = pane.getBoundingClientRect();
-          return wg.view.rows.some((r) => {
+          return tpw.view.rows.some((r) => {
             const b = r.leaf && r.el.getBoundingClientRect();
             return b && b.top > box.top + 50 && b.bottom < box.bottom - 50;
           });
@@ -419,17 +419,17 @@ def the_page_around_the_component_scrolls_to_the_caret(ed, mode):
       const host = document.getElementById('host');
       host.style.cssText = 'height: 300px; overflow: auto';
       host.firstChild.style.height = '';
-      wg.ui.box.style.height = 'auto';
-      wg.ui.box.parentNode.style.height = 'auto';
-      wg.ui.scroller.style.cssText = 'overflow: visible; height: auto; flex: none';
+      tpw.ui.box.style.height = 'auto';
+      tpw.ui.box.parentNode.style.height = 'auto';
+      tpw.ui.scroller.style.cssText = 'overflow: visible; height: auto; flex: none';
     })()""")
     assert ed.js("(() => { const h = document.getElementById('host'); return h.scrollHeight > h.clientHeight + 200; })()")
     select(ed, 0, 0, 0)
     ed.press('Mod+End' if ed.js("!/Mac/.test(navigator.platform)") else 'Meta+ArrowDown')
     ed.type('!')
-    eq(ed.js('wg.view.leaves.at(-1).text'), 'line 59!')
+    eq(ed.js('tpw.view.leaves.at(-1).text'), 'line 59!')
     shown = ed.js("""(() => {
-      const b = wg.view.leaves.at(-1).el.getBoundingClientRect();
+      const b = tpw.view.leaves.at(-1).el.getBoundingClientRect();
       const h = document.getElementById('host').getBoundingClientRect();
       return [b.bottom - h.bottom, h.top - b.top];
     })()""")
@@ -446,14 +446,14 @@ def the_file_menu_says_what_went_wrong(ed, mode):
       const input = document.createElement('input');
       input.type = 'file';
       input.hidden = true;
-      wg.ui.box.prepend(file, input);
-      window.files = wordgard.attachExport(() => wg.view, file, input);
+      tpw.ui.box.prepend(file, input);
+      window.files = treapwriter.attachExport(() => tpw.view, file, input);
     })()""")
     click(ed, '#file')
     eq(ed.js("focused()?.getAttribute('role')"), 'menuitem')
     ed.press('Escape')
     ed.js("files.notify('No such file')")
-    eq(ed.js("getComputedStyle([...tree.querySelectorAll('.wg-toast')].find((el) => el.textContent === 'No such file')).position"), 'fixed')
+    eq(ed.js("getComputedStyle([...tree.querySelectorAll('.tpw-toast')].find((el) => el.textContent === 'No such file')).position"), 'fixed')
 
 
 @both
@@ -461,8 +461,8 @@ def the_colours_come_with_the_sheet(ed, mode):
     """The one sheet in the shadow root is enough: its colours are not left to
     the page's root element, which the rules in there do not reach."""
     shadow(ed, mode)
-    ed.js("document.querySelector('link[href*=wordgard]').remove()")
-    eq(ed.js("getComputedStyle($('.wg-dom')).getPropertyValue('--wg-text') !== ''"), True)
+    ed.js("document.querySelector('link[href*=treapwriter]').remove()")
+    eq(ed.js("getComputedStyle($('.tpw-dom')).getPropertyValue('--tpw-text') !== ''"), True)
 
 
 if __name__ == '__main__':

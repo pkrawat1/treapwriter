@@ -26,8 +26,8 @@ const T = Date.parse('2026-01-01T00:00:00Z');
 const picture = (more) => [{ kind: 0, inlines: [], image: { src: PNG, alt: 'cat', ...more } }];
 [[1, 'Ada'], [2, 'Bo'], [3, 'Cy']].forEach(([id, name]) => setAuthorName(id, name));
 
-function setup(WgEditor, text = '') {
-  const editor = new WgEditor();
+function setup(TpwEditor, text = '') {
+  const editor = new TpwEditor();
   editor.load(text, 0);
   const index = new ModelIndex(editor);
   let ids = 0;
@@ -53,9 +53,9 @@ function setup(WgEditor, text = '') {
 
 const write = (s, opts) => irToDocx(documentIR(s.index, { suggestions: 'keep', comments: true }), { authorName: givenName, page: documentPage(s.index, []), ...opts });
 
-async function open(WgEditor, file, opts) {
+async function open(TpwEditor, file, opts) {
   const back = await docxToIR(file, opts);
-  const to = setup(WgEditor);
+  const to = setup(TpwEditor);
   importIR(to.view, back.ir, { replace: true, page: back.page, names: back.names });
   return { to, back };
 }
@@ -148,15 +148,15 @@ const CASES = {
   },
 };
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   for (const [what, change] of Object.entries(CASES)) {
     test(`${name}: ${what} is the same suggestion after a Word file`, async () => {
-      const s = setup(WgEditor, 'The quick brown\nfox jumps over\nthe lazy dog');
+      const s = setup(TpwEditor, 'The quick brown\nfox jumps over\nthe lazy dog');
       change(s);
       const lost = [];
       const file = write(s, { onLost: (x) => lost.push(x) });
       checkDocx(file);
-      const { to, back } = await open(WgEditor, file);
+      const { to, back } = await open(TpwEditor, file);
       assert.deepEqual([lost, [...back.skipped]], [[], []]);
       assert.deepEqual(to.cards(), s.cards());
       for (const answer of [acceptAll, rejectAll]) assert.deepEqual(answered(to, answer), answered(s, answer), answer.name);
@@ -164,7 +164,7 @@ for (const { name, WgEditor } of backends) {
   }
 
   test(`${name}: a file put into the document it came from has suggestions of its own`, async () => {
-    const s = setup(WgEditor, 'one two');
+    const s = setup(TpwEditor, 'one two');
     insertText(s.sug(), s.at(0, 3), s.at(0, 3), ' new');
     const [id] = documentIR(s.index, { suggestions: 'keep' })[0].inlines[1].attrs.ins.split(':');
     const { ir } = await docxToIR(write(s));
@@ -172,14 +172,14 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: what Word would answer in a table or a checklist takes the text with it`, () => {
-    const s = setup(WgEditor, 'one\ntwo');
+    const s = setup(TpwEditor, 'one\ntwo');
     table(s);
     changeTable(s.sug(2), 'deleteRow', s.cell(0, 0), 1);
     const row = bodyOf(write(s)).split('<w:tr>')[2];
     assert.match(row, /^<w:trPr><w:del w:id="\d+" w:author="Bo"/);
     for (const text of ['b1', 'b2']) assert.match(row, new RegExp(`<w:p><w:pPr><w:rPr><w:del [^>]*/></w:rPr></w:pPr><w:del [^>]*><w:r><w:delText xml:space="preserve">${text}</w:delText>`));
 
-    const list = setup(WgEditor, 'one two');
+    const list = setup(TpwEditor, 'one two');
     list.editor.setBlockKind(list.at(0), list.at(0), TASK, 1, 0);
     splitBlock(list.sug(), list.at(0, 3), list.at(0, 3));
     const boxes = [...bodyOf(write(list)).matchAll(/(<w:ins [^>]*>)?<w:r><w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:t xml:space="preserve">\u2610 /g)];
@@ -188,7 +188,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: what Word cannot track is told`, async () => {
     const told = (change) => {
-      const s = setup(WgEditor, 'The quick brown\nfox jumps over\nthe lazy dog');
+      const s = setup(TpwEditor, 'The quick brown\nfox jumps over\nthe lazy dog');
       change(s);
       const lost = [];
       checkDocx(write(s, { onLost: (what) => lost.push(what) }));
@@ -219,9 +219,9 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: the author of a suggestion has a name when the document is opened another day`, async () => {
     const teacher = `Teacher ${name}`;
-    const s = setup(WgEditor, 'one two');
+    const s = setup(TpwEditor, 'one two');
     insertText(s.sug(), s.at(0, 3), s.at(0, 3), ' new');
-    const { to, back } = await open(WgEditor, write(s, { authorName: () => teacher }));
+    const { to, back } = await open(TpwEditor, write(s, { authorName: () => teacher }));
     const [id] = Object.keys(back.names).map(Number);
     assert.equal(back.names[id], teacher);
 
@@ -232,34 +232,34 @@ for (const { name, WgEditor } of backends) {
     assert.match(bodyOf(file), new RegExp(`<w:ins [^>]*w:author="${teacher}"`));
 
     // Put into a document, it adds to the names there and takes no header away.
-    const host = setup(WgEditor, 'host');
+    const host = setup(TpwEditor, 'host');
     host.editor.setPage('{"parts":[],"names":{"4000000000":"Old"}}', 1, 0);
     importIR(host.view, back.ir, { names: back.names });
     assert.deepEqual(JSON.parse(host.editor.page()), { parts: [], names: { 4000000000: 'Old', [id]: teacher } });
   });
 
   test(`${name}: a comment on some of the words with a new link stays on those`, async () => {
-    const s = setup(WgEditor, 'cat and dog');
+    const s = setup(TpwEditor, 'cat and dog');
     addAnchor(s.edit(), s.at(0, 1), s.at(0, 3), 'c1');
     setMarkAttrIn(s.sug(), s.at(0), s.at(0, 3), 'link', 'https://x.example/');
     const thread = { id: 'c1', author: { name: 'Ada' }, text: 'why', time: T, resolved: false, replies: [] };
-    const { back } = await open(WgEditor, write(s, { comments: () => thread }), { comments: true });
+    const { back } = await open(TpwEditor, write(s, { comments: () => thread }), { comments: true });
     assert.deepEqual(back.ir[0].inlines.filter((r) => r.attrs?.comment).map((r) => r.text), ['at']);
   });
 
-  // WG_SEED=n runs one script.
+  // TPW_SEED=n runs one script.
   test(`${name}: random suggestions by three people come back from a Word file with the same answers`, async () => {
-    for (let seed = 1; seed <= 150; seed++) await runScript(WgEditor, Number(process.env.WG_SEED ?? seed));
+    for (let seed = 1; seed <= 150; seed++) await runScript(TpwEditor, Number(process.env.TPW_SEED ?? seed));
   });
 }
 
-async function runScript(WgEditor, seed) {
+async function runScript(TpwEditor, seed) {
   let state = seed * 7919;
   const pick = (n) => {
     state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
     return (state >>> 8) % n;
   };
-  const s = setup(WgEditor, Array.from({ length: 3 + pick(3) }, () => ['cat dog', 'owl', 'fox bee owl', 'bee'][pick(4)]).join('\n'));
+  const s = setup(TpwEditor, Array.from({ length: 3 + pick(3) }, () => ['cat dog', 'owl', 'fox bee owl', 'bee'][pick(4)]).join('\n'));
   s.leaves().forEach((_, i) => s.editor.setBlockKind(s.at(i), s.at(i), [0, 0, H1, CODE, BULLET, TASK][pick(6)], 1, 0));
   if (pick(2)) table(s);
   if (pick(2)) pasteIR(s.edit(), s.at(0), s.at(0), picture());
@@ -287,7 +287,7 @@ async function runScript(WgEditor, seed) {
   const file = write(s, { onLost: (what) => lost.push(what) });
   checkDocx(file);
   if (lost.includes('mergedCells')) return;
-  const { to, back } = await open(WgEditor, file);
+  const { to, back } = await open(TpwEditor, file);
   assert.equal(back.skipped.size, 0);
   for (const answer of [acceptAll, rejectAll]) assert.deepEqual(answered(to, answer), answered(s, answer), `seed ${seed}, ${answer.name}: ${log.join(', ')}`);
 }
@@ -302,8 +302,8 @@ test('the time of a tracked change is right on both sides, wherever the reader i
   const zone = process.env.TZ;
   process.env.TZ = 'Asia/Kolkata';
   try {
-    const { WgEditor } = backends[0];
-    const s = setup(WgEditor, 'one');
+    const { TpwEditor } = backends[0];
+    const s = setup(TpwEditor, 'one');
     insertText(s.sug(), s.at(0), s.at(0), 'new');
     const file = write(s);
     assert.match(bodyOf(file), /<w:ins [^>]*w:date="2026-01-01T05:31:00Z" w16du:dateUtc="2026-01-01T00:01:00Z"/, 'Word shows the first as it is');

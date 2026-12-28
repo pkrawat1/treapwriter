@@ -5,23 +5,23 @@
 //
 // What counts inside a leaf element:
 //   text node              its UTF-16 length ('\n' stands for a soft break)
-//   [data-wg-atom] element the model length in data-wg-len, never entered
-//   br[data-wg-filler]     0 (keeps an empty or break-ended block tall)
+//   [data-tpw-atom] element the model length in data-tpw-len, never entered
+//   br[data-tpw-filler]     0 (keeps an empty or break-ended block tall)
 //   any other br           1 (a soft break the browser inserted itself)
 //   other elements         the sum of their children
 const TEXT_NODE = 3;
 const ELEMENT_NODE = 1;
 
 export function isAtomEl(node) {
-  return node.nodeType === ELEMENT_NODE && node.hasAttribute('data-wg-atom');
+  return node.nodeType === ELEMENT_NODE && node.hasAttribute('data-tpw-atom');
 }
 
 function atomLen(node) {
-  return Number(node.getAttribute('data-wg-len')) || 0;
+  return Number(node.getAttribute('data-tpw-len')) || 0;
 }
 
 export function isFiller(node) {
-  return node.nodeName === 'BR' && node.hasAttribute('data-wg-filler');
+  return node.nodeName === 'BR' && node.hasAttribute('data-tpw-filler');
 }
 
 export function nodeUnits(node) {
@@ -130,7 +130,7 @@ export function readLeafText(leaf, softBreak) {
         if (isAtomEl(c)) {
           if (pendingBr) out += softBreak;
           pendingBr = false;
-          out += c.getAttribute('data-wg-text') ?? '';
+          out += c.getAttribute('data-tpw-text') ?? '';
         } else if (c.nodeName === 'BR') {
           if (isFiller(c)) continue;
           if (pendingBr) out += softBreak;

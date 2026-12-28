@@ -5,15 +5,15 @@ SOFT = '\u2028'
 
 # A page that scrolls as a whole: nothing between the text and the window
 # scrolls by itself.
-PAGE_SCROLLS = 'body{height:auto;display:block} .wg-scroller{overflow:visible;height:auto}'
+PAGE_SCROLLS = 'body{height:auto;display:block} .tpw-scroller{overflow:visible;height:auto}'
 
 
 def load(ed, text):
     """Replaces the document with `text`, one paragraph per line."""
     ed.js("""(t) => {
-      const v = wg.view;
-      v.setSelection(0, wg.editor.len());
-      wg.editor.load(t, 1);
+      const v = tpw.view;
+      v.setSelection(0, tpw.editor.len());
+      tpw.editor.load(t, 1);
       v.refresh();
       v.setSelection(v.leaves[0].start);
       document.getElementById('scroller').scrollTop = 0;
@@ -27,7 +27,7 @@ def settle(ed, ms=120):
 def caret(ed):
     """The caret's line and the part of the window its text shows in."""
     return ed.js("""(() => {
-      const v = wg.view;
+      const v = tpw.view;
       const leaf = v.leaves.find((r) => r.start <= v.sel.head && v.sel.head <= r.start + r.len);
       const r = v._caretRect(leaf, v.sel.head);
       const s = document.getElementById('scroller').getBoundingClientRect();
@@ -89,9 +89,9 @@ def enter_keeps_the_caret_in_view_when_the_page_itself_scrolls(ed):
 def every_box_around_the_text_scrolls_for_the_caret(ed):
     ed.open()
     # The editor's own box is half out of a page that scrolls too.
-    ed.page.add_style_tag(content='body{height:auto;display:block} .wg-editor{display:block} .wg-scroller{margin-top:700px;height:500px;margin-bottom:900px}')
+    ed.page.add_style_tag(content='body{height:auto;display:block} .tpw-editor{display:block} .tpw-scroller{margin-top:700px;height:500px;margin-bottom:900px}')
     load(ed, '\n'.join(f'paragraph {i}' for i in range(60)))
-    ed.js('scrollTo(0, 0); wg.view.focus()')
+    ed.js('scrollTo(0, 0); tpw.view.focus()')
     ed.caret('paragraph 59', None)
     settle(ed)
     in_view(ed)
@@ -102,13 +102,13 @@ def every_box_around_the_text_scrolls_for_the_caret(ed):
 def the_page_alone_scrolls_to_a_caret_that_its_box_shows(ed):
     """The box is below the window, or half of it is."""
     ed.open()
-    ed.page.add_style_tag(content='body{height:auto;display:block} .wg-editor{display:block} .wg-scroller{margin-top:700px;height:500px;margin-bottom:900px}')
+    ed.page.add_style_tag(content='body{height:auto;display:block} .tpw-editor{display:block} .tpw-scroller{margin-top:700px;height:500px;margin-bottom:900px}')
     load(ed, '\n'.join(f'paragraph {i}' for i in range(60)))
     ed.caret('paragraph 30', None)
     settle(ed)
     ed.js("""(() => {
       const s = document.getElementById('scroller');
-      const at = wg.view.leaves.find((l) => l.el.textContent === 'paragraph 30').el.getBoundingClientRect().top;
+      const at = tpw.view.leaves.find((l) => l.el.textContent === 'paragraph 30').el.getBoundingClientRect().top;
       s.scrollTop += at - s.getBoundingClientRect().top - 350;
     })()""")
     settle(ed, 300)
@@ -153,8 +153,8 @@ def a_long_document_in_a_scrolling_page_renders_only_the_window(ed):
     ed.js('scrollTo(0, 60000)')
     settle(ed, 300)
     r = ed.js("""(() => {
-      const on = wg.view.leaves.filter((l) => { const b = l.el.getBoundingClientRect(); return b.bottom > 0 && b.top < innerHeight; });
-      return { leaves: wg.view.leaves.length, on: on.length, y: scrollY };
+      const on = tpw.view.leaves.filter((l) => { const b = l.el.getBoundingClientRect(); return b.bottom > 0 && b.top < innerHeight; });
+      return { leaves: tpw.view.leaves.length, on: on.length, y: scrollY };
     })()""")
     assert r['leaves'] < 300 and r['on'] > 15, r
 
@@ -164,7 +164,7 @@ def a_click_below_the_text_of_an_empty_document_takes_typing(ed):
     ed.open()
     load(ed, '')
     ed.js('document.activeElement.blur()')
-    box = ed.js("(() => { const r = wg.view.leaves[0].el.getBoundingClientRect(); return { x: r.left + 40, y: r.bottom }; })()")
+    box = ed.js("(() => { const r = tpw.view.leaves[0].el.getBoundingClientRect(); return { x: r.left + 40, y: r.bottom }; })()")
     ed.page.mouse.click(box['x'], box['y'] + 340)
     ed.type('x')
     eq(ed.texts(), ['x'])
@@ -175,7 +175,7 @@ def a_click_in_the_margin_goes_to_the_nearest_line(ed):
     ed.open()
     load(ed, 'one\ntwo \U0001F600\nthree')
     ed.js('document.activeElement.blur()')
-    line = lambda t: ed.js("(t) => { const r = wg.view.leaves.find((l) => l.text.startsWith(t)).el.getBoundingClientRect(); return { l: r.left, r: r.right, y: (r.top + r.bottom) / 2 }; }", t)
+    line = lambda t: ed.js("(t) => { const r = tpw.view.leaves.find((l) => l.text.startsWith(t)).el.getBoundingClientRect(); return { l: r.left, r: r.right, y: (r.top + r.bottom) / 2 }; }", t)
     page = ed.js("(() => { const r = document.getElementById('page').getBoundingClientRect(); return { l: r.left, r: r.right, b: r.bottom, t: r.top }; })()")
     two = ed.leaf('two')
     # Left and right of the page, then in the page's own margins.
@@ -183,7 +183,7 @@ def a_click_in_the_margin_goes_to_the_nearest_line(ed):
         ed.js('document.activeElement.blur()')
         ed.page.mouse.click(x, line('two')['y'])
         eq(ed.sel(), {'anchor': two['start'] + off, 'head': two['start'] + off}, f'at x={x}')
-        eq(ed.js('wg.view.hasFocus()'), True)
+        eq(ed.js('tpw.view.hasFocus()'), True)
     ed.page.mouse.click(page['l'] - 60, page['b'] - 40)
     three = ed.leaf('three')
     eq(ed.sel()['head'], three['start'] + three['len'], 'below the text is its end')
@@ -208,7 +208,7 @@ def a_long_document_in_a_zoomed_box_scrolls_to_where_the_scrollbar_says(ed):
             first, now = ed.js("""(() => {
               const box = document.getElementById('scroller');
               const top = box.getBoundingClientRect().top;
-              const leaf = wg.view.leaves.find((l) => l.el.getBoundingClientRect().bottom > top + 2);
+              const leaf = tpw.view.leaves.find((l) => l.el.getBoundingClientRect().bottom > top + 2);
               return [Number(leaf.text.split(' ')[1]), box.scrollTop];
             })()""")
             lo, hi = (1300, 1700) if part == 0.5 else (2900, 3000)
@@ -230,7 +230,7 @@ def a_press_on_the_edge_of_a_zoomed_box_is_not_one_beside_the_text(ed):
         line = ed.leaf('paragraph 5')
         box = ed.js("""(() => {
           const r = document.getElementById('scroller').getBoundingClientRect();
-          const l = wg.view.leaves.find((x) => x.text === 'paragraph 5').el.getBoundingClientRect();
+          const l = tpw.view.leaves.find((x) => x.text === 'paragraph 5').el.getBoundingClientRect();
           return { right: r.right, y: (l.top + l.bottom) / 2 };
         })()""")
         # Firefox itself puts the caret in the nearest line for a press on a
@@ -249,31 +249,31 @@ def focus_from_elsewhere_keeps_the_caret(ed):
     ed.js("""(() => {
       const i = document.createElement('input'); i.id = 'before';
       document.getElementById('scroller').before(i);
-      wg.log = [];
-      wg.view.onFocus = () => wg.log.push('focus');
-      wg.view.onBlur = () => wg.log.push('blur');
+      tpw.log = [];
+      tpw.view.onFocus = () => tpw.log.push('focus');
+      tpw.view.onBlur = () => tpw.log.push('blur');
     })()""")
     r = ed.leaf('paragraph \U0001F600 100')
     ed.select(r['start'] + 3, r['start'] + 9)
     sel = ed.sel()
     ed.page.focus('#before')
-    eq(ed.js("[wg.view.hasFocus(), wg.view.root.classList.contains('wg-focused')]"), [False, False])
+    eq(ed.js("[tpw.view.hasFocus(), tpw.view.root.classList.contains('tpw-focused')]"), [False, False])
     ed.press('Tab')
     for _ in range(5):
-        if ed.js('wg.view.hasFocus()'):
+        if ed.js('tpw.view.hasFocus()'):
             break
         ed.press('Tab')
     settle(ed)
-    eq(ed.js("[wg.view.hasFocus(), wg.view.root.classList.contains('wg-focused')]"), [True, True])
+    eq(ed.js("[tpw.view.hasFocus(), tpw.view.root.classList.contains('tpw-focused')]"), [True, True])
     eq(ed.sel(), sel)
     eq(ed.dom_sel(), sel)
     in_view(ed)
     # A script's focus(), read in the same task and typed into at once.
     ed.page.focus('#before')
-    eq(ed.js('(() => { wg.view.root.focus(); return wg.view.getSelection(); })()'), sel)
+    eq(ed.js('(() => { tpw.view.root.focus(); return tpw.view.getSelection(); })()'), sel)
     ed.type('X')
-    eq(ed.js('wg.view.leaves.find((l) => l.text.startsWith("parX")).text'), 'parX \U0001F600 100')
-    eq(ed.js('wg.log'), ['blur', 'focus', 'blur', 'focus'])
+    eq(ed.js('tpw.view.leaves.find((l) => l.text.startsWith("parX")).text'), 'parX \U0001F600 100')
+    eq(ed.js('tpw.log'), ['blur', 'focus', 'blur', 'focus'])
 
 
 @test
@@ -282,7 +282,7 @@ def a_click_that_focuses_puts_the_caret_where_it_was_made(ed):
     load(ed, 'one two\nthree four')
     ed.caret('three', None)
     ed.js('document.activeElement.blur()')
-    p = ed.js("(() => { const r = wg.view.leaves[0].el.getBoundingClientRect(); return { x: r.left + 1, y: r.top + r.height / 2 }; })()")
+    p = ed.js("(() => { const r = tpw.view.leaves[0].el.getBoundingClientRect(); return { x: r.left + 1, y: r.top + r.height / 2 }; })()")
     ed.page.mouse.click(p['x'], p['y'])
     settle(ed)
     eq(ed.sel()['head'], ed.leaf('one')['start'])
@@ -292,7 +292,7 @@ def a_click_that_focuses_puts_the_caret_where_it_was_made(ed):
 def selecting_everything_leaves_the_window_where_it_is(ed):
     ed.open()
     load(ed, '\n'.join(['A line of text.'] * 100))
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     scroller = "document.getElementById('scroller').scrollTop"
     at = ed.js(scroller)
     ed.press('Mod+a')

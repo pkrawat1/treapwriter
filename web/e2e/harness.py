@@ -2,8 +2,8 @@
 
 Each test_*.py registers functions with @test; run.sh starts a server and
 runs every file. A test runs once per backend unless it names its own.
-WG_BASE overrides the server URL, WG_BACKENDS the backend list, and
-WG_BROWSER=firefox runs the same tests in the installed Firefox (firefox.py).
+TPW_BASE overrides the server URL, TPW_BACKENDS the backend list, and
+TPW_BROWSER=firefox runs the same tests in the installed Firefox (firefox.py).
 """
 import contextlib
 import json
@@ -16,11 +16,11 @@ from playwright.sync_api import sync_playwright
 
 import firefox
 
-BASE = os.environ.get('WG_BASE', 'http://127.0.0.1:8751')
-BACKENDS = [b for b in os.environ.get('WG_BACKENDS', 'wasm,mock').split(',') if b]
+BASE = os.environ.get('TPW_BASE', 'http://127.0.0.1:8751')
+BACKENDS = [b for b in os.environ.get('TPW_BACKENDS', 'wasm,mock').split(',') if b]
 MOD = 'Meta' if sys.platform == 'darwin' else 'Control'
 
-FIREFOX = os.environ.get('WG_BROWSER') == 'firefox'
+FIREFOX = os.environ.get('TPW_BROWSER') == 'firefox'
 
 _tests = []
 
@@ -46,8 +46,8 @@ class Ed:
     def open(self, query=''):
         q = f'?backend=mock{query and "&" + query}' if self.backend == 'mock' else (f'?{query}' if query else '')
         self.page.goto(f'{BASE}/dom.html{q}')
-        self.page.wait_for_function('window.wg && window.wg.ready', timeout=15000)
-        assert self.js('wg.backend') == self.backend, f'wanted {self.backend}, got {self.js("wg.backend")}'
+        self.page.wait_for_function('window.tpw && window.tpw.ready', timeout=15000)
+        assert self.js('tpw.backend') == self.backend, f'wanted {self.backend}, got {self.js("tpw.backend")}'
         return self
 
     def js(self, expr, arg=None):
@@ -56,7 +56,7 @@ class Ed:
     def leaves(self):
         """[kind, text, depth] for every leaf block, from the model."""
         return self.js("""(() => {
-          const v = wg.view, e = wg.editor;
+          const v = tpw.view, e = tpw.editor;
           const rows = [];
           const n = e.blockCount();
           const all = e.blocks(0, n);
@@ -72,12 +72,12 @@ class Ed:
         return [t for _, t, _ in self.leaves()]
 
     def sel(self):
-        return self.js('wg.view.getSelection()')
+        return self.js('tpw.view.getSelection()')
 
     def leaf(self, text, nth=0):
         """Model row of the nth rendered leaf whose text starts with `text`."""
         row = self.js("""(a) => {
-          const found = wg.view.leaves.filter((r) => r.text.startsWith(a.text));
+          const found = tpw.view.leaves.filter((r) => r.text.startsWith(a.text));
           const r = found[a.nth];
           return r ? { start: r.start, len: r.len, idx: r.idx, kind: r.kind, depth: r.depth, text: r.text } : null;
         }""", {'text': text, 'nth': nth})
@@ -93,13 +93,13 @@ class Ed:
         return pos
 
     def select(self, anchor, head):
-        self.js('(a) => { wg.view.focus(); wg.view.setSelection(a.anchor, a.head); }', {'anchor': anchor, 'head': head})
+        self.js('(a) => { tpw.view.focus(); tpw.view.setSelection(a.anchor, a.head); }', {'anchor': anchor, 'head': head})
 
     def dom_sel(self):
         """The DOM selection mapped back through the view."""
         return self.js("""(() => {
           const s = document.getSelection();
-          return { anchor: wg.view.domToPos(s.anchorNode, s.anchorOffset), head: wg.view.domToPos(s.focusNode, s.focusOffset) };
+          return { anchor: tpw.view.domToPos(s.anchorNode, s.anchorOffset), head: tpw.view.domToPos(s.focusNode, s.focusOffset) };
         })()""")
 
     def html(self):

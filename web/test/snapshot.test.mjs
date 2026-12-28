@@ -1,5 +1,5 @@
 // toJSON/fromJSON, canUndo/canRedo and clearHistory on both backends. The
-// wasm suite (crates/wordgard-wasm/tests-node/snapshot.test.mjs) adds what
+// wasm suite (crates/treapwriter-wasm/tests-node/snapshot.test.mjs) adds what
 // the mock's one-line-per-block model cannot hold.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,8 +15,8 @@ const row = (...cells) => [{ kind: 12, depth: 1 }, ...cells.flatMap((attrs) => [
 
 // Two authors, marks, a comment, open keys, block attributes and a deletion
 // on top of the page's own seed.
-function build(WgEditor) {
-  const ed = seed(new WgEditor());
+function build(TpwEditor) {
+  const ed = seed(new TpwEditor());
   const p = at(ed, 1);
   ed.applyEdit(p + 4, p + 4, ' (by two)', 2, 1);
   ed.applyEdit(p, p + 1, '', 1, 2);
@@ -30,14 +30,14 @@ function build(WgEditor) {
   return ed;
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   describe(`snapshot (${name})`, () => {
     test('a document comes back exactly, as an object and as text', () => {
-      const ed = build(WgEditor);
+      const ed = build(TpwEditor);
       const json = ed.toJSON();
       assert.equal(json.v, 1);
       for (const given of [json, JSON.stringify(json), JSON.stringify(ed)]) {
-        const back = new WgEditor();
+        const back = new TpwEditor();
         back.load('something else', 7);
         back.applyEdit(at(back, 0), at(back, 0), 'x', 7, 1);
         back.fromJSON(given);
@@ -49,8 +49,8 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('loading leaves nothing to undo, to log or to send', () => {
-      const ed = new WgEditor();
-      ed.fromJSON(build(WgEditor).toJSON());
+      const ed = new TpwEditor();
+      ed.fromJSON(build(TpwEditor).toJSON());
       assert.equal(ed.canUndo(), false);
       assert.equal(ed.canRedo(), false);
       assert.equal(ed.undo(), -1);
@@ -66,7 +66,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('keys this build does not know survive', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.fromJSON(snap(para('', { attrs: { future: 'a' }, runs: [{ text: 't', author: 1, attrs: { 'future-key': 'b' } }] })));
       assert.deepEqual(ed.blockAttrs(0), { future: 'a' });
       const [b] = ed.toJSON().blocks;
@@ -74,14 +74,14 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('an empty snapshot loads one empty paragraph', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('text', 1);
       ed.fromJSON(snap());
       assert.deepEqual(all(ed).map((b) => [b.kind, b.text]), [[0, '']]);
     });
 
     test('a bad snapshot throws and leaves the editor unchanged', () => {
-      const ed = build(WgEditor);
+      const ed = build(TpwEditor);
       ed.undo();
       const before = [all(ed), ed.docHash(), ed.canUndo(), ed.canRedo(), ed.collabSendable().batch.changes?.length];
       const good = { colspan: '1' };
@@ -115,7 +115,7 @@ for (const { name, WgEditor } of backends) {
 
   describe(`undo availability (${name})`, () => {
     test('canUndo and canRedo follow undo and redo', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('abc', 1);
       const state = () => [ed.canUndo(), ed.canRedo()];
       assert.deepEqual(state(), [false, false]);
@@ -137,7 +137,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('clearHistory forgets undo and redo but not the steps to sync', () => {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load('abc', 1);
       ed.setUndoCoalesceMs(1000);
       ed.applyEdit(at(ed, 0), at(ed, 0), 'x', 1, 1);
@@ -155,7 +155,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a copy is of its moment, and written in parts it is the snapshot', () => {
-      const ed = build(WgEditor);
+      const ed = build(TpwEditor);
       const json = JSON.stringify(ed.toJSON());
       const copy = ed.copyOut();
       ed.applyEdit(at(ed, 1), at(ed, 1) + 3, 'later', 3, 9);
@@ -166,7 +166,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('blocks of a snapshot are put in the place of others, in one step', () => {
-      const ed = build(WgEditor);
+      const ed = build(TpwEditor);
       // Without who ended each line, which the mock does not keep apart.
       const blocks = (doc) => doc.toJSON().blocks.map(({ open, close, ...block }) => block);
       const was = blocks(ed);
@@ -178,7 +178,7 @@ for (const { name, WgEditor } of backends) {
         ed.putBlocks(first, end, other, 9, 5);
         const now = blocks(ed);
         const n = now.length - before.length + end - first;
-        const put = new WgEditor();
+        const put = new TpwEditor();
         put.fromJSON(other);
         assert.deepEqual(now.slice(first, first + n), blocks(put), `${first} to ${end}`);
         assert.deepEqual([...now.slice(0, first), ...now.slice(first + n)], [...before.slice(0, first), ...before.slice(end)]);
@@ -192,7 +192,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('blocks go, and what is no snapshot changes nothing', () => {
-      const ed = build(WgEditor);
+      const ed = build(TpwEditor);
       const was = ed.toJSON();
       ed.putBlocks(1, 2, snap(), 9, 5);
       assert.deepEqual(ed.toJSON().blocks, was.blocks.toSpliced(1, 1));
@@ -203,7 +203,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('text of a block is put back with its authors', () => {
-      const ed = build(WgEditor);
+      const ed = build(TpwEditor);
       const was = ed.toJSON();
       const text = all(ed)[1].text;
       ed.putRuns(1, 2, 6, [{ text: 'AB', marks: 1, attrs: {}, author: 4 }, { text: 'c', marks: 0, attrs: { color: 'red' }, author: 5 }], 9, 5);
@@ -218,7 +218,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('the demo seed cannot be undone', () => {
-      const ed = seed(new WgEditor());
+      const ed = seed(new TpwEditor());
       const before = all(ed);
       assert.equal(ed.canUndo(), false);
       assert.equal(ed.undo(), -1);
@@ -236,8 +236,8 @@ if (backends.length === 2) {
         .map((b) => [b.kind, b.depth, b.attrs])
         .concat(ed.toJSON().blocks.map((b) => b.runs));
     for (const [from, to] of [backends, [...backends].reverse()]) {
-      const a = build(from.WgEditor);
-      const b = new to.WgEditor();
+      const a = build(from.TpwEditor);
+      const b = new to.TpwEditor();
       b.fromJSON(a.toJSON());
       assert.deepEqual(shape(b), shape(a), `${from.name} to ${to.name}`);
     }

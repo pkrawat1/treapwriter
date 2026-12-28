@@ -175,8 +175,8 @@ function arm(view, stays) {
     if (!stays) view.onSelectionChange(view.getSelection());
   };
   const { doc, root } = view;
-  root.classList.add('wg-copying-format');
-  signal.addEventListener('abort', () => root.classList.remove('wg-copying-format'));
+  root.classList.add('tpw-copying-format');
+  signal.addEventListener('abort', () => root.classList.remove('tpw-copying-format'));
   root.addEventListener('mousedown', (e) => {
     pressed = e.button === 0;
     // The same text pressed on again is a new selection.

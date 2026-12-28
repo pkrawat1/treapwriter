@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Runs the DOM view's browser tests in headless Chrome against both
 # backends. Needs web/pkg (./scripts/build-wasm.sh) and Python Playwright.
-# Usage: [WG_JOBS=4] [WG_BROWSER=firefox] web/e2e/run.sh [test_file.py ...]
-# WG_BROWSER=firefox runs them in the installed Firefox (see firefox.py), on a
-# temporary profile. WG_FIREFOX names another binary.
+# Usage: [TPW_JOBS=4] [TPW_BROWSER=firefox] web/e2e/run.sh [test_file.py ...]
+# TPW_BROWSER=firefox runs them in the installed Firefox (see firefox.py), on a
+# temporary profile. TPW_FIREFOX names another binary.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 web="$(dirname "$here")"
 
-if [ "${WG_BROWSER:-}" = firefox ]; then
-  firefox="${WG_FIREFOX:-/Applications/Firefox.app/Contents/MacOS/firefox}"
+if [ "${TPW_BROWSER:-}" = firefox ]; then
+  firefox="${TPW_FIREFOX:-/Applications/Firefox.app/Contents/MacOS/firefox}"
   if [ ! -x "$firefox" ]; then
-    echo "SKIPPED: no Firefox at $firefox (set WG_FIREFOX to its binary)"
+    echo "SKIPPED: no Firefox at $firefox (set TPW_FIREFOX to its binary)"
     exit 0
   fi
 fi
@@ -27,7 +27,7 @@ for _ in $(seq 100); do
 done
 port="$(cat "$logs/port")"
 
-export WG_BASE="http://127.0.0.1:$port"
+export TPW_BASE="http://127.0.0.1:$port"
 cd "$here"
 files=("$@")
 [ ${#files[@]} -gt 0 ] || files=(test_*.py)
@@ -45,7 +45,7 @@ one='log="$0/$(basename "$1").log"; status=0
 cat "$log"; exit $status'
 status=0
 if [ ${#together[@]} -gt 0 ]; then
-  printf '%s\0' "${together[@]}" | xargs -0 -n 1 -P "${WG_JOBS:-4}" bash -c "$one" "$logs" || status=1
+  printf '%s\0' "${together[@]}" | xargs -0 -n 1 -P "${TPW_JOBS:-4}" bash -c "$one" "$logs" || status=1
 fi
 if [ ${#alone[@]} -gt 0 ]; then
   for f in "${alone[@]}"; do bash -c "$one" "$logs" "$f" || status=1; done

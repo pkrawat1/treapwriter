@@ -67,7 +67,7 @@ test('a format that begins in the middle of a word leaves the word whole', () =>
 });
 
 test('one note is not another', () => {
-  const note = (id) => [{ ...p(''), runs: [run('Text'), run('\u2020', { attrs: { 'x-wg-note': id } }), run(' that goes on')] }];
+  const note = (id) => [{ ...p(''), runs: [run('Text'), run('\u2020', { attrs: { 'x-tpw-note': id } }), run(' that goes on')] }];
   assert.deepEqual(drawn(compare(note('fa'), note('fb'))), ['Text<~\u2020~> that goes on']);
 });
 
@@ -128,21 +128,21 @@ test('every item keeps the number it has in its own version', () => {
 });
 
 test('the page setup is that of the later one, and said when it is another', () => {
-  const was = [p('a', { attrs: { 'x-wg-page-size': 'a4' } }), p('b')];
+  const was = [p('a', { attrs: { 'x-tpw-page-size': 'a4' } }), p('b')];
   const now = [p('new'), p('a'), p('b')];
-  now[0].attrs = { 'x-wg-page-size': 'letter' };
+  now[0].attrs = { 'x-tpw-page-size': 'letter' };
   const r = compare(was, now);
   assert.equal(r.page, true);
-  assert.equal(r.doc.blocks[0].attrs['x-wg-page-size'], 'letter');
-  assert.equal(r.doc.blocks.filter((b) => b.attrs['x-wg-page-size']).length, 1);
+  assert.equal(r.doc.blocks[0].attrs['x-tpw-page-size'], 'letter');
+  assert.equal(r.doc.blocks.filter((b) => b.attrs['x-tpw-page-size']).length, 1);
   assert.equal(compare(was, was).page, false);
 });
 
 test('what went leaves no names, notes or comments behind', () => {
-  const was = [p('stays'), { ...p('', { attrs: { 'x-wg-note': 'fabc', 'x-wg-anchor-a': '' } }), runs: [run('a note', { attrs: { comment: 'c1', 'x-wg-note': 'fabd' } })] }];
+  const was = [p('stays'), { ...p('', { attrs: { 'x-tpw-note': 'fabc', 'x-tpw-anchor-a': '' } }), runs: [run('a note', { attrs: { comment: 'c1', 'x-tpw-note': 'fabd' } })] }];
   const [, gone] = compare(was, [p('stays')]).doc.blocks;
-  assert.match(gone.attrs['x-wg-note'], /^fgone\d+$/);
-  assert.deepEqual(Object.keys(gone.attrs), ['x-wg-note', DIFF_KEY]);
+  assert.match(gone.attrs['x-tpw-note'], /^fgone\d+$/);
+  assert.deepEqual(Object.keys(gone.attrs), ['x-tpw-note', DIFF_KEY]);
   assert.deepEqual(Object.keys(gone.runs[0].attrs), [DIFF_KEY]);
 });
 

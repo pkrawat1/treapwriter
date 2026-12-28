@@ -24,27 +24,27 @@ def a_list_is_numbered_from_a_number_typed_into_the_menu(ed):
     ed.press('Shift+F10')
     ed.press('End')
     ed.press('Enter')
-    role = ed.js("document.querySelector('.wg-table-menu').getAttribute('role')")
+    role = ed.js("document.querySelector('.tpw-table-menu').getAttribute('role')")
     ed.press('Mod+a')
     ed.type('7')
     ed.press('Tab')
-    assert focused(ed, '.wg-table-menu [type=submit]')
+    assert focused(ed, '.tpw-table-menu [type=submit]')
     ed.press('Shift+Tab')
-    assert focused(ed, '.wg-table-menu input')
+    assert focused(ed, '.tpw-table-menu input')
     ed.press('Tab')
     ed.press('Enter')
-    eq(ed.js("wg.view.root.querySelector('li').value"), 7)
-    eq(ed.js('wg.view.hasFocus()'), True)
+    eq(ed.js("tpw.view.root.querySelector('li').value"), 7)
+    eq(ed.js('tpw.view.hasFocus()'), True)
     eq(role, 'dialog', 'a form is no menu')
     ed.press('Shift+F10')
-    eq(ed.js("document.querySelector('.wg-table-menu').getAttribute('role')"), 'menu')
+    eq(ed.js("document.querySelector('.tpw-table-menu').getAttribute('role')"), 'menu')
 
 
 @test
 def the_arrows_walk_past_a_select_and_leave_its_value(ed):
     ed.open('sample=formatting')
-    ed.caret('Wordgard DOM view', 3)
-    kind = "wg.view.root.querySelector('h1')?.textContent"
+    ed.caret('Treapwriter DOM view', 3)
+    kind = "tpw.view.root.querySelector('h1')?.textContent"
     was = ed.js(kind)
     assert was
     ed.page.focus(f'{TB} [data-cmd=style]')
@@ -59,11 +59,11 @@ def the_arrows_walk_past_a_select_and_leave_its_value(ed):
 @test
 def a_palette_gives_the_focus_back_to_its_button(ed):
     ed.open('sample=formatting')
-    ed.caret('Wordgard DOM view', 3)
+    ed.caret('Treapwriter DOM view', 3)
     button = f'{TB} [data-cmd=highlight]'
     ed.page.focus(button)
     ed.press('Enter')
-    assert focused(ed, '.wg-tb-palette button')
+    assert focused(ed, '.tpw-tb-palette button')
     ed.press('Escape')
     assert focused(ed, button), 'Escape goes back to the button'
     eq(ed.page.get_attribute(button, 'aria-expanded'), 'false')
@@ -75,10 +75,10 @@ def a_palette_gives_the_focus_back_to_its_button(ed):
 @test
 def a_palette_tells_which_colour_is_on(ed):
     ed.open('sample=formatting')
-    ed.caret('Wordgard DOM view', 0)
-    r = ed.leaf('Wordgard DOM view')
+    ed.caret('Treapwriter DOM view', 0)
+    r = ed.leaf('Treapwriter DOM view')
     ed.select(r['start'], r['start'] + 8)
-    on = f"[...document.querySelectorAll('{TB} [data-cmd=highlight] + .wg-tb-palette [aria-checked=true]')].map((b) => b.getAttribute('aria-label'))"
+    on = f"[...document.querySelectorAll('{TB} [data-cmd=highlight] + .tpw-tb-palette [aria-checked=true]')].map((b) => b.getAttribute('aria-label'))"
     ed.page.focus(f'{TB} [data-cmd=highlight]')
     ed.press('Enter')
     eq(ed.js(on), ['None'])
@@ -94,7 +94,7 @@ def a_palette_tells_which_colour_is_on(ed):
 @test(backends=['wasm'])
 def a_column_is_made_wider_from_the_menu(ed):
     embed(ed, TABLE)
-    widths = "[...wg.view.root.querySelectorAll('tr:first-child td')].map((td) => Math.round(td.getBoundingClientRect().width))"
+    widths = "[...tpw.view.root.querySelectorAll('tr:first-child td')].map((td) => Math.round(td.getBoundingClientRect().width))"
     was = ed.js(widths)
     ed.caret('Name')
     ed.press('Shift+F10')
@@ -115,20 +115,20 @@ def a_column_is_made_wider_from_the_menu(ed):
     assert same(now)
     ed.press('Mod+z')
     assert same(was)
-    eq(ed.js('wg.view.hasFocus()'), True)
+    eq(ed.js('tpw.view.hasFocus()'), True)
 
 
 @test
 def every_control_has_a_name(ed):
     ed.open('sample=formatting')
-    r = ed.leaf('Wordgard DOM view')
-    ed.js('(a) => wg.comments.addComment("why?", a, a + 5)', r['start'])
-    ed.js("wg.view.setMode('suggest')")
-    ed.caret('Wordgard DOM view', None)
+    r = ed.leaf('Treapwriter DOM view')
+    ed.js('(a) => tpw.comments.addComment("why?", a, a + 5)', r['start'])
+    ed.js("tpw.view.setMode('suggest')")
+    ed.caret('Treapwriter DOM view', None)
     ed.type(' more')
-    ed.js("wg.view.setMode('edit')")
+    ed.js("tpw.view.setMode('edit')")
     ed.press('Mod+f')
-    ed.page.wait_for_selector('.wg-sug-card')
+    ed.page.wait_for_selector('.tpw-sug-card')
     kinds = {'button', 'checkbox', 'combobox', 'textbox', 'menu', 'menuitem', 'menuitemradio', 'menuitemcheckbox', 'toolbar', 'link', 'spinbutton', 'dialog', 'search', 'complementary'}
     found = [n for n in nodes(ed, 'document.body') if n[0] in kinds]
     assert len(found) > 40, len(found)
@@ -157,10 +157,10 @@ def the_edge_of_a_field_can_be_seen(ed):
         ed.page.emulate_media(color_scheme=theme)
         ed.open('sample=formatting')
         ed.js(HELPERS)
-        r = ed.leaf('Wordgard DOM view')
-        ed.js('(a) => wg.comments.addComment("why?", a, a + 5)', r['start'])
-        ed.js('wg.find.open({ replace: true })')
-        ed.page.wait_for_selector('.wg-cc-reply-input')
+        r = ed.leaf('Treapwriter DOM view')
+        ed.js('(a) => tpw.comments.addComment("why?", a, a + 5)', r['start'])
+        ed.js('tpw.find.open({ replace: true })')
+        ed.page.wait_for_selector('.tpw-cc-reply-input')
         low = ed.js("""[...document.querySelectorAll('input, select, textarea')].filter((e) => e.checkVisibility() && e.getClientRects().length).map((e) => {
           const out = theme.behind(e.parentElement);
           return [e.className || e.dataset.cmd || e.getAttribute('aria-label'), theme.ratio(theme.over(theme.rgba(getComputedStyle(e).borderTopColor), out), out)];
@@ -175,7 +175,7 @@ def a_button_that_is_on_can_be_told_from_one_that_is_off(ed):
         ed.page.emulate_media(color_scheme=theme)
         ed.open('sample=formatting')
         ed.js(HELPERS)
-        ed.caret('Wordgard DOM view', 3)
+        ed.caret('Treapwriter DOM view', 3)
         r = ed.js("""(() => {
           const e = document.querySelector('#format-toolbar [aria-pressed=true]');
           const out = theme.behind(e.parentElement);
@@ -194,10 +194,10 @@ def outline(ed):
 @test
 def the_focus_is_seen_wherever_the_keyboard_takes_it(ed):
     ed.open('sample=formatting')
-    ed.js("wg.view.setMode('suggest')")
-    ed.caret('Wordgard DOM view', 3)
+    ed.js("tpw.view.setMode('suggest')")
+    ed.caret('Treapwriter DOM view', 3)
     ed.type('x')
-    ed.js("wg.view.setMode('edit')")
+    ed.js("tpw.view.setMode('edit')")
     unseen = []
 
     def look():
@@ -207,7 +207,7 @@ def the_focus_is_seen_wherever_the_keyboard_takes_it(ed):
     for _ in range(12):
         look()
         ed.press('ArrowRight')
-    ed.page.focus('.wg-sug-menu-btn')
+    ed.page.focus('.tpw-sug-menu-btn')
     ed.press('Enter')
     look()
     ed.press('Escape')
@@ -218,13 +218,13 @@ def the_focus_is_seen_wherever_the_keyboard_takes_it(ed):
     ed.press('Escape')
     eq(unseen, [])
     # A text that is locked has no caret to show where the keys go.
-    ed.js("wg.view.setReadOnly(true)")
-    ed.page.focus('.wg-mode-select')
+    ed.js("tpw.view.setReadOnly(true)")
+    ed.page.focus('.tpw-mode-select')
     for _ in range(12):
-        if ed.js("document.activeElement === wg.view.root"):
+        if ed.js("document.activeElement === tpw.view.root"):
             break
         ed.press('Tab')
-    eq(ed.js("document.activeElement === wg.view.root"), True)
+    eq(ed.js("document.activeElement === tpw.view.root"), True)
     eq(outline(ed), True, 'the locked text')
 
 
@@ -253,15 +253,15 @@ def forced(ed):
 def forced_colours_leave_what_colour_tells(ed):
     forced(ed)
     ed.open('sample=formatting')
-    ed.caret('Wordgard DOM view', 3)
+    ed.caret('Treapwriter DOM view', 3)
     look = lambda sel: colour(ed, sel, 0.12, 0.2)
     ed.press('Mod+b') if ed.js("!document.querySelector('#format-toolbar [data-cmd=bold][aria-pressed=true]')") else None
     assert look(f'{TB} [data-cmd=bold]') != look(f'{TB} [data-cmd=strike]'), 'a button that is on'
     # A swatch is nothing but its colour.
     ed.page.focus(f'{TB} [data-cmd=highlight]')
     ed.press('Enter')
-    swatches = ed.page.locator('.wg-tb-palette:not([hidden]) .wg-swatch:not(.wg-swatch-none)').count()
-    seen = {colour(ed, f'.wg-tb-palette:not([hidden]) .wg-swatch:not(.wg-swatch-none) >> nth={i}') for i in range(swatches)}
+    swatches = ed.page.locator('.tpw-tb-palette:not([hidden]) .tpw-swatch:not(.tpw-swatch-none)').count()
+    seen = {colour(ed, f'.tpw-tb-palette:not([hidden]) .tpw-swatch:not(.tpw-swatch-none) >> nth={i}') for i in range(swatches)}
     assert len(seen) > swatches / 2, seen
     ed.press('Escape')
     # Whether a task is ticked.
@@ -278,15 +278,15 @@ def forced_colours_show_selected_cells_and_matches(ed):
     embed(ed, TABLE)
     ed.caret('Ann', None)
     ed.press('Shift+ArrowRight')
-    cells = "wg.view.root.querySelectorAll('.wg-cell-selected').length"
+    cells = "tpw.view.root.querySelectorAll('.tpw-cell-selected').length"
     eq(ed.js(cells), 2)
-    assert colour(ed, '.wg-cell-selected', 0.8, 0.5) != colour(ed, 'td', 0.8, 0.5)
+    assert colour(ed, '.tpw-cell-selected', 0.8, 0.5) != colour(ed, 'td', 0.8, 0.5)
     ed.press('Escape')
     ed.press('Mod+f')
     ed.type('after')
-    ed.page.wait_for_function('wg.ui.find.index === 0')
+    ed.page.wait_for_function('tpw.ui.find.index === 0')
     ed.page.wait_for_timeout(200)
-    r = ed.js("""(() => { const r = wg.view.highlights.rangeOf(wg.ui.find.res.starts[0], wg.ui.find.res.ends[0]).getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()""")
+    r = ed.js("""(() => { const r = tpw.view.highlights.rangeOf(tpw.ui.find.res.starts[0], tpw.ui.find.res.ends[0]).getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()""")
     shot = lambda x, y: ed.page.screenshot(clip={'x': x, 'y': y, 'width': 1, 'height': 1})
     assert shot(r[0] + 1, r[1] + 1) != shot(r[0] + r[2] + 30, r[1] + 1), 'the match'
 
@@ -299,13 +299,13 @@ def nothing_moves_by_itself_when_less_motion_is_asked_for(ed):
     ed.open('sample=formatting')
     ed.js("""(() => {
       const el = document.createElement('span');
-      el.className = 'wg-image-missing';
-      el.dataset.wgText = '![x](wg-upload:1)';
+      el.className = 'tpw-image-missing';
+      el.dataset.tpwText = '![x](tpw-upload:1)';
       el.id = 'turns';
-      document.querySelector('.wg-page').append(el);
-      wg.view.root.parentElement.classList.add('x');
+      document.querySelector('.tpw-page').append(el);
+      tpw.view.root.parentElement.classList.add('x');
       const dom = document.createElement('div');
-      dom.className = 'wg-dom';
+      dom.className = 'tpw-dom';
       dom.append(el);
       document.body.append(dom);
     })()""")

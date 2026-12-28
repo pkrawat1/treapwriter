@@ -8,8 +8,8 @@ import {
 } from '../src/dom/commands.js';
 import { SAMPLE_IMAGE_LINE } from '../src/plugins/image-widget.js';
 
-function setup(WgEditor, text) {
-  const editor = new WgEditor();
+function setup(TpwEditor, text) {
+  const editor = new TpwEditor();
   editor.load(text, 0);
   const index = new ModelIndex(editor);
   const ctx = { editor, index, author: 1, now: () => 0 };
@@ -55,8 +55,8 @@ const IMG = SAMPLE_IMAGE_LINE;
 const MATH = '$$x^2$$';
 
 // 'top', a 2x2 table a1 b1 / a2 b2, an empty paragraph, 'below one', 'below two'.
-function withTable(WgEditor) {
-  const s = setup(WgEditor, 'top\nbelow one\nbelow two');
+function withTable(TpwEditor) {
+  const s = setup(TpwEditor, 'top\nbelow one\nbelow two');
   insertTableAt(s.ctx, s.end(0), 2, 2);
   ['a1', 'b1', 'a2', 'b2'].forEach((t, i) => insertText(s.ctx, s.at(1 + i), s.at(1 + i), t));
   assert.deepEqual(s.texts(), ['top', 'a1', 'b1', 'a2', 'b2', '', 'below one', 'below two']);
@@ -70,9 +70,9 @@ function typeOver(s, from, to, text) {
   return sel;
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`${name}: Enter splits and the new block keeps the kind`, () => {
-    const s = setup(WgEditor, 'Title\nitem one\nbody');
+    const s = setup(TpwEditor, 'Title\nitem one\nbody');
     s.editor.setBlockKind(s.at(0), s.at(0), 1, 0, 0);
     s.editor.setBlockKind(s.at(1), s.at(1), 9, 0, 0);
     let sel = splitBlock(s.ctx, s.at(1, 4), s.at(1, 4));
@@ -84,28 +84,28 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: Enter at the start of a heading keeps the heading on its text`, () => {
-    const s = setup(WgEditor, 'Title\nbody');
+    const s = setup(TpwEditor, 'Title\nbody');
     s.editor.setBlockKind(s.at(0), s.at(0), 2, 0, 0);
     splitBlock(s.ctx, s.at(0), s.at(0));
     assert.deepEqual(s.shape().slice(0, 2), [[2, '', 0], [2, 'Title', 0]]);
   });
 
   test(`${name}: Enter on an empty list item leaves the list`, () => {
-    const s = setup(WgEditor, 'a\n\nb');
+    const s = setup(TpwEditor, 'a\n\nb');
     s.editor.setBlockKind(s.at(0), s.at(1), 9, 0, 0);
     splitBlock(s.ctx, s.at(1), s.at(1));
     assert.deepEqual(s.shape().map((x) => x[0]), [9, 0, 0]);
   });
 
   test(`${name}: Enter over a selection replaces it with the split`, () => {
-    const s = setup(WgEditor, 'hello world');
+    const s = setup(TpwEditor, 'hello world');
     const sel = splitBlock(s.ctx, s.at(0, 2), s.at(0, 8));
     assert.deepEqual(s.shape().map((x) => x[1]), ['he', 'rld']);
     assert.equal(sel.head, s.at(1));
   });
 
   test(`${name}: Backspace joins, lifts lists, and deletes whole graphemes`, () => {
-    const s = setup(WgEditor, 'ab\ncd👍🏽\nitem');
+    const s = setup(TpwEditor, 'ab\ncd👍🏽\nitem');
     let sel = deleteBackward(s.ctx, s.at(1));
     assert.deepEqual(s.shape().map((x) => x[1]), ['abcd👍🏽', 'item']);
     assert.equal(sel.head, s.at(0, 2));
@@ -120,13 +120,13 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: Backspace honours the browser's word range`, () => {
-    const s = setup(WgEditor, 'one two three');
+    const s = setup(TpwEditor, 'one two three');
     deleteBackward(s.ctx, s.at(0, 13), [s.at(0, 8), s.at(0, 13)]);
     assert.equal(s.shape()[0][1], 'one two ');
   });
 
   test(`${name}: Delete joins the next block in`, () => {
-    const s = setup(WgEditor, 'ab\ncd');
+    const s = setup(TpwEditor, 'ab\ncd');
     s.editor.setBlockKind(s.at(1), s.at(1), 1, 0, 0);
     const sel = deleteForward(s.ctx, s.at(0, 2));
     assert.deepEqual(s.shape(), [[0, 'abcd', 0]]);
@@ -135,7 +135,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: atoms stay whole: typing beside them opens a new paragraph`, () => {
-    const s = setup(WgEditor, `before\n$$x^2$$\nafter`);
+    const s = setup(TpwEditor, `before\n$$x^2$$\nafter`);
     const atom = s.leaves()[1];
     assert.equal(atom.atom.type, 'math');
     let sel = insertText(s.ctx, atom.start + atom.len, atom.start + atom.len, 'X');
@@ -154,7 +154,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: Enter and Shift+Enter`, () => {
-    const s = setup(WgEditor, `ab\n${SAMPLE_IMAGE_LINE}`);
+    const s = setup(TpwEditor, `ab\n${SAMPLE_IMAGE_LINE}`);
     let sel = softBreak(s.ctx, s.at(0, 1), s.at(0, 1));
     assert.equal(s.shape()[0][1], `a${SOFT_BREAK}b`);
     assert.equal(sel.head, s.at(0, 2));
@@ -165,7 +165,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: an inserted table is a top-level sibling with a paragraph after it`, () => {
-    const s = setup(WgEditor, 'first\nlast');
+    const s = setup(TpwEditor, 'first\nlast');
     let sel = insertTableAt(s.ctx, s.at(0, 2), 2, 3);
     let rows = fetchRows(s.editor, 0, s.editor.blockCount());
     assert.deepEqual(rows.filter((r) => r.depth === 0).map((r) => [r.kind, r.text.slice(0, 5)]),
@@ -182,7 +182,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: Backspace never merges a paragraph into a table`, () => {
-    const s = setup(WgEditor, 'x\nafter');
+    const s = setup(TpwEditor, 'x\nafter');
     insertTableAt(s.ctx, s.at(0, 1), 1, 2);
     let leaves = s.leaves();
     const empty = leaves.find((r) => r.depth === 0 && r.text === '' );
@@ -204,7 +204,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: paste puts kinds and marks on the right blocks`, () => {
-    const s = setup(WgEditor, 'start end');
+    const s = setup(TpwEditor, 'start end');
     const blocks = [
       { kind: 0, inlines: [{ text: 'A', marks: 0 }] },
       { kind: 1, inlines: [{ text: 'Head', marks: 0 }] },
@@ -220,7 +220,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a one-block paste is inline unless the host is empty`, () => {
-    const s = setup(WgEditor, 'Title\n\nbody');
+    const s = setup(TpwEditor, 'Title\n\nbody');
     s.editor.setBlockKind(s.at(0), s.at(0), 1, 0, 0);
     pasteBlocks(s.ctx, s.at(0), s.at(0), [{ kind: 0, inlines: [{ text: 'My ', marks: 0 }] }]);
     pasteBlocks(s.ctx, s.at(2), s.at(2), [{ kind: 3, inlines: [{ text: 'big ', marks: 0 }] }]);
@@ -229,14 +229,14 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: copying part of one block yields an inline paragraph`, () => {
-    const s = setup(WgEditor, 'item\nnext');
+    const s = setup(TpwEditor, 'item\nnext');
     s.editor.setBlockKind(s.at(0), s.at(0), 9, 0, 0);
     assert.deepEqual(rangeToIR(s.index, s.at(0, 1), s.at(0, 3)), [{ kind: 0, inlines: [{ text: 'te', marks: 0 }] }]);
     assert.equal(rangeToIR(s.index, s.at(0), s.at(0, 4))[0].kind, 9, 'a whole block keeps its kind');
   });
 
   test(`${name}: copy IR skips containers and clips the ends`, () => {
-    const s = setup(WgEditor, 'hello\nworld');
+    const s = setup(TpwEditor, 'hello\nworld');
     s.editor.toggleMark(s.at(1), s.at(1, 3), 1, true, 0, 0);
     const ir = rangeToIR(s.index, s.at(0, 2), s.at(1, 4));
     assert.deepEqual(ir, [
@@ -247,7 +247,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: setKind and toggleMarkRange`, () => {
-    const s = setup(WgEditor, `a\nb\n$$y$$`);
+    const s = setup(TpwEditor, `a\nb\n$$y$$`);
     setKind(s.ctx, s.at(0), s.at(2), 7);
     assert.deepEqual(s.shape().map((x) => x[0]), [7, 7, 0], 'the atom stays a paragraph');
     toggleMarkRange(s.ctx, s.at(0), s.at(1, 1), 2);
@@ -258,12 +258,12 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: a range ending at an atom's edge never pours text into its block`, () => {
     // From just right of the image into the next paragraph.
-    let s = setup(WgEditor, `p\n${IMG}\nafter\nlast`);
+    let s = setup(TpwEditor, `p\n${IMG}\nafter\nlast`);
     s.editor.setBlockKind(s.at(2), s.at(2), 2, 0, 0);
     let sel = undoable(s, () => deleteRange(s.ctx, s.end(1), s.at(2, 2)));
     assert.deepEqual(s.shape(), [[0, 'p', 0], [0, IMG, 0], [2, 'ter', 0], [0, 'last', 0]]);
     assert.equal(sel.head, s.at(2));
-    s = setup(WgEditor, `p\n${IMG}\nafter\nlast`);
+    s = setup(TpwEditor, `p\n${IMG}\nafter\nlast`);
     sel = undoable(s, () => insertText(s.ctx, s.end(1), s.at(2, 2), 'X'));
     assert.deepEqual(s.texts(), ['p', IMG, 'Xter', 'last']);
     assert.equal(sel.head, s.at(2, 1));
@@ -273,7 +273,7 @@ for (const { name, WgEditor } of backends) {
     assert.equal(sel.head, s.at(2));
 
     // From inside a paragraph up to the atom's left edge.
-    s = setup(WgEditor, `before\nmid\n${MATH}\nz`);
+    s = setup(TpwEditor, `before\nmid\n${MATH}\nz`);
     sel = undoable(s, () => insertText(s.ctx, s.at(0, 2), s.at(2), 'X'));
     assert.deepEqual(s.texts(), ['beX', MATH, 'z']);
     assert.equal(sel.head, s.at(0, 3));
@@ -283,7 +283,7 @@ for (const { name, WgEditor } of backends) {
     assert.equal(sel.head, s.at(0, 1));
 
     // Atom edge to atom edge.
-    s = setup(WgEditor, `a\n${MATH}\nmid\n${IMG}\nz`);
+    s = setup(TpwEditor, `a\n${MATH}\nmid\n${IMG}\nz`);
     sel = undoable(s, () => deleteRange(s.ctx, s.end(1), s.at(3)));
     assert.deepEqual(s.texts(), ['a', MATH, IMG, 'z']);
     assert.equal(sel.head, s.end(1));
@@ -298,7 +298,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: Backspace and Delete between text and an atom keep both`, () => {
     for (const atom of [IMG, MATH]) {
-      const s = setup(WgEditor, `text\n${atom}\nmore`);
+      const s = setup(TpwEditor, `text\n${atom}\nmore`);
       const before = s.doc();
       let sel = deleteBackward(s.ctx, s.at(1));
       assert.deepEqual(s.doc(), before, 'Backspace in front of the atom');
@@ -318,7 +318,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: Enter with an atom selected opens a paragraph after it`, () => {
     for (const atom of [IMG, MATH]) {
-      const s = setup(WgEditor, `a\n${atom}\nb`);
+      const s = setup(TpwEditor, `a\n${atom}\nb`);
       const sel = undoable(s, () => splitBlock(s.ctx, s.at(1), s.end(1)));
       assert.deepEqual(s.texts(), ['a', atom, '', 'b']);
       assert.equal(sel.head, s.at(2));
@@ -327,7 +327,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: Enter in code adds blank lines and leaves only from a second one at the end`, () => {
     const code = (text, first, last) => {
-      const s = setup(WgEditor, text);
+      const s = setup(TpwEditor, text);
       s.editor.setBlockKind(s.at(first), s.at(last), 8, 0, 0);
       s.editor.setBlockAttr(s.at(first), s.at(last), 'lang', 'js', 0, 0);
       return s;
@@ -353,7 +353,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: leaving a code block puts a paragraph after the whole run`, () => {
-    const s = setup(WgEditor, 'x\none\ntwo\nafter');
+    const s = setup(TpwEditor, 'x\none\ntwo\nafter');
     s.editor.setBlockKind(s.at(1), s.at(2), 8, 0, 0);
     const sel = exitCode(s.ctx, s.at(1, 1));
     assert.deepEqual(s.shape(), [[0, 'x', 0], [8, 'one', 0], [8, 'two', 0], [0, '', 0], [0, 'after', 0]]);
@@ -363,7 +363,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: removing an empty line keeps the block below as it is`, () => {
     const doc = (kind) => {
-      const s = setup(WgEditor, 'p\n\nTitle\nz');
+      const s = setup(TpwEditor, 'p\n\nTitle\nz');
       s.editor.setBlockKind(s.at(2), s.at(2), kind, 0, 0);
       s.editor.setBlockAttr(s.at(2), s.at(2), 'align', 'center', 0, 0);
       return s;
@@ -383,7 +383,7 @@ for (const { name, WgEditor } of backends) {
       assert.equal(sel.head, s.at(1));
     }
     // A whole line selected up to the start of the next, as Shift+Down does.
-    s = setup(WgEditor, 'p\none\nTitle\nz');
+    s = setup(TpwEditor, 'p\none\nTitle\nz');
     s.editor.setBlockKind(s.at(2), s.at(2), 1, 0, 0);
     s.editor.setBlockAttr(s.at(2), s.at(2), 'align', 'center', 0, 0);
     sel = undoable(s, () => deleteRange(s.ctx, s.at(1), s.at(2)));
@@ -401,7 +401,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: the same on the document's first line`, () => {
-    const s = setup(WgEditor, '\nTitle\nz');
+    const s = setup(TpwEditor, '\nTitle\nz');
     s.editor.setBlockKind(s.at(1), s.at(1), 1, 0, 0);
     s.editor.setBlockAttr(s.at(1), s.at(1), 'align', 'center', 0, 0);
     const before = s.doc();
@@ -416,12 +416,12 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: an empty line above a table goes only when a line above it stays`, () => {
-    const s = setup(WgEditor, 'x\ny\nlast');
+    const s = setup(TpwEditor, 'x\ny\nlast');
     insertTableAt(s.ctx, s.end(1), 1, 2);
     deleteRange(s.ctx, s.at(1), s.end(1));
     undoable(s, () => deleteForward(s.ctx, s.at(1)));
     assert.deepEqual(s.shape().map((x) => [x[1], x[2] > 0]), [['x', false], ['', true], ['', true], ['', false], ['last', false]]);
-    const t = setup(WgEditor, 'x\nlast');
+    const t = setup(TpwEditor, 'x\nlast');
     insertTableAt(t.ctx, t.end(0), 1, 2);
     deleteRange(t.ctx, t.at(0), t.end(0));
     const before = t.doc();
@@ -430,30 +430,30 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a selection across a table edge clears the cells and deletes the rest`, () => {
-    let s = withTable(WgEditor);
+    let s = withTable(TpwEditor);
     // Out of cell b1 to the middle of 'below two'.
     let sel = undoable(s, () => deleteRange(s.ctx, s.at(2, 1), s.at(7, 6)));
     assert.deepEqual(s.shape(), [[0, 'top', 0], [0, 'a1', 3], [0, 'b', 3], [0, '', 3], [0, '', 3], [0, 'two', 0]]);
     assert.equal(sel.head, s.at(2, 1));
-    s = withTable(WgEditor);
+    s = withTable(TpwEditor);
     sel = typeOver(s, s.at(2, 1), s.at(7, 6), 'Xyz');
     assert.deepEqual(s.texts(), ['top', 'a1', 'bXyz', '', '', 'two']);
     assert.equal(sel.head, s.at(2, 4));
     // Into a cell from the paragraph above.
-    s = withTable(WgEditor);
+    s = withTable(TpwEditor);
     sel = undoable(s, () => insertText(s.ctx, s.at(0, 1), s.at(3, 1), 'X'));
     assert.deepEqual(s.shape(), [[0, 'tX', 0], [0, '', 3], [0, '', 3], [0, '2', 3], [0, 'b2', 3], [0, '', 0], [0, 'below one', 0], [0, 'below two', 0]]);
     assert.equal(sel.head, s.at(0, 2));
     sel = insertText(s.ctx, sel.head, sel.head, 'Y');
     assert.equal(s.texts()[0], 'tXY');
     // From one cell into another of the same table.
-    s = withTable(WgEditor);
+    s = withTable(TpwEditor);
     sel = undoable(s, () => insertText(s.ctx, s.at(1, 1), s.at(4, 1), 'X'));
     assert.deepEqual(s.texts(), ['top', 'aX', '', '', '2', '', 'below one', 'below two']);
     assert.equal(sel.head, s.at(1, 2));
     // A table wholly inside the range goes with it. The mock's undo brings
     // back such a table's text but not the table.
-    s = withTable(WgEditor);
+    s = withTable(TpwEditor);
     const run = name === 'mock' ? (_, fn) => fn() : undoable;
     sel = run(s, () => deleteRange(s.ctx, s.at(0, 1), s.at(6, 6)));
     assert.deepEqual(s.shape(), [[0, 'tone', 0], [0, 'below two', 0]]);
@@ -461,7 +461,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a selection from one table to another empties the text between them`, () => {
-    const s = setup(WgEditor, 'one\ntwo');
+    const s = setup(TpwEditor, 'one\ntwo');
     insertTableAt(s.ctx, s.end(1), 1, 1);
     insertTableAt(s.ctx, s.end(0), 1, 1);
     const cells = () => s.leaves().map((r, i) => [r, i]).filter(([r]) => r.depth > 0).map(([, i]) => i);
@@ -474,7 +474,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: line deletes stop at the block's edge when the browser's range runs past it`, () => {
-    const s = setup(WgEditor, 'one two\nthree four\nz');
+    const s = setup(TpwEditor, 'one two\nthree four\nz');
     undoable(s, () => deleteForward(s.ctx, s.at(0, 3), [s.at(0, 3), s.at(1)]));
     assert.deepEqual(s.texts(), ['one', 'three four', 'z']);
     const sel = undoable(s, () => deleteBackward(s.ctx, s.at(1, 6), [s.at(0, 1), s.at(1, 6)]));
@@ -483,7 +483,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: typing over text takes the format of its first character`, () => {
-    const s = setup(WgEditor, 'a bold word');
+    const s = setup(TpwEditor, 'a bold word');
     s.editor.toggleMark(s.at(0, 2), s.at(0, 6), 1, true, 0, 0);
     s.editor.setMarkAttr(s.at(0, 2), s.at(0, 6), 'color', '#cc0000', 0, 0);
     undoable(s, () => insertText(s.ctx, s.at(0, 2), s.at(0, 6), 'B'));
@@ -499,7 +499,7 @@ for (const { name, WgEditor } of backends) {
   test(`${name}: typing over text keeps a link only inside one link, and never moves a comment`, () => {
     const link = 'https://a.org';
     const fresh = (key, value) => {
-      const s = setup(WgEditor, 'see the docs now');
+      const s = setup(TpwEditor, 'see the docs now');
       s.editor.setMarkAttr(s.at(0, 4), s.at(0, 12), key, value, 0, 0);
       return s;
     };
@@ -523,7 +523,7 @@ for (const { name, WgEditor } of backends) {
     const color = '#cc0000';
     const link = 'https://a.org';
     const fresh = () => {
-      const s = setup(WgEditor, 'red\nplain');
+      const s = setup(TpwEditor, 'red\nplain');
       s.editor.toggleMark(s.at(0), s.at(0, 3), 1, true, 0, 0);
       s.editor.setMarkAttr(s.at(0), s.at(0, 3), 'color', color, 0, 0);
       s.editor.setMarkAttr(s.at(0), s.at(0, 3), 'link', link, 0, 0);
@@ -558,11 +558,11 @@ for (const { name, WgEditor } of backends) {
 }
 
 // The core only: the mock keeps the cells a merge covers.
-for (const { name, WgEditor } of backends.filter((b) => b.name === 'wasm')) {
+for (const { name, TpwEditor } of backends.filter((b) => b.name === 'wasm')) {
   // 'top', a table of one column whose first two rows are merged into a cell
   // of two paragraphs, 'below'. The second row is left without cells.
   const mergedTable = (rows) => {
-    const s = setup(WgEditor, 'top\nbelow');
+    const s = setup(TpwEditor, 'top\nbelow');
     insertTableAt(s.ctx, s.end(0), rows, 1);
     insertText(s.ctx, s.at(1), s.at(1), 'one');
     insertText(s.ctx, s.at(2), s.at(2), 'two');

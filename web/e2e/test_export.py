@@ -17,13 +17,13 @@ W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 
 def open_menu(ed):
     ed.page.click('#file-btn')
-    ed.page.wait_for_selector('.wg-file-menu:not([hidden])')
+    ed.page.wait_for_selector('.tpw-file-menu:not([hidden])')
 
 
 def download(ed, label):
     open_menu(ed)
     with ed.page.expect_download() as info:
-        ed.page.click(f'.wg-file-menu >> text={label}')
+        ed.page.click(f'.tpw-file-menu >> text={label}')
     dl = info.value
     with open(dl.path(), 'rb') as f:
         return dl.suggested_filename, f.read()
@@ -32,7 +32,7 @@ def download(ed, label):
 def pick_file(ed, label, name, content, mime='text/plain'):
     open_menu(ed)
     with ed.page.expect_file_chooser() as info:
-        ed.page.click(f'.wg-file-menu >> text={label}')
+        ed.page.click(f'.tpw-file-menu >> text={label}')
     info.value.set_files({'name': name, 'mimeType': mime, 'buffer': content if isinstance(content, bytes) else content.encode()})
 
 
@@ -46,7 +46,7 @@ def file_menu_is_keyboard_operable(ed):
     eq(ed.js("document.getElementById('file-btn').getAttribute('aria-expanded')"), 'false')
     open_menu(ed)
     eq(ed.js("document.getElementById('file-btn').getAttribute('aria-expanded')"), 'true')
-    items = ed.js("[...document.querySelectorAll('.wg-file-menu [role=menuitem]')].map((b) => b.textContent)")
+    items = ed.js("[...document.querySelectorAll('.tpw-file-menu [role=menuitem]')].map((b) => b.textContent)")
     eq(len(items), 8)
     eq(ed.js("document.activeElement.textContent"), items[0])
     ed.page.keyboard.press('ArrowDown')
@@ -55,7 +55,7 @@ def file_menu_is_keyboard_operable(ed):
     ed.page.keyboard.press('ArrowUp')
     eq(ed.js("document.activeElement.textContent"), items[-1], 'wraps')
     ed.page.keyboard.press('Escape')
-    assert ed.js("document.querySelector('.wg-file-menu').hidden")
+    assert ed.js("document.querySelector('.tpw-file-menu').hidden")
     eq(ed.js("document.activeElement.closest('#editor') !== null"), True, 'focus returns to the editor')
 
 
@@ -63,9 +63,9 @@ def file_menu_is_keyboard_operable(ed):
 def exports_markdown(ed):
     ed.open()
     name, data = download(ed, 'Export as Markdown')
-    eq(name, 'wordgard-dom-view.md')
+    eq(name, 'treapwriter-dom-view.md')
     md = data.decode()
-    assert md.startswith('# Wordgard DOM view\n'), md[:80]
+    assert md.startswith('# Treapwriter DOM view\n'), md[:80]
     assert '**bold**' in md and '*italic*' in md and '<u>underlined</u>' in md and '`code`' in md, md[:400]
     assert '\n- Bullets group into one list\n' in md
     assert '\n1. Numbered items count themselves\n' in md
@@ -79,11 +79,11 @@ def exports_markdown(ed):
 def exports_html(ed):
     ed.open()
     name, data = download(ed, 'Export as HTML')
-    eq(name, 'wordgard-dom-view.html')
+    eq(name, 'treapwriter-dom-view.html')
     html = data.decode()
     assert html.startswith('<!doctype html>')
-    assert '<title>Wordgard DOM view</title>' in html
-    assert '<h1>Wordgard DOM view</h1>' in html
+    assert '<title>Treapwriter DOM view</title>' in html
+    assert '<h1>Treapwriter DOM view</h1>' in html
     assert '<table' in html and '<strong>bold</strong>' in html
     # It opens in a browser: load it and count headings.
     page2 = ed.page.context.new_page()
@@ -97,9 +97,9 @@ def exports_docx(ed):
     ed.open()
     # A raster image, so the media part is exercised.
     png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
-    ed.js("(src) => { const e = wg.editor; e.applyEdit(e.len(), e.len(), `\\n![dot](${src})`, 1, 0, 0); wg.view._sync(); }", png)
+    ed.js("(src) => { const e = tpw.editor; e.applyEdit(e.len(), e.len(), `\\n![dot](${src})`, 1, 0, 0); tpw.view._sync(); }", png)
     name, data = download(ed, 'Export as Word')
-    eq(name, 'wordgard-dom-view.docx')
+    eq(name, 'treapwriter-dom-view.docx')
     z = zipfile.ZipFile(io.BytesIO(data))
     eq(z.testzip(), None)
     names = z.namelist()
@@ -111,14 +111,14 @@ def exports_docx(ed):
     assert 'Heading1' in styles and 'Quote' in styles and 'ListParagraph' in styles, styles
     assert root.find(f'.//{W}tbl') is not None
     texts = ''.join(t.text or '' for t in root.iter(W + 't'))
-    assert 'Wordgard DOM view' in texts and 'Name' in texts, texts[:200]
+    assert 'Treapwriter DOM view' in texts and 'Name' in texts, texts[:200]
     assert any(n.startswith('word/media/image') for n in names), names
     try:
         import docx  # noqa: F401
     except ImportError:
         return {'python-docx': 'not installed, structural checks only'}
     d = docx.Document(io.BytesIO(data))
-    assert len(d.tables) == 1 and d.paragraphs[0].text == 'Wordgard DOM view'
+    assert len(d.tables) == 1 and d.paragraphs[0].text == 'Treapwriter DOM view'
     return {'python-docx': 'opened'}
 
 
@@ -127,16 +127,16 @@ def open_markdown_file_replaces_the_document_in_one_undo_step(ed):
     ed.open()
     before = ed.leaves()
     pick_file(ed, 'Open file', 'notes.md', '# Imported\n\nSome **bold** text.\n\n- a\n- b\n\n| x | y |\n| - | - |\n| 1 | 2 |\n', 'text/markdown')
-    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'Imported')")
+    ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text === 'Imported')")
     leaves = ed.leaves()
     eq(leaves[0][:2], [1, 'Imported'])
     texts = ed.texts()
-    assert 'Wordgard DOM view' not in texts, 'old content is gone'
+    assert 'Treapwriter DOM view' not in texts, 'old content is gone'
     assert ['Some bold text.'] == [t for t in texts if t.startswith('Some')], texts
     kinds = [k for k, t, d in leaves if t in ('a', 'b')]
     eq(kinds, [9, 9])
     assert any(d > 0 and t == '2' for _, t, d in leaves), 'table cells imported'
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     ed.press('Mod+z')
     # The mock does not undo block kind changes, so it is held to the text.
     if ed.backend == 'wasm':
@@ -154,11 +154,11 @@ def an_opened_file_shows_its_first_page(ed):
     for blank in (False, True):
         ed.open()
         if blank:
-            ed.js("wg.editor.load('', 0); wg.view.refresh()")
+            ed.js("tpw.editor.load('', 0); tpw.view.refresh()")
         pick_file(ed, 'Open file', 'report.md', text, 'text/markdown')
-        ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'Report')")
+        ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text === 'Report')")
         wait_frames(ed)
-        eq(ed.js('wg.view.scroller.scrollTop'), 0, f'blank page: {blank}')
+        eq(ed.js('tpw.view.scroller.scrollTop'), 0, f'blank page: {blank}')
         top = ed.leaf('Report')['start']
         eq(ed.sel(), {'anchor': top, 'head': top})
         ed.type('My ')
@@ -171,13 +171,13 @@ def insert_html_file_goes_in_at_the_caret(ed):
     before = ed.texts()
     ed.caret('Bullets group', None)
     pick_file(ed, 'Insert file', 'page.html', '<h3>From HTML</h3><p>made <em>of</em> markup</p>', 'text/html')
-    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.includes('From HTML'))")
+    ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text.includes('From HTML'))")
     texts = ed.texts()
-    assert 'Wordgard DOM view' in texts, 'rest of the document stays'
+    assert 'Treapwriter DOM view' in texts, 'rest of the document stays'
     # The first pasted block joins the bullet the caret was in; the rest follows.
     assert 'Bullets group into one listFrom HTML' in texts, texts
     assert 'made of markup' in texts, texts
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     ed.press('Mod+z')
     eq(ed.texts(), before)
 
@@ -187,11 +187,11 @@ def unsupported_file_is_refused_with_a_notice(ed):
     ed.open()
     before = ed.leaves()
     pick_file(ed, 'Open file', 'letter.docx', 'PK', 'application/zip')
-    ed.page.wait_for_selector('.wg-toast:not([hidden])')
-    assert 'docx' in ed.page.inner_text('.wg-toast')
+    ed.page.wait_for_selector('.tpw-toast:not([hidden])')
+    assert 'docx' in ed.page.inner_text('.tpw-toast')
     eq(ed.leaves(), before)
     pick_file(ed, 'Open file', 'letter.pdf', '%PDF', 'application/pdf')
-    ed.page.wait_for_function("document.querySelector('.wg-toast').textContent.includes('.pdf')")
+    ed.page.wait_for_function("document.querySelector('.tpw-toast').textContent.includes('.pdf')")
     eq(ed.leaves(), before)
 
 
@@ -212,10 +212,10 @@ def a_file_that_is_not_what_its_name_says_is_refused_with_the_reason(ed):
         ('letter.doc', b'\xd0\xcf', '.docx'),
         ('letter', b'text', 'no type in its name'),
     ]:
-        ed.js("document.querySelector('.wg-toast').textContent = ''")
+        ed.js("document.querySelector('.tpw-toast').textContent = ''")
         pick_file(ed, 'Open file', name, data, 'application/octet-stream')
-        ed.page.wait_for_function("document.querySelector('.wg-toast').textContent")
-        assert why in ed.js("document.querySelector('.wg-toast').textContent"), (name, ed.js("document.querySelector('.wg-toast').textContent"))
+        ed.page.wait_for_function("document.querySelector('.tpw-toast').textContent")
+        assert why in ed.js("document.querySelector('.tpw-toast').textContent"), (name, ed.js("document.querySelector('.tpw-toast').textContent"))
         eq(ed.leaves(), before, name)
 
 
@@ -229,7 +229,7 @@ def text_in_an_older_encoding_opens_with_its_letters(ed):
     ]:
         want = {'a.txt': 'Où est le café déjà vu ? Première ligne', 'b.html': 'Привет, мир', 'c.txt': 'Größe 12 €'}[name]
         pick_file(ed, 'Open file', name, data, 'application/octet-stream')
-        ed.page.wait_for_function('(t) => wg.view.leaves[0].text === t', arg=want)
+        ed.page.wait_for_function('(t) => tpw.view.leaves[0].text === t', arg=want)
 
 
 def fixture(name):
@@ -250,10 +250,10 @@ def open_word_file_replaces_the_document_in_one_undo_step(ed):
     before = ed.leaves()
     outside = outside_requests(ed)
     pick_file(ed, 'Open file', 'report.docx', fixture('word-lists-table.docx'), DOCX)
-    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === '\u00dcberschrift')")
+    ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text === '\u00dcberschrift')")
     leaves = ed.leaves()
     eq(leaves[0][:2], [1, '\u00dcberschrift'])
-    assert 'Wordgard DOM view' not in ed.texts(), 'old content is gone'
+    assert 'Treapwriter DOM view' not in ed.texts(), 'old content is gone'
     eq([(k, t) for k, t, d in leaves if t in ('First', 'Nested', 'Bullet')], [(10, 'First'), (10, 'Nested'), (9, 'Bullet')])
     spans = ed.js("[...document.querySelectorAll('#editor td')].map((td) => [td.innerText.trim(), td.colSpan, td.rowSpan])")
     # The mock has no merged cells.
@@ -261,10 +261,10 @@ def open_word_file_replaces_the_document_in_one_undo_step(ed):
         assert ['Wide', 2, 1] in spans and ['Tall', 1, 3] in spans, spans
     eq(ed.js("[...document.querySelectorAll('#editor img')].map((i) => [i.src.slice(0, 15), i.alt])"), [['data:image/png;', 'A dot']])
     eq(ed.js("[...document.querySelectorAll('#editor a')].map((a) => a.href)"), ['https://example.com/a', 'https://example.com/f'])
-    notice = ed.page.inner_text('.wg-toast')
-    assert ed.page.is_visible('.wg-toast') and 'text boxes, now in the text (1)' in notice and 'footnotes' in notice, notice
+    notice = ed.page.inner_text('.tpw-toast')
+    assert ed.page.is_visible('.tpw-toast') and 'text boxes, now in the text (1)' in notice and 'footnotes' in notice, notice
     eq(outside, [], 'nothing the file links to is fetched')
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     ed.press('Mod+z')
     # The mock does not undo block kind changes, so it is held to the text.
     if ed.backend == 'wasm':
@@ -280,13 +280,13 @@ def a_file_opened_on_a_blank_page_is_not_undone(ed):
     files = [('a.docx', fixture('word-tracked-changes.docx'), 'Kept added removed end.'), ('a.html', '<h1>Hello</h1><p>there</p>', 'Hello')]
     for name, content, first in files:
         ed.open()
-        ed.js("wg.editor.load('', 0); wg.editor.clearHistory(); wg.view.refresh()")
+        ed.js("tpw.editor.load('', 0); tpw.editor.clearHistory(); tpw.view.refresh()")
         eq(ed.texts(), [''])
         pick_file(ed, 'Open file', name, content, DOCX)
-        ed.page.wait_for_function('(t) => wg.view.leaves[0].text === t', arg=first)
-        eq(ed.js('wg.view.canUndo()'), False)
+        ed.page.wait_for_function('(t) => tpw.view.leaves[0].text === t', arg=first)
+        eq(ed.js('tpw.view.canUndo()'), False)
         texts = ed.texts()
-        ed.js('wg.view.focus()')
+        ed.js('tpw.view.focus()')
         ed.press('Mod+z')
         eq(ed.texts(), texts)
         ed.type('x')
@@ -301,14 +301,14 @@ def insert_word_file_goes_in_at_the_caret(ed):
     before = ed.texts()
     ed.caret('Type anywhere', None)
     pick_file(ed, 'Insert file', 'changes.docx', fixture('word-tracked-changes.docx'), DOCX)
-    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text === 'to this.')")
+    ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text === 'to this.')")
     texts = ed.texts()
-    marked = "(tag) => [...wg.view.root.querySelectorAll(tag)].map((e) => e.textContent)"
+    marked = "(tag) => [...tpw.view.root.querySelectorAll(tag)].map((e) => e.textContent)"
     eq([ed.js(marked, 'ins'), ed.js(marked, 'del')], [['added '], ['removed ']], 'its tracked changes are suggestions')
     eq(texts[:len(before) - 1], before[:-1])
-    eq(ed.js("wg.view.root.querySelectorAll('tr.wg-sug-del').length"), 1, 'also a struck row of a table')
-    assert ed.page.is_hidden('.wg-toast'), 'nothing was left out'
-    ed.js('wg.view.focus()')
+    eq(ed.js("tpw.view.root.querySelectorAll('tr.tpw-sug-del').length"), 1, 'also a struck row of a table')
+    assert ed.page.is_hidden('.tpw-toast'), 'nothing was left out'
+    ed.js('tpw.view.focus()')
     ed.press('Mod+z')
     eq(ed.texts(), before)
 
@@ -317,8 +317,8 @@ def insert_word_file_goes_in_at_the_caret(ed):
 def the_notes_of_a_word_file_stay_notes_and_go_back_into_one(ed):
     ed.open()
     pick_file(ed, 'Open file', 'notes.docx', fixture('word-footnotes.docx'), DOCX)
-    ed.page.wait_for_function("wg.view.leaves.at(-1).text === 'At the back.'")
-    eq(ed.js("wg.view.leaves.map((r) => [r.el.dataset.noteNumber ?? '', r.el.innerText.replaceAll('\\n', '')].join(' ').trim())"),
+    ed.page.wait_for_function("tpw.view.leaves.at(-1).text === 'At the back.'")
+    eq(ed.js("tpw.view.leaves.map((r) => [r.el.dataset.noteNumber ?? '', r.el.innerText.replaceAll('\\n', '')].join(' ').trim())"),
        ['Bees dance1 to talki.', 'Wasps do not*.', 'Ants2', 'The end', '1 See Frisch.', 'Chapter two.', '* Mostly.', '2 Some species.', 'i At the back.'])
     _, data = download(ed, 'Export as Word')
     data = zipfile.ZipFile(io.BytesIO(data))
@@ -327,9 +327,9 @@ def the_notes_of_a_word_file_stay_notes_and_go_back_into_one(ed):
     eq(['Some species.' in parts['footnotes'], 'At the back.' in parts['endnotes'], 'Mostly' in parts['document']], [True, True, False])
 
 
-CARDS = """[...document.querySelectorAll('.wg-comment-card[data-thread]')].map((c) => [
-  c.querySelector('.wg-cc-author').textContent, c.querySelector('.wg-cc-quote').textContent, c.querySelector('.wg-cc-body').textContent,
-  [...c.querySelectorAll('.wg-cc-reply')].map((r) => `${r.querySelector('.wg-cc-author').textContent}: ${r.querySelector('.wg-cc-body').textContent}`).join()])"""
+CARDS = """[...document.querySelectorAll('.tpw-comment-card[data-thread]')].map((c) => [
+  c.querySelector('.tpw-cc-author').textContent, c.querySelector('.tpw-cc-quote').textContent, c.querySelector('.tpw-cc-body').textContent,
+  [...c.querySelectorAll('.tpw-cc-reply')].map((r) => `${r.querySelector('.tpw-cc-author').textContent}: ${r.querySelector('.tpw-cc-body').textContent}`).join()])"""
 
 
 @test
@@ -337,19 +337,19 @@ def comments_in_a_word_file_get_cards_and_go_back_into_one(ed):
     ed.open()
     before = ed.texts()
     pick_file(ed, 'Open file', 'notes.docx', fixture('word-comments.docx'), DOCX)
-    ed.page.wait_for_function("document.querySelectorAll('.wg-comment-card[data-thread]').length === 4")
+    ed.page.wait_for_function("document.querySelectorAll('.tpw-comment-card[data-thread]').length === 4")
     cards = ed.js(CARDS)
     eq(cards[0], ['Ada Lovelace', 'quick brown', 'Which fox?\nThere are two.', 'Grace: The brown one & only'])
     eq(cards[1][:3], ['Grace', 'brown fox', 'Overlapping'])
-    assert ed.page.is_hidden('.wg-toast'), 'nothing was left out'
-    ed.page.click('.wg-cc-toggle')
-    ed.page.wait_for_selector('.wg-comment-card.wg-resolved:has-text("Settled")')
+    assert ed.page.is_hidden('.tpw-toast'), 'nothing was left out'
+    ed.page.click('.tpw-cc-toggle')
+    ed.page.wait_for_selector('.tpw-comment-card.tpw-resolved:has-text("Settled")')
 
     # What this user adds is by their name, which "You" is not to anyone else.
     ed.js("""() => {
-      wg.comments.user = { id: 'you', name: 'You' };
-      const l = wg.view.leaves[0];
-      wg.comments.addComment('mine', l.start, l.start + 3);
+      tpw.comments.user = { id: 'you', name: 'You' };
+      const l = tpw.view.leaves[0];
+      tpw.comments.addComment('mine', l.start, l.start + 3);
     }""")
     _, data = download(ed, 'Export as Word')
     z = zipfile.ZipFile(io.BytesIO(data))
@@ -360,16 +360,16 @@ def comments_in_a_word_file_get_cards_and_go_back_into_one(ed):
 
     # And back: the threads as they were, with none left from the first file.
     pick_file(ed, 'Open file', 'again.docx', data, DOCX)
-    ed.page.wait_for_function("wg.comments.store.threads.size === 12 && document.querySelectorAll('.wg-comment-card[data-thread]').length === 6")
+    ed.page.wait_for_function("tpw.comments.store.threads.size === 12 && document.querySelectorAll('.tpw-comment-card[data-thread]').length === 6")
     again = ed.js(CARDS)
     assert ['You', 'The', 'mine', ''] in again, again
     eq([c for c in again if c[2] not in ('mine', 'Settled')], cards)
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     ed.press('Mod+z')
     ed.press('Mod+z')
     ed.press('Mod+z')
     eq(ed.texts(), before)
-    ed.page.wait_for_function("!document.querySelector('.wg-comment-card[data-thread]')")
+    ed.page.wait_for_function("!document.querySelector('.tpw-comment-card[data-thread]')")
 
 
 @test
@@ -377,21 +377,21 @@ def a_word_file_that_cannot_track_every_suggestion_says_so_and_brings_the_names(
     ed.open()
     ed.js("""async () => {
       const { insertText, toggleMarkRange } = await import('/src/dom/commands.js');
-      const { editor, view } = wg;
+      const { editor, view } = tpw;
       editor.load('one two', 0);
       view.refresh();
       const at = view.index.firstLeaf().start;
       const by = (author) => ({ editor, index: view.index, author, now: Date.now, suggest: { author, time: Date.now(), newId: () => `t${author}` } });
-      wg.boldBy = (author) => { toggleMarkRange(by(author), at, at + 3, author); view.refresh(); };
+      tpw.boldBy = (author) => { toggleMarkRange(by(author), at, at + 3, author); view.refresh(); };
       insertText(by(7), at + 7, at + 7, ' three');
-      wg.boldBy(1);
+      tpw.boldBy(1);
     }""")
     _, data = download(ed, 'Export as Word')
-    assert ed.page.is_hidden('.wg-toast'), 'Word can track these'
-    ed.js('wg.boldBy(2)')
+    assert ed.page.is_hidden('.tpw-toast'), 'Word can track these'
+    ed.js('tpw.boldBy(2)')
     download(ed, 'Export as Word')
-    ed.page.wait_for_selector('.wg-toast:not([hidden])')
-    eq(ed.page.inner_text('.wg-toast'), 'Word cannot track everything that is suggested here: changes of format by several people in one place, now under one name (1).')
+    ed.page.wait_for_selector('.tpw-toast:not([hidden])')
+    eq(ed.page.inner_text('.tpw-toast'), 'Word cannot track everything that is suggested here: changes of format by several people in one place, now under one name (1).')
 
     # A file by someone this page knows nothing of.
     z = zipfile.ZipFile(io.BytesIO(data))
@@ -400,7 +400,7 @@ def a_word_file_that_cannot_track_every_suggestion_says_so_and_brings_the_names(
         for name in z.namelist():
             other.writestr(name, re.sub(rb'w:author="[^"]*"', b'w:author="Ms Frisch"', z.read(name)))
     pick_file(ed, 'Open file', 'marked.docx', out.getvalue(), DOCX)
-    ed.page.wait_for_function("wg.editor.page()?.includes('Ms Frisch')")
+    ed.page.wait_for_function("tpw.editor.page()?.includes('Ms Frisch')")
     _, again = download(ed, 'Export as Word')
     body = zipfile.ZipFile(io.BytesIO(again)).read('word/document.xml').decode()
     eq(set(re.findall('w:author="([^"]*)"', body)), {'Ms Frisch'})
@@ -440,15 +440,15 @@ def the_headers_and_footers_of_a_word_file_are_in_the_one_saved(ed):
     ed.open()
     data = report(ed)
     pick_file(ed, 'Open file (replace', 'report.docx', data, DOCX)
-    ed.page.wait_for_selector('.wg-toast:not([hidden])')
-    eq(ed.js("document.querySelector('.wg-toast').textContent"),
+    ed.page.wait_for_selector('.tpw-toast:not([hidden])')
+    eq(ed.js("document.querySelector('.tpw-toast').textContent"),
        'Headers and footers (5) are not shown here, but stay in the document, in its page setup and in the Word files saved from it. '
        'One or more of them has more than text, such as a picture or a table. The page setup and what you print have the text only. '
        'The page setup and what you print go by the first of the 3 sections of the file. The others are only kept for Word files.')
     assert 'Annual report' not in ed.html()
     eq(parts_of(download(ed, 'Export as Word')[1]), SECTIONS)
     # All the text goes, and the pages stay as they do in Word.
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     ed.press('Mod+a')
     ed.press('Backspace')
     ed.press('Backspace')
@@ -458,28 +458,28 @@ def the_headers_and_footers_of_a_word_file_are_in_the_one_saved(ed):
     # The block that has them can go, here a table at the top.
     cell = '<w:tr><w:tc><w:p><w:r><w:t>In a cell</w:t></w:r></w:p></w:tc></w:tr>'
     pick_file(ed, 'Open file (replace', 'report.docx', report(ed, f'<w:tbl><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid>{cell}</w:tbl>'), DOCX)
-    ed.page.wait_for_function("wg.view.index.firstLeaf().text === 'In a cell'")
+    ed.page.wait_for_function("tpw.view.index.firstLeaf().text === 'In a cell'")
     ed.caret('In a cell')
-    ed.js("wg.view.tableOp('deleteTable', 0)")
+    ed.js("tpw.view.tableOp('deleteTable', 0)")
     eq(ed.texts()[0], 'Summary')
     eq(parts_of(download(ed, 'Export as Word')[1]), SECTIONS)
     # Put into another document it brings its text only.
     pick_file(ed, 'Insert file', 'report.docx', data, DOCX)
-    ed.page.wait_for_function("document.querySelector('.wg-toast').textContent.includes('headers and footers (5)')")
+    ed.page.wait_for_function("document.querySelector('.tpw-toast').textContent.includes('headers and footers (5)')")
 
 
 @test
 def a_formula_is_an_equation_in_a_word_file_and_a_formula_again(ed):
     ed.open()
     source = r'$$\frac{a+b}{2} = \sqrt{x_1^2}$$'
-    ed.js("(s) => { const e = wg.editor; e.applyEdit(e.len(), e.len(), '\\n' + s, 1, 0, 0); wg.view._sync(); }", source)
+    ed.js("(s) => { const e = tpw.editor; e.applyEdit(e.len(), e.len(), '\\n' + s, 1, 0, 0); tpw.view._sync(); }", source)
     _, data = download(ed, 'Export as Word')
     xml = zipfile.ZipFile(io.BytesIO(data)).read('word/document.xml').decode()
     assert '<m:f>' in xml and '<m:sSubSup>' in xml and source not in xml
     ed.open()
     pick_file(ed, 'Open file', 'sum.docx', data, DOCX)
-    ed.page.wait_for_function("(s) => wg.view.leaves.at(-1).text === s", arg=source)
-    eq(ed.js("[...document.querySelectorAll('#editor .wg-math')].at(-1).querySelectorAll('.wg-math-frac, .wg-math-sqrt, sub, sup').length"), 4)
+    ed.page.wait_for_function("(s) => tpw.view.leaves.at(-1).text === s", arg=source)
+    eq(ed.js("[...document.querySelectorAll('#editor .tpw-math')].at(-1).querySelectorAll('.tpw-math-frac, .tpw-math-sqrt, sub, sup').length"), 4)
 
 
 @test
@@ -488,8 +488,8 @@ def a_word_file_is_not_loaded_into_a_view_locked_while_it_was_read(ed):
     before = ed.leaves()
     ed.js("""(b64) => {
       const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      window.done = wgExport.importFile(new File([bytes], 'a.docx'));
-      wg.view.setReadOnly(true);
+      window.done = tpwExport.importFile(new File([bytes], 'a.docx'));
+      tpw.view.setReadOnly(true);
     }""", base64.b64encode(fixture('word-lists-table.docx')).decode())
     eq(ed.js('window.done'), False)
     eq(ed.leaves(), before)
@@ -502,8 +502,8 @@ def a_file_read_slowly_leaves_the_keyboard_and_the_page_where_the_writer_went(ed
       const file = new File([bytes], 'a.docx');
       const read = file.arrayBuffer.bind(file);
       file.arrayBuffer = async () => { await new Promise((go) => { window.finish = go; }); return read(); };
-      wg.view.focus();
-      window.done = wgExport.importFile(file, { replace: a.replace });
+      tpw.view.focus();
+      window.done = tpwExport.importFile(file, { replace: a.replace });
       if (a.away) document.querySelector('#elsewhere').focus();
     }"""
     for replace in (True, False):
@@ -514,26 +514,26 @@ def a_file_read_slowly_leaves_the_keyboard_and_the_page_where_the_writer_went(ed
             ed.js('window.finish()')
             eq(ed.js('window.done'), True)
             eq(ed.js("document.activeElement.id === 'elsewhere'"), away, f'replace {replace}')
-            eq(ed.js('wg.view.hasFocus()'), not away)
+            eq(ed.js('tpw.view.hasFocus()'), not away)
     # Text selected while a file is read stays beside what is inserted.
     ed.open()
-    first = ed.js("wg.view.leaves[0].text")
-    ed.js("wg.view.focus(); wg.view.setCaret(0)")
+    first = ed.js("tpw.view.leaves[0].text")
+    ed.js("tpw.view.focus(); tpw.view.setCaret(0)")
     ed.js(start, {'b64': base64.b64encode(fixture('word-lists-table.docx')).decode(), 'replace': False, 'away': False})
-    ed.js("(() => { const { start, len } = wg.view.leaves[0]; wg.view.setSelection(start, start + len); window.finish(); })()")
+    ed.js("(() => { const { start, len } = tpw.view.leaves[0]; tpw.view.setSelection(start, start + len); window.finish(); })()")
     eq(ed.js('window.done'), True)
-    assert first in ed.js("wg.view.leaves.map((r) => r.text).join()"), ed.js("wg.view.leaves.slice(0, 6).map((r) => r.text)")
+    assert first in ed.js("tpw.view.leaves.map((r) => r.text).join()"), ed.js("tpw.view.leaves.slice(0, 6).map((r) => r.text)")
 
 
 @test
 def pictures_in_a_word_file_go_through_the_uploader(ed):
     ed.open()
     ed.page.route('https://cdn.example/**', lambda route: route.fulfill(status=200, content_type='image/png', body=b''))
-    ed.js("""void wg.view.use({ name: 'up', uploadImage: async (file) => `https://cdn.example/${file.name}` })""")
+    ed.js("""void tpw.view.use({ name: 'up', uploadImage: async (file) => `https://cdn.example/${file.name}` })""")
     pick_file(ed, 'Open file', 'report.docx', fixture('word-lists-table.docx'), DOCX)
     ed.page.wait_for_function("document.querySelector('#editor img')?.alt === 'A dot'")
     eq(ed.js("document.querySelector('#editor img').src"), 'https://cdn.example/image1.png')
-    assert 'data:image' not in ed.js('wg.editor.textContent(0, wg.editor.len())')
+    assert 'data:image' not in ed.js('tpw.editor.textContent(0, tpw.editor.len())')
 
 
 @test
@@ -543,10 +543,10 @@ def print_stylesheet_hides_chrome_and_sets_page_rules(ed):
     cs = ed.js("""(() => {
       const g = (sel, prop) => { const el = document.querySelector(sel); return el ? getComputedStyle(el)[prop] : null; };
       return {
-        toolbar: g('.wg-app-row', 'display'), fmt: g('.wg-fmt-row', 'display'), status: g('.wg-statusbar', 'display'),
+        toolbar: g('.tpw-app-row', 'display'), fmt: g('.tpw-fmt-row', 'display'), status: g('.tpw-statusbar', 'display'),
         body: g('body', 'display'), bodyHeight: g('body', 'height'),
-        shadow: g('.wg-page', 'boxShadow'), margin: g('.wg-page', 'marginTop'), pad: g('.wg-page > .wg-dom', 'paddingLeft'),
-        scroller: g('.wg-scroller', 'overflowY'),
+        shadow: g('.tpw-page', 'boxShadow'), margin: g('.tpw-page', 'marginTop'), pad: g('.tpw-page > .tpw-dom', 'paddingLeft'),
+        scroller: g('.tpw-scroller', 'overflowY'),
         caret: g('#editor', 'caretColor'),
         h1: g('#editor h1', 'breakAfter'), tr: g('#editor tr', 'breakInside'), pre: g('#editor pre', 'breakInside'),
         quote: g('#editor blockquote', 'breakInside'),
@@ -572,7 +572,7 @@ def print_stylesheet_hides_chrome_and_sets_page_rules(ed):
     pdf = ed.page.pdf(format='A4', print_background=False)
     assert pdf.startswith(b'%PDF')
     ed.page.emulate_media(media='screen')
-    eq(ed.js("getComputedStyle(document.querySelector('.wg-app-row')).display"), 'flex')
+    eq(ed.js("getComputedStyle(document.querySelector('.tpw-app-row')).display"), 'flex')
 
 
 @test
@@ -580,7 +580,7 @@ def print_keeps_ticks_and_highlights_repeats_header_rows_and_fits_pictures(ed):
     ed.open()
     table = '<table><thead><tr><th>Name</th><th>Role</th></tr></thead><tbody><tr><td>a</td><td>b</td></tr></tbody></table>'
     pick_file(ed, 'Open file', 'a.html', '<h1>Printed</h1><p><mark>marked</mark></p>' + table + '<p>x</p><p><img alt="p" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="></p><p>end</p>', 'text/html')
-    ed.page.wait_for_function("wg.view.leaves[0].text === 'Printed'")
+    ed.page.wait_for_function("tpw.view.leaves[0].text === 'Printed'")
     ed.page.emulate_media(media='print')
     got = ed.js("""(() => {
       const of = (sel) => getComputedStyle(document.querySelector(sel));
@@ -598,15 +598,15 @@ def print_keeps_ticks_and_highlights_repeats_header_rows_and_fits_pictures(ed):
 
 
 FILLER = """(n) => {
-  const e = wg.editor;
+  const e = tpw.editor;
   e.applyEdit(e.len(), e.len(), '\\n' + Array.from({ length: n }, (_, i) => 'filler line ' + i).join('\\n'), 1, 0, 0);
-  wg.view.virtualizeAbove = 100;
-  wg.view._sync();
+  tpw.view.virtualizeAbove = 100;
+  tpw.view._sync();
 }"""
 
 
 def rendered_leaves(ed):
-    return ed.js("wg.view.rows.filter((r) => r.leaf && !r.spacer).length")
+    return ed.js("tpw.view.rows.filter((r) => r.leaf && !r.spacer).length")
 
 
 @test
@@ -615,23 +615,23 @@ def print_renders_every_block_of_a_virtualized_document(ed):
     ed.open()
     ed.js(FILLER, 1500)
     wait_frames(ed)
-    total = ed.js("wg.editor.blockCount()")
-    assert ed.js("!!wg.view._heights"), 'document is virtualized'
+    total = ed.js("tpw.editor.blockCount()")
+    assert ed.js("!!tpw.view._heights"), 'document is virtualized'
     partial = rendered_leaves(ed)
     assert partial < total * 0.5, (partial, total)
     ed.js("window.dispatchEvent(new Event('beforeprint'))")
     ed.page.emulate_media(media='print')
-    eq(rendered_leaves(ed), ed.js("wg.view.index.lastLeaf().idx + 1 - wg.editor.blocks(0, wg.editor.blockCount()).filter((b, i, a) => a[i + 1] && a[i + 1].depth > b.depth).length"))
+    eq(rendered_leaves(ed), ed.js("tpw.view.index.lastLeaf().idx + 1 - tpw.editor.blocks(0, tpw.editor.blockCount()).filter((b, i, a) => a[i + 1] && a[i + 1].depth > b.depth).length"))
     assert ed.page.inner_text('#editor').count('filler line') == 1500
     # Nothing is hidden by a spacer standing in for unrendered blocks.
-    eq(ed.js("document.querySelectorAll('.wg-spacer').length"), 0)
+    eq(ed.js("document.querySelectorAll('.tpw-spacer').length"), 0)
     # The browser leaves print layout before afterprint fires.
     ed.page.emulate_media(media='screen')
     ed.js("window.dispatchEvent(new Event('afterprint'))")
     wait_frames(ed)
-    assert ed.js("!!wg.view._heights"), 'virtualization is back'
+    assert ed.js("!!tpw.view._heights"), 'virtualization is back'
     assert rendered_leaves(ed) < total * 0.5
-    eq(ed.js("wg.view.virtualizeAbove"), 100)
+    eq(ed.js("tpw.view.virtualizeAbove"), 100)
 
 
 @test
@@ -647,31 +647,31 @@ def the_window_comes_back_when_the_browser_does_not_say_that_paper_is_over(ed):
     ed.js(FILLER, 1500)
     wait_frames(ed)
     ed.js("window.dispatchEvent(new Event('beforeprint'))")
-    assert not ed.js("!!wg.view._heights"), 'all of it is rendered'
+    assert not ed.js("!!tpw.view._heights"), 'all of it is rendered'
     ed.js("window.paper = true; window.dispatchEvent(new Event('afterprint'))")
     wait_frames(ed)
-    assert not ed.js("!!wg.view._heights"), 'still laid out as on paper'
+    assert not ed.js("!!tpw.view._heights"), 'still laid out as on paper'
     ed.js("window.paper = false")
-    ed.page.wait_for_function("!!wg.view._heights", timeout=3000)
+    ed.page.wait_for_function("!!tpw.view._heights", timeout=3000)
 
 
 @test
 def print_of_a_huge_document_shows_a_notice_instead(ed):
     ed.open()
     ed.page.click('#big-btn')
-    ed.page.wait_for_function('window.wg.bigLoadMs', timeout=60000)
+    ed.page.wait_for_function('window.tpw.bigLoadMs', timeout=60000)
     ed.js("window.dispatchEvent(new Event('beforeprint'))")
     ed.page.emulate_media(media='print')
-    eq(ed.js("document.querySelectorAll('.wg-print-notice').length"), 1)
-    eq(ed.js("getComputedStyle(document.querySelector('.wg-print-notice')).display"), 'block')
-    assert 'too many to print' in ed.page.inner_text('.wg-print-notice')
-    assert ed.js("!!wg.view._heights"), 'the huge document stays virtualized'
+    eq(ed.js("document.querySelectorAll('.tpw-print-notice').length"), 1)
+    eq(ed.js("getComputedStyle(document.querySelector('.tpw-print-notice')).display"), 'block')
+    assert 'too many to print' in ed.page.inner_text('.tpw-print-notice')
+    assert ed.js("!!tpw.view._heights"), 'the huge document stays virtualized'
     ed.js("window.dispatchEvent(new Event('afterprint'))")
     ed.page.emulate_media(media='screen')
     # The browser reports both emulated media changes at its next frames, so
     # the one for print can arrive after afterprint and bring the notice back
     # until the one for screen lands.
-    ed.page.wait_for_function("!document.querySelector('.wg-print-notice')", timeout=3000)
+    ed.page.wait_for_function("!document.querySelector('.tpw-print-notice')", timeout=3000)
 
 
 @test
@@ -680,7 +680,7 @@ def printing_a_virtualized_document_leaves_the_page_where_it_was(ed):
     ed.js(FILLER, 1500)
     top = """(() => {
       const t = document.getElementById('scroller').getBoundingClientRect().top;
-      const l = wg.view.leaves.find((x) => x.el.getBoundingClientRect().bottom > t + 1);
+      const l = tpw.view.leaves.find((x) => x.el.getBoundingClientRect().bottom > t + 1);
       return [l.text, l.el.getBoundingClientRect().top - t];
     })()"""
     for _ in range(12):
@@ -694,7 +694,7 @@ def printing_a_virtualized_document_leaves_the_page_where_it_was(ed):
     wait_frames(ed)
     after = ed.js(top)
     assert after[0] == before[0] and abs(after[1] - before[1]) <= 1, (before, after)
-    assert ed.js("!!wg.view._heights"), 'virtualization is back'
+    assert ed.js("!!tpw.view._heights"), 'virtualization is back'
 
 
 if __name__ == '__main__':

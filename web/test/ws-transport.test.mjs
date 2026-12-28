@@ -1,7 +1,7 @@
 // Unit tests for web/src/ws-transport.js: the position mapping over the core's
 // ChangeSet wire format, and the client side of the protocol driven through
 // a fake socket and a fake editor (the end-to-end run against the real server
-// lives in crates/wordgard-wasm/tests-node/ws-server.test.mjs).
+// lives in crates/treapwriter-wasm/tests-node/ws-server.test.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WsTransport, mapPos, unmapPos, mapThroughSteps, unmapThroughSteps } from '../src/ws-transport.js';

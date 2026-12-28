@@ -2,15 +2,15 @@
 // select and the action buttons an overflow menu, so the row stays one line
 // at phone widths. The full controls stay in the DOM (CSS hides them below
 // 760px); the compact ones forward to them, so there is one set of handlers.
-const row = document.querySelector('.wg-app-row');
+const row = document.querySelector('.tpw-app-row');
 
 if (row) {
   const doc = document;
-  const nav = row.querySelector('.wg-nav');
+  const nav = row.querySelector('.tpw-nav');
 
   if (nav) {
     const select = doc.createElement('select');
-    select.className = 'wg-nav-select';
+    select.className = 'tpw-nav-select';
     select.setAttribute('aria-label', 'Demo pages');
     for (const a of nav.querySelectorAll('a')) {
       const o = doc.createElement('option');
@@ -28,15 +28,15 @@ if (row) {
   const forwarded = [...row.querySelectorAll(':scope > button')];
   if (forwarded.length) {
     const wrap = doc.createElement('div');
-    wrap.className = 'wg-overflow';
+    wrap.className = 'tpw-overflow';
     const btn = doc.createElement('button');
     btn.type = 'button';
-    btn.className = 'wg-overflow-btn';
+    btn.className = 'tpw-overflow-btn';
     btn.textContent = 'More';
     btn.setAttribute('aria-haspopup', 'menu');
     btn.setAttribute('aria-expanded', 'false');
     const menu = doc.createElement('div');
-    menu.className = 'wg-overflow-menu';
+    menu.className = 'tpw-overflow-menu';
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', 'Document actions');
     menu.hidden = true;

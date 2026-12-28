@@ -4,7 +4,7 @@
 // over a larger cell selection; one value fills every selected cell. The
 // whole thing is one undo step, and undo brings the cell selection back. What
 // would make the table too large to type in stays out, and a
-// `wg-cells-left-out` event says how much that was.
+// `tpw-cells-left-out` event says how much that was.
 import { cellContent, cellAtSlot, tableHere, cellHolding } from './table-grid.js';
 import { canMerge, splitCell } from './table-commands.js';
 import { growTable, tableParts } from './suggest-tables.js';
@@ -176,7 +176,7 @@ export function pasteIntoCells(view, clip) {
     return first ? { anchor: first.pos, head: first.pos } : null;
   }), 'paste');
   if (!done) return true;
-  if (leftOut.rows || leftOut.cols) v.root.dispatchEvent(new CustomEvent('wg-cells-left-out', { bubbles: true, detail: leftOut }));
+  if (leftOut.rows || leftOut.cols) v.root.dispatchEvent(new CustomEvent('tpw-cells-left-out', { bubbles: true, detail: leftOut }));
   const g2 = editor.tableAt(grid.open);
   const a = g2 && cellAtSlot(g2, target.top, target.left);
   const h = g2 && cellAtSlot(g2, target.bottom, target.right);

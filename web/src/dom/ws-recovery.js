@@ -31,7 +31,7 @@ export class KeptCopies {
       return;
     }
     const bar = document.createElement('div');
-    bar.className = 'wg-kept-copy';
+    bar.className = 'tpw-kept-copy';
     bar.setAttribute('role', 'alert');
     const text = document.createElement('span');
     const unsent = copy.lostChanges ? ` ${copy.lostChanges} of your changes had not reached it.` : '';

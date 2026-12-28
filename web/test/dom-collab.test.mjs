@@ -5,9 +5,9 @@ import { SelectionHistory } from '../src/dom/history.js';
 
 const sel = (a, h = a) => ({ anchor: a, head: h });
 
-function pair(WgEditor, text) {
-  const mine = new WgEditor();
-  const peer = new WgEditor();
+function pair(TpwEditor, text) {
+  const mine = new TpwEditor();
+  const peer = new TpwEditor();
   mine.load(text, 0);
   peer.load(text, 0);
   mine.setUndoCoalesceMs(500);
@@ -22,7 +22,7 @@ function undoCount(e) {
 
 // The view's history and the core must agree on whether a typing run
 // survives a remote change, or every later undo restores the wrong selection.
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   const cases = [
     { what: 'peer types before the run', peerAt: 0, runs: 1 },
     { what: 'peer types inside the run', peerAt: 5, runs: 2, confirmFirst: true },
@@ -30,7 +30,7 @@ for (const { name, WgEditor } of backends) {
   ];
   for (const c of cases) {
     test(`${name}: typing run vs remote insert: ${c.what}`, () => {
-      const { mine, peer, start } = pair(WgEditor, 'hello world');
+      const { mine, peer, start } = pair(TpwEditor, 'hello world');
       const h = new SelectionHistory(mine);
       let t = 1000;
       const type = (pos, text) => {
@@ -60,7 +60,7 @@ for (const { name, WgEditor } of backends) {
   }
 
   test(`${name}: backspace run survives a remote insert elsewhere`, () => {
-    const { mine, peer, start } = pair(WgEditor, 'hello world');
+    const { mine, peer, start } = pair(TpwEditor, 'hello world');
     const h = new SelectionHistory(mine);
     let t = 1000;
     const del = (from) => {
@@ -80,7 +80,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: remapped history records follow a remote insert`, () => {
-    const { mine, peer, start } = pair(WgEditor, 'hello world');
+    const { mine, peer, start } = pair(TpwEditor, 'hello world');
     const h = new SelectionHistory(mine);
     mine.toggleMark(start + 6, start + 11, 1, true, 1, 0);
     h.record({ before: sel(start + 6, start + 11), after: sel(start + 6) });
@@ -101,13 +101,13 @@ function rng(seed) {
   return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`${name}: mapThroughChanges moves positions exactly like collabReceive`, () => {
     for (let seed = 1; seed <= 40; seed++) {
       const r = rng(seed);
       const text = 'The quick brown fox\njumps over\nthe lazy dog';
-      const mine = new WgEditor();
-      const peer = new WgEditor();
+      const mine = new TpwEditor();
+      const peer = new TpwEditor();
       mine.load(text, 0);
       peer.load(text, 0);
       for (let k = 0; k < 1 + Math.floor(r() * 4); k++) {
@@ -135,8 +135,8 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a peer caret waits at the seam while the peer's typing is in flight`, () => {
-    const a = new WgEditor();
-    const b = new WgEditor();
+    const a = new TpwEditor();
+    const b = new TpwEditor();
     a.load('hello world', 0);
     b.load('hello world', 0);
     const start = a.blockModel === 'newline' ? 0 : 1;
@@ -166,7 +166,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: a peer's caret inside text of theirs is there as soon as the text is`, () => {
     const make = () => {
-      const e = new WgEditor();
+      const e = new TpwEditor();
       e.load('hello world', 0);
       return e;
     };
@@ -203,8 +203,8 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a presence from a version not reached yet waits for the batch`, () => {
-    const a = new WgEditor();
-    const b = new WgEditor();
+    const a = new TpwEditor();
+    const b = new TpwEditor();
     a.load('abc', 0);
     b.load('abc', 0);
     const start = a.blockModel === 'newline' ? 0 : 1;
@@ -239,12 +239,12 @@ test('safeColor keeps plain colors and refuses anything else', () => {
 
 import { Hub } from '../src/hub.js';
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   test(`${name}: hub deliveries stay in order when a latency drops mid-flight`, async () => {
-    const { WgServer } = name === 'wasm' ? await import('./dom-backends.mjs').then(() => wasmServer()) : await import('../src/mock-editor.js');
-    const hub = new Hub(WgServer);
-    const a = new WgEditor();
-    const b = new WgEditor();
+    const { TpwServer } = name === 'wasm' ? await import('./dom-backends.mjs').then(() => wasmServer()) : await import('../src/mock-editor.js');
+    const hub = new Hub(TpwServer);
+    const a = new TpwEditor();
+    const b = new TpwEditor();
     a.load('abc', 0);
     b.load('abc', 0);
     const seen = [];
@@ -279,23 +279,23 @@ for (const { name, WgEditor } of backends) {
 function wasmServer() {
   return import('node:module').then(({ createRequire }) => {
     const require = createRequire(import.meta.url);
-    return require('../../crates/wordgard-wasm/pkg-node/wordgard_wasm.js');
+    return require('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js');
   });
 }
 
 // Three clients editing at random through the hub, with latencies changing
 // under in-flight batches, end on the same document.
-for (const { name, WgEditor } of backends.filter((b) => b.name === 'wasm')) {
+for (const { name, TpwEditor } of backends.filter((b) => b.name === 'wasm')) {
   test(`${name}: hub fuzz with changing latencies converges`, async () => {
-    const { WgServer } = await wasmServer();
+    const { TpwServer } = await wasmServer();
     for (let seed = 1; seed <= 4; seed++) {
       const r = rng(seed);
       const text = 'One line\nTwo line\nThree line';
-      const shadow = new WgEditor();
+      const shadow = new TpwEditor();
       shadow.load(text, 0);
-      const hub = new Hub(WgServer, { shadow });
+      const hub = new Hub(TpwServer, { shadow });
       const eds = [0, 1, 2].map((i) => {
-        const e = new WgEditor();
+        const e = new TpwEditor();
         e.load(text, 0);
         hub.registerClient(`c${i}`, { editor: e, latency: 30 });
         hub.startAutoSubmit(`c${i}`, 20);

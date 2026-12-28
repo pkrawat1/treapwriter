@@ -12,57 +12,57 @@ describe('tokenizeCode: strings', () => {
     const line = "const x = 'a// not comment';";
     const toks = tokenizeCode(line);
     assert.equal(toks.length, 2, 'exactly kw + str, no com token');
-    assert.deepEqual(toks[0], { from: 0, to: 5, cls: 'wg-code-kw' });
+    assert.deepEqual(toks[0], { from: 0, to: 5, cls: 'tpw-code-kw' });
     const strFrom = line.indexOf("'");
     const strTo = line.lastIndexOf("'") + 1;
-    assert.deepEqual(toks[1], { from: strFrom, to: strTo, cls: 'wg-code-str' });
-    assert.ok(!toks.some((t) => t.cls === 'wg-code-com'));
+    assert.deepEqual(toks[1], { from: strFrom, to: strTo, cls: 'tpw-code-str' });
+    assert.ok(!toks.some((t) => t.cls === 'tpw-code-com'));
   });
 
   test('escaped quote inside a single-quoted string does not end the string early', () => {
     const line = "'a\\'b'"; // source text: 'a\'b'
-    assert.deepEqual(tokenizeCode(line), [{ from: 0, to: line.length, cls: 'wg-code-str' }]);
+    assert.deepEqual(tokenizeCode(line), [{ from: 0, to: line.length, cls: 'tpw-code-str' }]);
   });
 
   test('double-quoted and backtick strings are recognized', () => {
-    assert.deepEqual(tokenizeCode('"hi"'), [{ from: 0, to: 4, cls: 'wg-code-str' }]);
-    assert.deepEqual(tokenizeCode('`hi`'), [{ from: 0, to: 4, cls: 'wg-code-str' }]);
+    assert.deepEqual(tokenizeCode('"hi"'), [{ from: 0, to: 4, cls: 'tpw-code-str' }]);
+    assert.deepEqual(tokenizeCode('`hi`'), [{ from: 0, to: 4, cls: 'tpw-code-str' }]);
   });
 
   test('backtick strings do not parse ${} interpolation — the whole span is one token', () => {
     const line = '`sum: ${a + b}`';
-    assert.deepEqual(tokenizeCode(line), [{ from: 0, to: line.length, cls: 'wg-code-str' }]);
+    assert.deepEqual(tokenizeCode(line), [{ from: 0, to: line.length, cls: 'tpw-code-str' }]);
   });
 
   test('an unterminated string runs to end of line without overshooting it', () => {
     const line = "'abc";
     const toks = tokenizeCode(line);
-    assert.deepEqual(toks, [{ from: 0, to: line.length, cls: 'wg-code-str' }]);
+    assert.deepEqual(toks, [{ from: 0, to: line.length, cls: 'tpw-code-str' }]);
   });
 
   test('a dangling backslash at end-of-line does not push the span past line bounds', () => {
     const line = "'ab\\";
     const toks = tokenizeCode(line);
-    assert.deepEqual(toks, [{ from: 0, to: line.length, cls: 'wg-code-str' }]);
+    assert.deepEqual(toks, [{ from: 0, to: line.length, cls: 'tpw-code-str' }]);
   });
 });
 
 describe('tokenizeCode: comments', () => {
   test('a full-line comment is one com token covering the whole line', () => {
     const line = '// tail';
-    assert.deepEqual(tokenizeCode(line), [{ from: 0, to: line.length, cls: 'wg-code-com' }]);
+    assert.deepEqual(tokenizeCode(line), [{ from: 0, to: line.length, cls: 'tpw-code-com' }]);
   });
 
   test('a terminated block comment covers exactly the /* ... */ span', () => {
     const line = 'a /* c */ b';
-    assert.deepEqual(tokenizeCode(line), [{ from: 2, to: 9, cls: 'wg-code-com' }]);
+    assert.deepEqual(tokenizeCode(line), [{ from: 2, to: 9, cls: 'tpw-code-com' }]);
   });
 
   test('an unterminated block comment runs to end of line (no cross-line state)', () => {
     const line = 'code(); /* start of a comment';
     const toks = tokenizeCode(line);
-    assert.equal(toks.filter((t) => t.cls === 'wg-code-com').length, 1);
-    const com = toks.find((t) => t.cls === 'wg-code-com');
+    assert.equal(toks.filter((t) => t.cls === 'tpw-code-com').length, 1);
+    const com = toks.find((t) => t.cls === 'tpw-code-com');
     assert.equal(com.from, line.indexOf('/*'));
     assert.equal(com.to, line.length);
   });
@@ -73,20 +73,20 @@ describe('tokenizeCode: numbers', () => {
     const line = 'let n = 0x1F + 2.5;';
     const toks = tokenizeCode(line);
     assert.deepEqual(
-      toks.filter((t) => t.cls === 'wg-code-kw'),
-      [{ from: 0, to: 3, cls: 'wg-code-kw' }],
+      toks.filter((t) => t.cls === 'tpw-code-kw'),
+      [{ from: 0, to: 3, cls: 'tpw-code-kw' }],
     );
-    const nums = toks.filter((t) => t.cls === 'wg-code-num');
+    const nums = toks.filter((t) => t.cls === 'tpw-code-num');
     const hexFrom = line.indexOf('0x1F');
     const floatFrom = line.indexOf('2.5');
     assert.deepEqual(nums, [
-      { from: hexFrom, to: hexFrom + 4, cls: 'wg-code-num' },
-      { from: floatFrom, to: floatFrom + 3, cls: 'wg-code-num' },
+      { from: hexFrom, to: hexFrom + 4, cls: 'tpw-code-num' },
+      { from: floatFrom, to: floatFrom + 3, cls: 'tpw-code-num' },
     ]);
   });
 
   test('a bare integer is tokenized as a number', () => {
-    assert.deepEqual(tokenizeCode('42'), [{ from: 0, to: 2, cls: 'wg-code-num' }]);
+    assert.deepEqual(tokenizeCode('42'), [{ from: 0, to: 2, cls: 'tpw-code-num' }]);
   });
 });
 
@@ -98,7 +98,7 @@ describe('tokenizeCode: keywords', () => {
   test('the same keywords ARE tokenized as whole words elsewhere on the line', () => {
     const line = 'classic new newton';
     const newFrom = line.indexOf(' new ') + 1;
-    assert.deepEqual(tokenizeCode(line), [{ from: newFrom, to: newFrom + 3, cls: 'wg-code-kw' }]);
+    assert.deepEqual(tokenizeCode(line), [{ from: newFrom, to: newFrom + 3, cls: 'tpw-code-kw' }]);
   });
 
   test('a sampling of the fixed keyword set is recognized as whole words', () => {
@@ -107,7 +107,7 @@ describe('tokenizeCode: keywords', () => {
       'class', 'new', 'import', 'export', 'from', 'async', 'await', 'try',
       'catch', 'throw', 'typeof', 'instanceof', 'null', 'undefined', 'true', 'false',
     ]) {
-      assert.deepEqual(tokenizeCode(kw), [{ from: 0, to: kw.length, cls: 'wg-code-kw' }], `"${kw}" should be a keyword`);
+      assert.deepEqual(tokenizeCode(kw), [{ from: 0, to: kw.length, cls: 'tpw-code-kw' }], `"${kw}" should be a keyword`);
     }
   });
 });
@@ -154,10 +154,10 @@ describe('codeHighlight(): register(view)', () => {
     const fakeView = { registerDecorationStyle: (cls, style) => calls.push([cls, style]) };
     codeHighlight().register(fakeView);
     assert.deepEqual(calls, [
-      ['wg-code-kw', { color: '#c678dd' }],
-      ['wg-code-str', { color: '#98c379' }],
-      ['wg-code-num', { color: '#d19a66' }],
-      ['wg-code-com', { color: '#7f848e' }],
+      ['tpw-code-kw', { color: '#c678dd' }],
+      ['tpw-code-str', { color: '#98c379' }],
+      ['tpw-code-num', { color: '#d19a66' }],
+      ['tpw-code-com', { color: '#7f848e' }],
     ]);
   });
 });

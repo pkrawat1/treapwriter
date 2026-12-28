@@ -30,12 +30,12 @@ def open_strict(ed):
     # Not wait_for_function: that puts a script into the page as text, which
     # is one of the things the policy refuses.
     for _ in range(300):
-        if ed.js('Boolean(window.wg && window.wg.ready)'):
+        if ed.js('Boolean(window.tpw && window.tpw.ready)'):
             break
         time.sleep(0.05)
     else:
         raise AssertionError(f'the editor did not start: {ed.errors} {ed.js("window.__refused")}')
-    eq(ed.js('wg.backend'), ed.backend)
+    eq(ed.js('tpw.backend'), ed.backend)
     policy = ed.js("fetch(location.href).then((r) => r.headers.get('content-security-policy'))")
     assert policy and "style-src 'self'" in policy and 'unsafe-inline' not in policy, policy
 
@@ -61,21 +61,21 @@ def the_page_starts_and_the_browser_refuses_nothing(ed):
 @test
 def find_shows_its_bar_and_marks_its_matches(ed):
     open_strict(ed)
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     ed.press('Mod+f')
     ed.type('page')
     frames(ed, 6)
     bar = ed.js("""(() => {
-      const bar = document.querySelector('.wg-find');
+      const bar = document.querySelector('.tpw-find');
       const cs = getComputedStyle(bar);
       return { position: cs.position, display: cs.display, radius: cs.borderTopLeftRadius };
     })()""")
     # Without its rules the bar is a row of bare buttons at the end of the page.
     eq(bar, {'position': 'fixed', 'display': 'flex', 'radius': '6px'})
     shown = ed.js("""(() => {
-      const name = wg.view.highlights.nameOf('find');
-      const marked = [...(CSS.highlights.get(name) ?? [])].length + [...(CSS.highlights.get(wg.view.highlights.nameOf('find-current')) ?? [])].length;
-      const leaf = document.querySelector('#editor [data-wg-leaf], #editor p, #editor h1');
+      const name = tpw.view.highlights.nameOf('find');
+      const marked = [...(CSS.highlights.get(name) ?? [])].length + [...(CSS.highlights.get(tpw.view.highlights.nameOf('find-current')) ?? [])].length;
+      const leaf = document.querySelector('#editor [data-tpw-leaf], #editor p, #editor h1');
       return { marked, colour: getComputedStyle(leaf, `::highlight(${name})`).backgroundColor };
     })()""")
     assert shown['marked'] > 0, shown
@@ -87,17 +87,17 @@ def find_shows_its_bar_and_marks_its_matches(ed):
 @test
 def a_find_pattern_is_tried_in_a_worker_the_policy_lets_load(ed):
     open_strict(ed)
-    ed.js('wg.view.focus()')
+    ed.js('tpw.view.focus()')
     ed.press('Mod+f')
-    ed.page.click('.wg-find-opt[title^="Regular"]')
-    ed.page.fill('.wg-find-input', '(pa|ge)+')
+    ed.page.click('.tpw-find-opt[title^="Regular"]')
+    ed.page.fill('.tpw-find-input', '(pa|ge)+')
     for _ in range(200):
-        if ed.js("document.querySelector('.wg-find-count').dataset.count") not in (None, '0'):
+        if ed.js("document.querySelector('.tpw-find-count').dataset.count") not in (None, '0'):
             break
         time.sleep(0.05)
-    assert int(ed.js("document.querySelector('.wg-find-count').dataset.count")) > 0
+    assert int(ed.js("document.querySelector('.tpw-find-count').dataset.count")) > 0
     # Not the way round a worker that did not load: there was one.
-    eq(ed.js('wg.find.trial._none'), False)
+    eq(ed.js('tpw.find.trial._none'), False)
     eq(refused(ed), [])
 
 
@@ -105,7 +105,7 @@ def a_find_pattern_is_tried_in_a_worker_the_policy_lets_load(ed):
 def the_word_count_has_its_bar(ed):
     open_strict(ed)
     frames(ed)
-    eq(ed.js("getComputedStyle(document.querySelector('.wg-statusbar')).display"), 'flex')
+    eq(ed.js("getComputedStyle(document.querySelector('.tpw-statusbar')).display"), 'flex')
     eq(refused(ed), [])
 
 
@@ -134,7 +134,7 @@ def the_toolbar_and_its_menus_open(ed):
     ed.caret('This page edits', 0)
     count = ed.js("""(async () => {
       let n = 0;
-      for (const b of document.querySelectorAll('.wg-toolbar button')) {
+      for (const b of document.querySelectorAll('.tpw-toolbar button')) {
         if (b.disabled || /print|open|download|export/i.test(b.title + b.textContent)) continue;
         b.click();
         n++;

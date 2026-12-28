@@ -4,66 +4,66 @@
    otherwise. data-theme='light' or 'dark' on the root element picks one.
    color-scheme decides which half of light-dark() applies, and takes the
    browser's own controls and scrollbars with it. Paper is always light. */
-:where(:root:has(> body.wg-app)) {
+:where(:root:has(> body.tpw-app)) {
   color-scheme: light dark;
 }
 
 /* In a shadow root there is no :root, only the element that holds it. */
 :root,
 :host {
-  --wg-text: light-dark(#1f2328, #e6edf3);
-  --wg-text-muted: light-dark(#57606a, #9da7b3);
-  --wg-text-subtle: light-dark(#6e7781, #929ba6);
-  --wg-text-disabled: light-dark(#8c959f, #6b7480);
-  --wg-text-quote: light-dark(#444c56, #b6c0cb);
-  --wg-app-bg: light-dark(#eef0f3, #0d1117);
-  --wg-pane-bg: light-dark(#f3f4f6, #0d1117);
-  --wg-surface: light-dark(#fff, #1f252d);
-  --wg-page-bg: light-dark(#fff, #161b22);
-  --wg-control-bg: light-dark(#f6f8fa, #2a313a);
-  --wg-hover-bg: light-dark(#eef0f3, #323a45);
-  --wg-active-bg: light-dark(#dbe9ff, #1f3f70);
-  --wg-active-border: #5b8def;
-  --wg-border: light-dark(#d0d7de, #3d4550);
+  --tpw-text: light-dark(#1f2328, #e6edf3);
+  --tpw-text-muted: light-dark(#57606a, #9da7b3);
+  --tpw-text-subtle: light-dark(#6e7781, #929ba6);
+  --tpw-text-disabled: light-dark(#8c959f, #6b7480);
+  --tpw-text-quote: light-dark(#444c56, #b6c0cb);
+  --tpw-app-bg: light-dark(#eef0f3, #0d1117);
+  --tpw-pane-bg: light-dark(#f3f4f6, #0d1117);
+  --tpw-surface: light-dark(#fff, #1f252d);
+  --tpw-page-bg: light-dark(#fff, #161b22);
+  --tpw-control-bg: light-dark(#f6f8fa, #2a313a);
+  --tpw-hover-bg: light-dark(#eef0f3, #323a45);
+  --tpw-active-bg: light-dark(#dbe9ff, #1f3f70);
+  --tpw-active-border: #5b8def;
+  --tpw-border: light-dark(#d0d7de, #3d4550);
   /* Of what is typed into or chosen from: nothing else shows where it is, so it
      has 3:1 to what is around it. */
-  --wg-field-border: light-dark(#868e97, #7a8490);
-  --wg-rule: light-dark(#c8ced6, #4b545f);
-  --wg-code-bg: light-dark(#f6f8fa, #20262e);
-  --wg-code-inline-bg: light-dark(#eff1f3, #2b323b);
-  --wg-header-row-bg: light-dark(#f3f4f6, #262d36);
-  --wg-code-keyword: light-dark(#cf222e, #ff7b72);
-  --wg-code-string: light-dark(#0a3069, #a5d6ff);
-  --wg-code-number: light-dark(#0550ae, #79c0ff);
-  --wg-code-comment: light-dark(#59636e, #9da7b3);
-  --wg-accent: light-dark(#1a56db, #7db0ff);
-  --wg-focus: light-dark(#1a73e8, #58a6ff);
-  --wg-link: light-dark(#1155cc, #7db0ff);
-  --wg-check: light-dark(#1a56db, #3574e0);
-  --wg-good: light-dark(#137333, #56d364);
-  --wg-danger: light-dark(#cf222e, #ff7b72);
-  --wg-danger-bg: light-dark(#ffe1e1, #5a1e22);
-  --wg-good-bg: light-dark(#d8f5df, #1b4329);
-  --wg-warn-bg: light-dark(#fff1c2, #4a3a0c);
-  --wg-bad-bg: light-dark(#ffd7d5, #67201f);
-  --wg-notice-bg: light-dark(#fff8c5, #3b3010);
-  --wg-notice-border: light-dark(#d4a72c, #8a6d1c);
-  --wg-toast-bg: light-dark(#1f2328, #3d4550);
-  --wg-cell-selected: light-dark(rgba(26, 115, 232, 0.18), rgba(88, 166, 255, 0.3));
-  --wg-comment: light-dark(rgba(255, 212, 0, 0.28), rgba(255, 212, 0, 0.2));
-  --wg-comment-line: light-dark(rgba(214, 160, 0, 0.55), rgba(255, 196, 0, 0.6));
-  --wg-comment-active: light-dark(rgba(255, 196, 0, 0.5), rgba(255, 196, 0, 0.34));
-  --wg-comment-pending: light-dark(rgba(26, 86, 219, 0.22), rgba(110, 168, 255, 0.36));
-  --wg-comment-accent: light-dark(#f0b400, #d29f00);
-  --wg-find-bg: #ffe58a;
-  --wg-find-text: light-dark(currentcolor, #1f2328);
-  --wg-find-rect: light-dark(rgba(255, 200, 0, 0.5), rgba(255, 200, 0, 0.35));
-  --wg-find-rect-current: light-dark(rgba(255, 130, 0, 0.65), rgba(255, 130, 0, 0.5));
-  --wg-shadow: light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.55));
-  --wg-swatch-border: light-dark(rgba(0, 0, 0, 0.18), rgba(255, 255, 255, 0.35));
+  --tpw-field-border: light-dark(#868e97, #7a8490);
+  --tpw-rule: light-dark(#c8ced6, #4b545f);
+  --tpw-code-bg: light-dark(#f6f8fa, #20262e);
+  --tpw-code-inline-bg: light-dark(#eff1f3, #2b323b);
+  --tpw-header-row-bg: light-dark(#f3f4f6, #262d36);
+  --tpw-code-keyword: light-dark(#cf222e, #ff7b72);
+  --tpw-code-string: light-dark(#0a3069, #a5d6ff);
+  --tpw-code-number: light-dark(#0550ae, #79c0ff);
+  --tpw-code-comment: light-dark(#59636e, #9da7b3);
+  --tpw-accent: light-dark(#1a56db, #7db0ff);
+  --tpw-focus: light-dark(#1a73e8, #58a6ff);
+  --tpw-link: light-dark(#1155cc, #7db0ff);
+  --tpw-check: light-dark(#1a56db, #3574e0);
+  --tpw-good: light-dark(#137333, #56d364);
+  --tpw-danger: light-dark(#cf222e, #ff7b72);
+  --tpw-danger-bg: light-dark(#ffe1e1, #5a1e22);
+  --tpw-good-bg: light-dark(#d8f5df, #1b4329);
+  --tpw-warn-bg: light-dark(#fff1c2, #4a3a0c);
+  --tpw-bad-bg: light-dark(#ffd7d5, #67201f);
+  --tpw-notice-bg: light-dark(#fff8c5, #3b3010);
+  --tpw-notice-border: light-dark(#d4a72c, #8a6d1c);
+  --tpw-toast-bg: light-dark(#1f2328, #3d4550);
+  --tpw-cell-selected: light-dark(rgba(26, 115, 232, 0.18), rgba(88, 166, 255, 0.3));
+  --tpw-comment: light-dark(rgba(255, 212, 0, 0.28), rgba(255, 212, 0, 0.2));
+  --tpw-comment-line: light-dark(rgba(214, 160, 0, 0.55), rgba(255, 196, 0, 0.6));
+  --tpw-comment-active: light-dark(rgba(255, 196, 0, 0.5), rgba(255, 196, 0, 0.34));
+  --tpw-comment-pending: light-dark(rgba(26, 86, 219, 0.22), rgba(110, 168, 255, 0.36));
+  --tpw-comment-accent: light-dark(#f0b400, #d29f00);
+  --tpw-find-bg: #ffe58a;
+  --tpw-find-text: light-dark(currentcolor, #1f2328);
+  --tpw-find-rect: light-dark(rgba(255, 200, 0, 0.5), rgba(255, 200, 0, 0.35));
+  --tpw-find-rect-current: light-dark(rgba(255, 130, 0, 0.65), rgba(255, 130, 0, 0.5));
+  --tpw-shadow: light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.55));
+  --tpw-swatch-border: light-dark(rgba(0, 0, 0, 0.18), rgba(255, 255, 255, 0.35));
   /* Peers' colours are the same on both, so the text on them is too. */
-  --wg-on-peer: #111;
-  --wg-find-blend: multiply;
+  --tpw-on-peer: #111;
+  --tpw-find-blend: multiply;
 }
 
 :root[data-theme='light'] {
@@ -77,51 +77,51 @@
 /* light-dark() takes colours only. */
 @media screen {
   :root[data-theme='dark'] {
-    --wg-find-blend: screen;
+    --tpw-find-blend: screen;
   }
 }
 
 @media screen and (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']):has(> body.wg-app) {
-    --wg-find-blend: screen;
+  :root:not([data-theme='light']):has(> body.tpw-app) {
+    --tpw-find-blend: screen;
   }
 }
 
 @media print {
-  :root:has(> body.wg-app),
-  .wg-editor,
-  .wg-page,
-  .wg-dom {
+  :root:has(> body.tpw-app),
+  .tpw-editor,
+  .tpw-page,
+  .tpw-dom {
     color-scheme: light;
   }
 }
 
 /* Rules for the page itself apply only to an app that fills it, as the demos
    do, and give way to a plain body rule. An embedding page keeps its own. */
-.wg-app,
-.wg-app *,
-.wg-editor,
-.wg-editor *,
-.wg-toolbar,
-.wg-toolbar * {
+.tpw-app,
+.tpw-app *,
+.tpw-editor,
+.tpw-editor *,
+.tpw-toolbar,
+.tpw-toolbar * {
   box-sizing: border-box;
 }
 
-:where(.wg-app) {
+:where(.tpw-app) {
   margin: 0;
   height: 100vh;
   display: flex;
   flex-direction: column;
   font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
-  color: var(--wg-text);
-  background: var(--wg-app-bg);
+  color: var(--tpw-text);
+  background: var(--tpw-app-bg);
 }
 
 /* The page around the editor may set its text in capitals, spaced out or
    indented, by rules for plain elements or by inheritance. That is not for the
    document or its controls. */
-:is(.wg-editor, .wg-toolbar, .wg-popup-menu, .wg-table-menu, .wg-find),
-:is(.wg-editor, .wg-toolbar, .wg-popup-menu, .wg-table-menu, .wg-find)
+:is(.tpw-editor, .tpw-toolbar, .tpw-popup-menu, .tpw-table-menu, .tpw-find),
+:is(.tpw-editor, .tpw-toolbar, .tpw-popup-menu, .tpw-table-menu, .tpw-find)
   :is(p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, button, input, select, textarea, label) {
   letter-spacing: normal;
   word-spacing: normal;
@@ -129,75 +129,75 @@
   text-transform: none;
 }
 
-.wg-toolbar {
+.tpw-toolbar {
   display: flex;
   flex-wrap: wrap;
   font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  background: var(--wg-surface);
-  border-bottom: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border-bottom: 1px solid var(--tpw-border);
 }
 
-.wg-toolbar button,
-.wg-toolbar select {
+.tpw-toolbar button,
+.tpw-toolbar select {
   font: inherit;
   min-width: 30px;
   padding: 3px 8px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--tpw-border);
   border-radius: 4px;
-  background: var(--wg-control-bg);
+  background: var(--tpw-control-bg);
   color: inherit;
   cursor: pointer;
 }
 
-.wg-toolbar :is(select, .wg-sug-menu-btn) {
-  border-color: var(--wg-field-border);
+.tpw-toolbar :is(select, .tpw-sug-menu-btn) {
+  border-color: var(--tpw-field-border);
 }
 
-.wg-toolbar button.active {
-  background: var(--wg-active-bg);
-  border-color: var(--wg-active-border);
+.tpw-toolbar button.active {
+  background: var(--tpw-active-bg);
+  border-color: var(--tpw-active-border);
 }
 
 /* A press on a disabled button reaches no listener at all, and the browser
    then takes focus from the text. Letting it through to the row gives
    FormatToolbar the chance to stop that. */
-.wg-toolbar button:disabled {
+.tpw-toolbar button:disabled {
   opacity: 0.4;
   cursor: default;
   pointer-events: none;
 }
 
-.wg-toolbar .sep {
+.tpw-toolbar .sep {
   width: 1px;
   height: 20px;
-  background: var(--wg-border);
+  background: var(--tpw-border);
 }
 
-.wg-toolbar .spacer {
+.tpw-toolbar .spacer {
   flex: 1;
 }
 
-.wg-app .badge {
+.tpw-app .badge {
   padding: 2px 8px;
   border-radius: 10px;
-  background: var(--wg-hover-bg);
+  background: var(--tpw-hover-bg);
   font-size: 12px;
 }
 
-.wg-app .badge.wasm {
-  background: var(--wg-good-bg);
+.tpw-app .badge.wasm {
+  background: var(--tpw-good-bg);
 }
 
-.wg-app .badge.mock {
-  background: var(--wg-warn-bg);
+.tpw-app .badge.mock {
+  background: var(--tpw-warn-bg);
 }
 
-.wg-app .stats {
+.tpw-app .stats {
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: var(--wg-text-muted);
+  color: var(--tpw-text-muted);
   /* The diagnostics give way first, so the buttons beside them never wrap. */
   flex: 0 1 auto;
   min-width: 0;
@@ -206,221 +206,221 @@
   white-space: nowrap;
 }
 
-.wg-scroller {
+.tpw-scroller {
   flex: 1;
   overflow: auto;
   /* The page fits itself to the room it has, which beside another editor
      is less than the window. */
-  container: wg-scroller / inline-size;
+  container: tpw-scroller / inline-size;
 }
 
 /* What createEditor builds. It fills a parent of a given height and scrolls
    inside it; in one without, it grows with the text and the page scrolls. */
-.wg-editor {
+.tpw-editor {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
 }
 
-.wg-app > .wg-mount {
+.tpw-app > .tpw-mount {
   flex: 1;
   min-height: 0;
 }
 
 /* The page is the positioning context for the table toolbar and the other
    controls over the text, so they scroll with it. */
-.wg-page {
-  --wg-page-margin: 72px;
+.tpw-page {
+  --tpw-page-margin: 72px;
   position: relative;
   display: flex;
   flex-direction: column;
   max-width: 816px;
   margin: 24px auto 48px;
-  background: var(--wg-page-bg);
-  box-shadow: 0 1px 3px var(--wg-shadow);
+  background: var(--tpw-page-bg);
+  box-shadow: 0 1px 3px var(--tpw-shadow);
   min-height: calc(100% - 72px);
 }
 
 /* The page's margins belong to the editable, so a click on them or on the
    blank rest of the page places the caret like a click on the text. */
-.wg-page > .wg-dom {
+.tpw-page > .tpw-dom {
   flex: 1 0 auto;
-  padding: 56px var(--wg-page-margin);
+  padding: 56px var(--tpw-page-margin);
 }
 
-@container wg-scroller (max-width: 640px) {
-  .wg-page {
-    --wg-page-margin: 20px;
+@container tpw-scroller (max-width: 640px) {
+  .tpw-page {
+    --tpw-page-margin: 20px;
     margin: 8px auto 24px;
     min-height: calc(100% - 32px);
   }
 
-  .wg-page > .wg-dom {
-    padding: 40px var(--wg-page-margin);
+  .tpw-page > .tpw-dom {
+    padding: 40px var(--tpw-page-margin);
   }
 }
 
-.wg-dom {
+.tpw-dom {
   outline: none;
   white-space: pre-wrap;
   overflow-wrap: break-word;
   font: 16px/1.55 Georgia, 'Times New Roman', serif;
-  caret-color: var(--wg-accent);
+  caret-color: var(--tpw-accent);
   tab-size: 4;
 }
 
 /* A locked text shows no caret. */
-.wg-dom[aria-readonly='true']:focus-visible {
-  outline: 2px solid var(--wg-focus);
+.tpw-dom[aria-readonly='true']:focus-visible {
+  outline: 2px solid var(--tpw-focus);
   outline-offset: -2px;
 }
 
-.wg-dom > *:first-child {
+.tpw-dom > *:first-child {
   margin-top: 0;
 }
 
-.wg-dom p,
-.wg-dom li,
-.wg-dom blockquote {
+.tpw-dom p,
+.tpw-dom li,
+.tpw-dom blockquote {
   margin: 0 0 0.5em;
 }
 
-.wg-dom h1,
-.wg-dom h2,
-.wg-dom h3,
-.wg-dom h4,
-.wg-dom h5,
-.wg-dom h6 {
+.tpw-dom h1,
+.tpw-dom h2,
+.tpw-dom h3,
+.tpw-dom h4,
+.tpw-dom h5,
+.tpw-dom h6 {
   margin: 0.9em 0 0.35em;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-weight: bold;
   line-height: 1.25;
 }
 
-.wg-dom h1 {
+.tpw-dom h1 {
   font-size: 2em;
 }
 
-.wg-dom h2 {
+.tpw-dom h2 {
   font-size: 1.5em;
 }
 
-.wg-dom h3 {
+.tpw-dom h3 {
   font-size: 1.25em;
 }
 
-.wg-dom h4 {
+.tpw-dom h4 {
   font-size: 1em;
 }
 
-.wg-dom h5 {
+.tpw-dom h5 {
   font-size: 0.83em;
 }
 
-.wg-dom h6 {
+.tpw-dom h6 {
   font-size: 0.67em;
 }
 
 /* What a browser gives these by itself is said here too, since the resets
    many pages start from take it away. */
-.wg-dom b,
-.wg-dom strong,
-.wg-fmt-row b {
+.tpw-dom b,
+.tpw-dom strong,
+.tpw-fmt-row b {
   font-weight: bolder;
 }
 
-.wg-dom i,
-.wg-dom em,
-.wg-fmt-row i {
+.tpw-dom i,
+.tpw-dom em,
+.tpw-fmt-row i {
   font-style: italic;
 }
 
-:is(.wg-dom, .wg-fmt-row) :is(sub, sup) {
+:is(.tpw-dom, .tpw-fmt-row) :is(sub, sup) {
   position: static;
   font-size: smaller;
 }
 
-:is(.wg-dom, .wg-fmt-row) sub {
+:is(.tpw-dom, .tpw-fmt-row) sub {
   vertical-align: sub;
 }
 
-:is(.wg-dom, .wg-fmt-row) sup {
+:is(.tpw-dom, .tpw-fmt-row) sup {
   vertical-align: super;
 }
 
-.wg-dom ul,
-.wg-dom ol {
+.tpw-dom ul,
+.tpw-dom ol {
   margin: 0 0 0.5em;
   padding-inline-start: 1.6em;
 }
 
-.wg-dom ul {
+.tpw-dom ul {
   list-style: disc;
 }
 
-.wg-dom ol {
+.tpw-dom ol {
   list-style: decimal;
 }
 
-.wg-dom ul > li,
-.wg-dom ol > li {
+.tpw-dom ul > li,
+.tpw-dom ol > li {
   margin-bottom: 0.15em;
 }
 
 /* Each quote or code line is its own block; consecutive ones read as one. */
-.wg-dom blockquote {
+.tpw-dom blockquote {
   margin: 0;
   padding-block: 0.1em;
   padding-inline: 14px 0;
-  border-inline-start: 3px solid var(--wg-rule);
-  color: var(--wg-text-quote);
+  border-inline-start: 3px solid var(--tpw-rule);
+  color: var(--tpw-text-quote);
 }
 
-.wg-dom blockquote:not(:has(+ blockquote)) {
+.tpw-dom blockquote:not(:has(+ blockquote)) {
   margin-bottom: 0.5em;
 }
 
-.wg-dom pre {
+.tpw-dom pre {
   margin: 0;
   padding: 0 12px;
-  background: var(--wg-code-bg);
+  background: var(--tpw-code-bg);
   font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: pre-wrap;
 }
 
-.wg-dom pre:not(:has(+ pre)) {
+.tpw-dom pre:not(:has(+ pre)) {
   margin-bottom: 0.5em;
   padding-bottom: 6px;
 }
 
-.wg-dom :not(pre) + pre,
-.wg-dom pre:first-child {
+.tpw-dom :not(pre) + pre,
+.tpw-dom pre:first-child {
   padding-top: 6px;
 }
 
-.wg-dom code {
+.tpw-dom code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.9em;
 }
 
-.wg-dom :not(pre) > code {
+.tpw-dom :not(pre) > code {
   padding: 0.1em 0.3em;
-  background: var(--wg-code-inline-bg);
+  background: var(--tpw-code-inline-bg);
   border-radius: 3px;
 }
 
 /* Tables sit in normal flow. The top margin is the room the table toolbar
    uses, so the toolbar never covers text. */
-.wg-dom table.wg-table {
+.tpw-dom table.tpw-table {
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
   margin: 34px 0 12px;
 }
 
-.wg-dom table.wg-table td {
-  border: 1px solid var(--wg-rule);
+.tpw-dom table.tpw-table td {
+  border: 1px solid var(--tpw-rule);
   padding: 4px 8px;
   vertical-align: top;
   min-width: 2em;
@@ -430,72 +430,72 @@
    its rows form a table of their own inside it, which sizes its columns by
    what is in them unless that is told to take no room. */
 @media screen {
-  .wg-dom table.wg-table-wide {
+  .tpw-dom table.tpw-table-wide {
     display: block;
     overflow: auto hidden;
     overscroll-behavior-x: contain;
   }
 
   /* Fades the ends that have more columns past them. */
-  .wg-dom table.wg-table-wide:is([data-more='start'], [data-more='end'], [data-more='both']) {
-    --wg-fade-start: #000;
-    --wg-fade-end: #000;
-    mask-image: linear-gradient(to right, var(--wg-fade-start), #000 20px calc(100% - 20px), var(--wg-fade-end));
+  .tpw-dom table.tpw-table-wide:is([data-more='start'], [data-more='end'], [data-more='both']) {
+    --tpw-fade-start: #000;
+    --tpw-fade-end: #000;
+    mask-image: linear-gradient(to right, var(--tpw-fade-start), #000 20px calc(100% - 20px), var(--tpw-fade-end));
   }
 
-  .wg-dom table.wg-table-wide:is([data-more='start'], [data-more='both']):dir(ltr),
-  .wg-dom table.wg-table-wide:is([data-more='end'], [data-more='both']):dir(rtl) {
-    --wg-fade-start: transparent;
+  .tpw-dom table.tpw-table-wide:is([data-more='start'], [data-more='both']):dir(ltr),
+  .tpw-dom table.tpw-table-wide:is([data-more='end'], [data-more='both']):dir(rtl) {
+    --tpw-fade-start: transparent;
   }
 
-  .wg-dom table.wg-table-wide:is([data-more='end'], [data-more='both']):dir(ltr),
-  .wg-dom table.wg-table-wide:is([data-more='start'], [data-more='both']):dir(rtl) {
-    --wg-fade-end: transparent;
+  .tpw-dom table.tpw-table-wide:is([data-more='end'], [data-more='both']):dir(ltr),
+  .tpw-dom table.tpw-table-wide:is([data-more='start'], [data-more='both']):dir(rtl) {
+    --tpw-fade-end: transparent;
   }
 
-  .wg-dom table.wg-table-wide > colgroup > col {
-    width: var(--wg-col, 80px) !important;
-    min-width: var(--wg-col, 80px);
+  .tpw-dom table.tpw-table-wide > colgroup > col {
+    width: var(--tpw-col, 80px) !important;
+    min-width: var(--tpw-col, 80px);
   }
 
   /* Without a position of its own on each cell, Chrome takes seconds after
      every letter to sort some thousand cells that scroll into layers. Firefox
      then paints a cell's colour over its borders, unless that ends at them. */
-  .wg-dom table.wg-table-wide > tbody > tr > td {
+  .tpw-dom table.tpw-table-wide > tbody > tr > td {
     position: relative;
     min-width: 0;
     background-clip: padding-box;
   }
 
-  .wg-dom table.wg-table-wide > tbody > tr > td > * {
+  .tpw-dom table.tpw-table-wide > tbody > tr > td > * {
     contain: inline-size;
   }
 }
 
-.wg-dom td > p,
-.wg-dom td > ul,
-.wg-dom td > ol {
+.tpw-dom td > p,
+.tpw-dom td > ul,
+.tpw-dom td > ol {
   margin: 0;
 }
 
-.wg-dom .wg-atom-block {
+.tpw-dom .tpw-atom-block {
   margin: 0.4em 0 0.6em;
 }
 
-.wg-dom img.wg-image {
+.tpw-dom img.tpw-image {
   max-width: 100%;
   vertical-align: bottom;
 }
 
-.wg-dom .wg-image-missing {
+.tpw-dom .tpw-image-missing {
   display: inline-block;
   padding: 16px 24px;
-  background: var(--wg-hover-bg);
-  color: var(--wg-text-muted);
+  background: var(--tpw-hover-bg);
+  color: var(--tpw-text-muted);
   font: 13px system-ui, sans-serif;
 }
 
-.wg-dom .wg-math {
+.tpw-dom .tpw-math {
   display: inline-block;
   padding: 2px 8px;
   font: italic 18px 'Times New Roman', serif;
@@ -504,7 +504,7 @@
 }
 
 /* Inline, or Chrome has no place for a caret beside it. */
-.wg-dom :is(.wg-page-break, .wg-rule) {
+.tpw-dom :is(.tpw-page-break, .tpw-rule) {
   display: inline-flex;
   width: 100%;
   vertical-align: bottom;
@@ -514,72 +514,72 @@
   cursor: default;
 }
 
-.wg-dom .wg-page-break {
-  color: var(--wg-text-muted);
+.tpw-dom .tpw-page-break {
+  color: var(--tpw-text-muted);
   font: 12px/18px system-ui, sans-serif;
 }
 
-.wg-dom .wg-page-break::before,
-.wg-dom .wg-page-break::after,
-.wg-dom .wg-rule::before {
+.tpw-dom .tpw-page-break::before,
+.tpw-dom .tpw-page-break::after,
+.tpw-dom .tpw-rule::before {
   content: '';
   flex: 1;
   border-top: 1px dashed currentColor;
 }
 
-.wg-dom .wg-rule::before {
+.tpw-dom .tpw-rule::before {
   border-top-style: solid;
 }
 
 /* Inline for the caret beside it, as those above. */
-.wg-dom .wg-toc {
+.tpw-dom .tpw-toc {
   display: inline-block;
   box-sizing: border-box;
   width: 100%;
   padding: 6px 10px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--tpw-border);
   border-radius: 4px;
   vertical-align: bottom;
   cursor: default;
 }
 
-.wg-dom .wg-toc-line {
+.tpw-dom .tpw-toc-line {
   display: block;
-  padding-inline-start: calc(18px * var(--wg-depth, 0));
+  padding-inline-start: calc(18px * var(--tpw-depth, 0));
   line-height: 1.6;
 }
 
-.wg-dom .wg-toc-empty {
-  color: var(--wg-text-muted);
+.tpw-dom .tpw-toc-empty {
+  color: var(--tpw-text-muted);
 }
 
-.wg-dom .wg-toc-link {
-  color: var(--wg-link);
+.tpw-dom .tpw-toc-link {
+  color: var(--tpw-link);
   cursor: pointer;
 }
 
-.wg-dom .wg-toc-link:hover {
+.tpw-dom .tpw-toc-link:hover {
   text-decoration: underline;
 }
 
-.wg-dom .wg-toc-link:focus-visible {
-  outline: 2px solid var(--wg-accent);
+.tpw-dom .tpw-toc-link:focus-visible {
+  outline: 2px solid var(--tpw-accent);
   outline-offset: 1px;
 }
 
 @media print {
   /* A box in a line would not go on over the next page. */
-  .wg-dom .wg-toc {
+  .tpw-dom .tpw-toc {
     display: block;
     padding: 0;
     border: 0;
   }
 
-  .wg-dom .wg-toc-line {
+  .tpw-dom .tpw-toc-line {
     break-inside: avoid;
   }
 
-  .wg-dom .wg-toc-link a {
+  .tpw-dom .tpw-toc-link a {
     color: inherit;
     text-decoration: none;
   }
@@ -587,7 +587,7 @@
 
 /* The next page starts where this one ends, with nothing in between. */
 @media print {
-  .wg-dom .wg-atom-block:has(> .wg-page-break) {
+  .tpw-dom .tpw-atom-block:has(> .tpw-page-break) {
     height: 0;
     margin: 0;
     font-size: 0;
@@ -596,22 +596,22 @@
     page-break-after: always;
   }
 
-  .wg-dom .wg-page-break {
+  .tpw-dom .tpw-page-break {
     display: none;
   }
 }
 
 /* The next selection gets the format the toolbar button took. */
-.wg-dom.wg-copying-format {
+.tpw-dom.tpw-copying-format {
   cursor: copy;
 }
 
-.wg-math-seq {
+.tpw-math-seq {
   display: inline-flex;
   align-items: baseline;
 }
 
-.wg-math-frac {
+.tpw-math-frac {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
@@ -619,40 +619,40 @@
   margin: 0 2px;
 }
 
-.wg-math-frac-num,
-.wg-math-frac-den {
+.tpw-math-frac-num,
+.tpw-math-frac-den {
   padding: 0 2px;
 }
 
-.wg-math-frac-den {
+.tpw-math-frac-den {
   border-top: 1px solid currentColor;
 }
 
-.wg-math-sqrt-arg {
+.tpw-math-sqrt-arg {
   border-top: 1px solid currentColor;
 }
 
-.wg-dom :is(.wg-atom-selected, .wg-atom-selected *)::selection {
+.tpw-dom :is(.tpw-atom-selected, .tpw-atom-selected *)::selection {
   background: transparent;
 }
 
-.wg-dom .wg-atom-selected {
-  outline: 2px solid var(--wg-focus);
+.tpw-dom .tpw-atom-selected {
+  outline: 2px solid var(--tpw-focus);
   outline-offset: 2px;
 }
 
-.wg-spacer {
+.tpw-spacer {
   pointer-events: none;
 }
 
-.wg-table-track {
+.tpw-table-track {
   position: absolute;
   z-index: 5;
   right: 8px;
   pointer-events: none;
 }
 
-.wg-table-toolbar {
+.tpw-table-toolbar {
   position: sticky;
   top: 4px;
   width: fit-content;
@@ -662,19 +662,19 @@
   display: flex;
   gap: 2px;
   padding: 2px;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 6px;
-  box-shadow: 0 1px 4px var(--wg-shadow);
+  box-shadow: 0 1px 4px var(--tpw-shadow);
   font: 12px system-ui, sans-serif;
   user-select: none;
 }
 
-.wg-table-toolbar[hidden] {
+.tpw-table-toolbar[hidden] {
   display: none;
 }
 
-.wg-table-toolbar button {
+.tpw-table-toolbar button {
   font: inherit;
   padding: 2px 6px;
   border: 0;
@@ -683,15 +683,15 @@
   cursor: pointer;
 }
 
-.wg-table-toolbar button:hover {
-  background: var(--wg-hover-bg);
+.tpw-table-toolbar button:hover {
+  background: var(--tpw-hover-bg);
 }
 
 /* --- table UX: cell selection, header row, context menu, resizing ------- */
 
 /* One line, however many buttons show, so the bar fits the margin above
    the table. */
-.wg-table-toolbar {
+.tpw-table-toolbar {
   flex-wrap: nowrap;
   white-space: nowrap;
   /* It starts at the table's edge and ends inside the page; the buttons
@@ -702,65 +702,65 @@
 }
 
 /* Fades the ends that have more buttons past them. */
-.wg-table-toolbar:is([data-more='start'], [data-more='end'], [data-more='both']) {
-  --wg-fade-start: #000;
-  --wg-fade-end: #000;
-  mask-image: linear-gradient(to right, var(--wg-fade-start), #000 28px calc(100% - 28px), var(--wg-fade-end));
+.tpw-table-toolbar:is([data-more='start'], [data-more='end'], [data-more='both']) {
+  --tpw-fade-start: #000;
+  --tpw-fade-end: #000;
+  mask-image: linear-gradient(to right, var(--tpw-fade-start), #000 28px calc(100% - 28px), var(--tpw-fade-end));
 }
 
-.wg-table-toolbar:is([data-more='start'], [data-more='both']):dir(ltr),
-.wg-table-toolbar:is([data-more='end'], [data-more='both']):dir(rtl) {
-  --wg-fade-start: transparent;
+.tpw-table-toolbar:is([data-more='start'], [data-more='both']):dir(ltr),
+.tpw-table-toolbar:is([data-more='end'], [data-more='both']):dir(rtl) {
+  --tpw-fade-start: transparent;
 }
 
-.wg-table-toolbar:is([data-more='end'], [data-more='both']):dir(ltr),
-.wg-table-toolbar:is([data-more='start'], [data-more='both']):dir(rtl) {
-  --wg-fade-end: transparent;
+.tpw-table-toolbar:is([data-more='end'], [data-more='both']):dir(ltr),
+.tpw-table-toolbar:is([data-more='start'], [data-more='both']):dir(rtl) {
+  --tpw-fade-end: transparent;
 }
 
-.wg-table-toolbar button {
+.tpw-table-toolbar button {
   flex: none;
 }
 
-.wg-table-toolbar button[hidden] {
+.tpw-table-toolbar button[hidden] {
   display: none;
 }
 
-.wg-table-toolbar button[aria-pressed='true'],
-.wg-image-pop button[aria-pressed='true'],
-.wg-fmt-toolbar .wg-tb-menu .wg-tb-choice[aria-checked='true'] {
-  background: var(--wg-active-bg);
-  box-shadow: inset 0 0 0 1px var(--wg-active-border);
+.tpw-table-toolbar button[aria-pressed='true'],
+.tpw-image-pop button[aria-pressed='true'],
+.tpw-fmt-toolbar .tpw-tb-menu .tpw-tb-choice[aria-checked='true'] {
+  background: var(--tpw-active-bg);
+  box-shadow: inset 0 0 0 1px var(--tpw-active-border);
 }
 
 /* Its own box cuts off what is drawn outside a button. */
-.wg-table-toolbar button:focus-visible {
-  outline: 2px solid var(--wg-focus);
+.tpw-table-toolbar button:focus-visible {
+  outline: 2px solid var(--tpw-focus);
   outline-offset: -2px;
 }
 
 /* An inset shadow tints the cell over any background it already has (a
    header row's, say) without changing its size. */
-.wg-dom table.wg-table td.wg-cell-selected {
-  box-shadow: inset 0 0 0 100vmax var(--wg-cell-selected);
+.tpw-dom table.tpw-table td.tpw-cell-selected {
+  box-shadow: inset 0 0 0 100vmax var(--tpw-cell-selected);
 }
 
 /* The browser's own selection under a cell selection is a run of text in
    document order, not the rectangle, so it is hidden. */
-.wg-dom.wg-cellsel ::selection {
+.tpw-dom.tpw-cellsel ::selection {
   background: transparent;
 }
 
-.wg-dom.wg-cellsel {
+.tpw-dom.tpw-cellsel {
   caret-color: transparent;
 }
 
-.wg-dom table.wg-table[data-header-row] > tbody > tr:first-child > td {
-  background-color: var(--wg-header-row-bg);
+.tpw-dom table.tpw-table[data-header-row] > tbody > tr:first-child > td {
+  background-color: var(--tpw-header-row-bg);
   font-weight: 600;
 }
 
-.wg-table-menu {
+.tpw-table-menu {
   position: fixed;
   z-index: 50;
   box-sizing: border-box;
@@ -769,20 +769,20 @@
   flex-direction: column;
   min-width: 180px;
   padding: 4px 0;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 6px;
-  box-shadow: 0 4px 16px var(--wg-shadow);
+  box-shadow: 0 4px 16px var(--tpw-shadow);
   font: 13px system-ui, sans-serif;
-  color: var(--wg-text);
+  color: var(--tpw-text);
   user-select: none;
 }
 
-.wg-table-menu[hidden] {
+.tpw-table-menu[hidden] {
   display: none;
 }
 
-.wg-table-menu button {
+.tpw-table-menu button {
   flex: none;
   font: inherit;
   color: inherit;
@@ -793,75 +793,75 @@
   cursor: pointer;
 }
 
-.wg-table-menu button:hover:not([aria-disabled='true']),
-.wg-table-menu button:focus-visible {
-  background: var(--wg-hover-bg);
+.tpw-table-menu button:hover:not([aria-disabled='true']),
+.tpw-table-menu button:focus-visible {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-table-menu button:focus-visible {
-  outline: 2px solid var(--wg-focus);
+.tpw-table-menu button:focus-visible {
+  outline: 2px solid var(--tpw-focus);
   outline-offset: -2px;
 }
 
-.wg-table-menu button[aria-disabled='true'] {
-  color: var(--wg-text-disabled);
+.tpw-table-menu button[aria-disabled='true'] {
+  color: var(--tpw-text-disabled);
   cursor: default;
 }
 
-.wg-table-menu form {
+.tpw-table-menu form {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 4px 14px;
 }
 
-.wg-table-menu input {
+.tpw-table-menu input {
   display: block;
   width: 100%;
   box-sizing: border-box;
   font: inherit;
 }
 
-.wg-table-menu button[aria-checked='true']::after {
+.tpw-table-menu button[aria-checked='true']::after {
   content: ' \2713';
   content: ' \2713' / '';
 }
 
-.wg-col-handle {
+.tpw-col-handle {
   position: absolute;
   z-index: 6;
   width: 9px;
   cursor: col-resize;
 }
 
-.wg-col-handle[hidden] {
+.tpw-col-handle[hidden] {
   display: none;
 }
 
-.wg-col-handle::after {
+.tpw-col-handle::after {
   content: '';
   position: absolute;
   top: 0;
   bottom: 0;
   left: 4px;
   width: 1px;
-  background: var(--wg-focus);
+  background: var(--tpw-focus);
   opacity: 0.6;
 }
 
-.wg-col-handle.wg-dragging::after {
+.tpw-col-handle.tpw-dragging::after {
   opacity: 1;
 }
 
 /* The handle a finger gets (table-resize.js): a knob at the foot of the table,
    with room around it to hit. */
-.wg-col-handle.wg-col-grip {
+.tpw-col-handle.tpw-col-grip {
   width: 40px;
   height: 40px;
   touch-action: none;
 }
 
-.wg-col-handle.wg-col-grip::after {
+.tpw-col-handle.tpw-col-grip::after {
   top: 3px;
   left: 9px;
   width: 22px;
@@ -874,34 +874,34 @@
 
 /* --- formatting: inline marks, links, block attributes ------------------ */
 
-.wg-dom a,
-.wg-dom .wg-link-inert {
-  color: var(--wg-link);
+.tpw-dom a,
+.tpw-dom .tpw-link-inert {
+  color: var(--tpw-link);
   text-decoration: underline;
 }
 
 /* A highlight is the author's colour and stays as it is, so on a dark page the
    text on it keeps the colours it has on a light one. */
-.wg-dom span[style*='background-color'] {
-  --wg-code-inline-bg: #eff1f3;
+.tpw-dom span[style*='background-color'] {
+  --tpw-code-inline-bg: #eff1f3;
   color: light-dark(currentcolor, #1f2328);
 }
 
-.wg-dom a span[style*='background-color'] {
+.tpw-dom a span[style*='background-color'] {
   color: light-dark(currentcolor, #1155cc);
 }
 
-.wg-dom sub,
-.wg-dom sup {
+.tpw-dom sub,
+.tpw-dom sup {
   line-height: 0;
 }
 
 /* --- notes ---------------------------------------------------------------- */
 
 /* A little room, so that two numbers side by side are not read as one. */
-.wg-dom .wg-noteref {
+.tpw-dom .tpw-noteref {
   padding-inline: 1px;
-  color: var(--wg-link);
+  color: var(--tpw-link);
   font-size: 0.72em;
   font-style: normal;
   font-weight: 400;
@@ -909,76 +909,76 @@
   cursor: pointer;
 }
 
-.wg-dom .wg-noteref:hover,
-.wg-dom .wg-noteref:focus-visible {
+.tpw-dom .tpw-noteref:hover,
+.tpw-dom .tpw-noteref:focus-visible {
   outline: 1px solid currentcolor;
   border-radius: 2px;
 }
 
-.wg-dom .wg-noteref-bare {
-  color: var(--wg-danger, #b3261e);
+.tpw-dom .tpw-noteref-bare {
+  color: var(--tpw-danger, #b3261e);
 }
 
-.wg-dom .wg-note {
+.tpw-dom .tpw-note {
   position: relative;
   font-size: 0.86em;
 }
 
-.wg-dom .wg-note:not(li) {
+.tpw-dom .tpw-note:not(li) {
   padding-inline-start: 2.4em;
 }
 
 /* A list item has its marker at its edge, so it stands in as far as the
    paragraphs of its note, and the number is out before the marker. */
-.wg-dom li.wg-note {
+.tpw-dom li.tpw-note {
   margin-inline-start: 2.4em;
 }
 
 /* Kept apart from the text by a line, as on a printed page. */
-.wg-dom .wg-note-first {
+.tpw-dom .tpw-note-first {
   margin-top: 2.2em;
 }
 
-.wg-dom .wg-note-first::after {
+.tpw-dom .tpw-note-first::after {
   content: '';
   position: absolute;
   inset-block-start: -1em;
   inset-inline-start: 0;
   width: min(33%, 200px);
-  border-top: 1px solid var(--wg-border);
+  border-top: 1px solid var(--tpw-border);
 }
 
-.wg-dom .wg-note[data-note-number]:not([data-kind='14'])::before {
+.tpw-dom .tpw-note[data-note-number]:not([data-kind='14'])::before {
   content: attr(data-note-number) '.';
   position: absolute;
   inset-inline-start: 0;
   width: 2em;
-  color: var(--wg-link);
+  color: var(--tpw-link);
   text-align: end;
   cursor: pointer;
 }
 
 /* Left of the room for the marker and of the margin above. */
-.wg-dom li.wg-note[data-note-number]:not([data-kind='14'])::before {
+.tpw-dom li.tpw-note[data-note-number]:not([data-kind='14'])::before {
   inset-inline-start: -4em;
 }
 
 /* A checklist item has its box in ::before and no marker. */
-.wg-dom li[data-kind='14'].wg-note[data-note-number]::marker {
+.tpw-dom li[data-kind='14'].tpw-note[data-note-number]::marker {
   content: attr(data-note-number) '.\2002';
-  color: var(--wg-link);
+  color: var(--tpw-link);
 }
 
-.wg-dom .wg-note-link {
+.tpw-dom .tpw-note-link {
   color: inherit;
   text-decoration: none;
 }
 
-.wg-dom .wg-note-struck {
+.tpw-dom .tpw-note-struck {
   opacity: 0.6;
 }
 
-.wg-note-pop {
+.tpw-note-pop {
   position: absolute;
   z-index: 30;
   box-sizing: border-box;
@@ -987,101 +987,101 @@
   max-height: 14em;
   overflow: hidden auto;
   padding: 6px 10px;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 8px;
-  box-shadow: 0 4px 16px var(--wg-shadow);
+  box-shadow: 0 4px 16px var(--tpw-shadow);
   font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.wg-note-pop[hidden] {
+.tpw-note-pop[hidden] {
   display: none;
 }
 
-.wg-note-pop > * {
+.tpw-note-pop > * {
   margin: 0 0 4px;
   font-size: inherit;
 }
 
 /* Paragraph indent; list items show their level by nesting instead. */
-.wg-dom :not(li)[data-indent='1'] { margin-inline-start: 2em; }
-.wg-dom :not(li)[data-indent='2'] { margin-inline-start: 4em; }
-.wg-dom :not(li)[data-indent='3'] { margin-inline-start: 6em; }
-.wg-dom :not(li)[data-indent='4'] { margin-inline-start: 8em; }
-.wg-dom :not(li)[data-indent='5'] { margin-inline-start: 10em; }
-.wg-dom :not(li)[data-indent='6'] { margin-inline-start: 12em; }
-.wg-dom :not(li)[data-indent='7'] { margin-inline-start: 14em; }
-.wg-dom :not(li)[data-indent='8'] { margin-inline-start: 16em; }
+.tpw-dom :not(li)[data-indent='1'] { margin-inline-start: 2em; }
+.tpw-dom :not(li)[data-indent='2'] { margin-inline-start: 4em; }
+.tpw-dom :not(li)[data-indent='3'] { margin-inline-start: 6em; }
+.tpw-dom :not(li)[data-indent='4'] { margin-inline-start: 8em; }
+.tpw-dom :not(li)[data-indent='5'] { margin-inline-start: 10em; }
+.tpw-dom :not(li)[data-indent='6'] { margin-inline-start: 12em; }
+.tpw-dom :not(li)[data-indent='7'] { margin-inline-start: 14em; }
+.tpw-dom :not(li)[data-indent='8'] { margin-inline-start: 16em; }
 
 /* The item that holds a deeper list draws no marker and takes no number. */
-.wg-dom li.wg-nest {
+.tpw-dom li.tpw-nest {
   display: block;
   margin: 0;
 }
 
-.wg-dom ul ul,
-.wg-dom ul ol,
-.wg-dom ol ul,
-.wg-dom ol ol {
+.tpw-dom ul ul,
+.tpw-dom ul ol,
+.tpw-dom ol ul,
+.tpw-dom ol ol {
   margin-bottom: 0;
 }
 
 /* Marker styles cycle per level, as in Docs. */
-.wg-dom ul[data-level='1'], .wg-dom ul[data-level='4'], .wg-dom ul[data-level='7'] { list-style-type: circle; }
-.wg-dom ul[data-level='2'], .wg-dom ul[data-level='5'], .wg-dom ul[data-level='8'] { list-style-type: square; }
-.wg-dom ol[data-level='1'], .wg-dom ol[data-level='4'], .wg-dom ol[data-level='7'] { list-style-type: lower-alpha; }
-.wg-dom ol[data-level='2'], .wg-dom ol[data-level='5'], .wg-dom ol[data-level='8'] { list-style-type: lower-roman; }
+.tpw-dom ul[data-level='1'], .tpw-dom ul[data-level='4'], .tpw-dom ul[data-level='7'] { list-style-type: circle; }
+.tpw-dom ul[data-level='2'], .tpw-dom ul[data-level='5'], .tpw-dom ul[data-level='8'] { list-style-type: square; }
+.tpw-dom ol[data-level='1'], .tpw-dom ol[data-level='4'], .tpw-dom ol[data-level='7'] { list-style-type: lower-alpha; }
+.tpw-dom ol[data-level='2'], .tpw-dom ol[data-level='5'], .tpw-dom ol[data-level='8'] { list-style-type: lower-roman; }
 
 /* A checklist item draws its box in its own left padding, so a press
    there lands on the item and the text keeps a plain DOM. */
-.wg-dom ul.wg-tasks {
+.tpw-dom ul.tpw-tasks {
   list-style: none;
   padding-inline-start: 0.3em;
 }
 
-.wg-dom ul.wg-tasks ul.wg-tasks {
+.tpw-dom ul.tpw-tasks ul.tpw-tasks {
   padding-inline-start: 1.6em;
 }
 
-.wg-dom li[data-kind='14'] {
+.tpw-dom li[data-kind='14'] {
   position: relative;
   padding-inline-start: 1.7em;
 }
 
-.wg-dom li[data-kind='14']::before {
+.tpw-dom li[data-kind='14']::before {
   content: '';
   position: absolute;
   inset-inline-start: 0.15em;
   top: 0.3em;
   width: 0.95em;
   height: 0.95em;
-  border: 1.5px solid var(--wg-text-subtle);
+  border: 1.5px solid var(--tpw-text-subtle);
   border-radius: 3px;
-  background: var(--wg-surface) center / 80% no-repeat;
+  background: var(--tpw-surface) center / 80% no-repeat;
   cursor: pointer;
   box-sizing: border-box;
 }
 
-.wg-dom li[data-kind='14'][data-checked='true']::before {
-  border-color: var(--wg-check);
-  background-color: var(--wg-check);
+.tpw-dom li[data-kind='14'][data-checked='true']::before {
+  border-color: var(--tpw-check);
+  background-color: var(--tpw-check);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.2 2.2 4.8-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
-.wg-dom li[data-kind='14'][data-checked='true'] {
-  color: var(--wg-text-subtle);
+.tpw-dom li[data-kind='14'][data-checked='true'] {
+  color: var(--tpw-text-subtle);
   text-decoration: line-through;
 }
 
 /* The language label sits on the first line of a code run. */
-.wg-dom pre[data-lang] {
+.tpw-dom pre[data-lang] {
   position: relative;
 }
 
-.wg-dom :not(pre) + pre[data-lang]::after,
-.wg-dom pre[data-lang]:first-child::after {
+.tpw-dom :not(pre) + pre[data-lang]::after,
+.tpw-dom pre[data-lang]:first-child::after {
   content: attr(data-lang);
   /* Not read out as part of the code. A browser that does not know this keeps
      the line above. */
@@ -1090,7 +1090,7 @@
   top: 4px;
   right: 8px;
   font: 11px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
-  color: var(--wg-text-subtle);
+  color: var(--tpw-text-subtle);
   text-transform: lowercase;
   pointer-events: none;
   user-select: none;
@@ -1100,14 +1100,14 @@
 
 /* In a narrow column the mode select goes to a line of its own, and what is
    beside the toolbar never gives up its width to it. */
-.wg-fmt-row > :not(.wg-fmt-toolbar) {
+.tpw-fmt-row > :not(.tpw-fmt-toolbar) {
   flex: none;
 }
 
 /* One row: groups never shrink or wrap, and the overflow menu takes the
    ones that do not fit. The basis of 0 and a small min-width let the row be
    narrower than its content, so the observer sees the real width. */
-.wg-fmt-toolbar {
+.tpw-fmt-toolbar {
   display: flex;
   flex: 1 1 0;
   /* The least it can be: the button of the overflow menu. */
@@ -1117,38 +1117,38 @@
   gap: 2px;
 }
 
-.wg-fmt-toolbar > * {
+.tpw-fmt-toolbar > * {
   flex: none;
 }
 
-.wg-tb-group {
+.tpw-tb-group {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: 2px;
 }
 
-.wg-tb-group + .wg-tb-group,
-.wg-tb-more {
+.tpw-tb-group + .tpw-tb-group,
+.tpw-tb-more {
   padding-inline-start: 7px;
-  border-inline-start: 1px solid var(--wg-border);
+  border-inline-start: 1px solid var(--tpw-border);
 }
 
-.wg-tb-more {
+.tpw-tb-more {
   position: relative;
   flex: none;
   margin-inline-start: auto;
 }
 
-.wg-tb-more[hidden],
-.wg-tb-more-menu[hidden] {
+.tpw-tb-more[hidden],
+.tpw-tb-more-menu[hidden] {
   display: none;
 }
 
 /* place.js puts the menus and palettes beside their buttons. They keep the
    width of what they hold, or the small box around the button squeezes it.
    They lie over the popovers of the text. */
-.wg-tb-more-menu {
+.tpw-tb-more-menu {
   position: absolute;
   z-index: 40;
   display: flex;
@@ -1159,18 +1159,18 @@
   flex-wrap: wrap;
   gap: 6px 14px;
   padding: 6px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--tpw-border);
   border-radius: 6px;
-  background: var(--wg-surface);
-  box-shadow: 0 6px 20px var(--wg-shadow);
+  background: var(--tpw-surface);
+  box-shadow: 0 6px 20px var(--tpw-shadow);
 }
 
-.wg-tb-more-menu .wg-tb-group + .wg-tb-group {
+.tpw-tb-more-menu .tpw-tb-group + .tpw-tb-group {
   padding-inline-start: 0;
   border-inline-start: 0;
 }
 
-.wg-fmt-toolbar button {
+.tpw-fmt-toolbar button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1181,51 +1181,51 @@
   background: transparent;
 }
 
-.wg-fmt-toolbar button:hover:not(:disabled) {
-  background: var(--wg-hover-bg);
+.tpw-fmt-toolbar button:hover:not(:disabled) {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-fmt-toolbar button[aria-pressed='true'] {
-  background: var(--wg-active-bg);
-  border-color: var(--wg-active-border);
+.tpw-fmt-toolbar button[aria-pressed='true'] {
+  background: var(--tpw-active-bg);
+  border-color: var(--tpw-active-border);
 }
 
-.wg-fmt-toolbar select {
+.tpw-fmt-toolbar select {
   height: 28px;
   min-width: 128px;
 }
 
-.wg-tb-sep {
+.tpw-tb-sep {
   width: 1px;
   height: 20px;
   margin: 0 4px;
-  background: var(--wg-border);
+  background: var(--tpw-border);
 }
 
-.wg-tb-picker {
+.tpw-tb-picker {
   position: relative;
   display: inline-flex;
 }
 
-.wg-tb-picker > button {
+.tpw-tb-picker > button {
   flex-direction: column;
   gap: 1px;
 }
 
-.wg-tb-glyph {
+.tpw-tb-glyph {
   font-weight: 600;
   line-height: 1;
 }
 
-.wg-tb-bar {
+.tpw-tb-bar {
   display: block;
   width: 16px;
   height: 3px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--tpw-border);
   border-radius: 1px;
 }
 
-.wg-tb-palette {
+.tpw-tb-palette {
   position: absolute;
   z-index: 40;
   display: grid;
@@ -1233,26 +1233,26 @@
   grid-template-columns: repeat(6, 22px);
   gap: 4px;
   padding: 8px;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 6px;
-  box-shadow: 0 4px 14px var(--wg-shadow);
+  box-shadow: 0 4px 14px var(--tpw-shadow);
 }
 
-.wg-tb-palette[hidden] {
+.tpw-tb-palette[hidden] {
   display: none;
 }
 
-.wg-fmt-toolbar .wg-tb-palette .wg-swatch {
+.tpw-fmt-toolbar .tpw-tb-palette .tpw-swatch {
   width: 22px;
   min-width: 0;
   height: 22px;
   padding: 0;
-  border: 1px solid var(--wg-swatch-border);
+  border: 1px solid var(--tpw-swatch-border);
   border-radius: 50%;
 }
 
-.wg-fmt-toolbar .wg-tb-palette .wg-swatch-none {
+.tpw-fmt-toolbar .tpw-tb-palette .tpw-swatch-none {
   grid-column: 1 / -1;
   height: 24px;
   justify-content: flex-start;
@@ -1260,14 +1260,14 @@
 }
 
 /* A plain list of choices, from an item added with a menu. */
-.wg-tb-palette.wg-tb-menu {
+.tpw-tb-palette.tpw-tb-menu {
   grid-template-columns: auto;
   gap: 0;
   min-width: 140px;
   padding: 4px;
 }
 
-.wg-fmt-toolbar .wg-tb-menu .wg-tb-choice {
+.tpw-fmt-toolbar .tpw-tb-menu .tpw-tb-choice {
   gap: 6px;
   justify-content: flex-start;
   padding: 4px 8px;
@@ -1276,83 +1276,83 @@
 
 /* --- link popover --------------------------------------------------------- */
 
-.wg-link-pop {
+.tpw-link-pop {
   position: absolute;
   z-index: 30;
   display: flex;
   width: max-content;
   max-width: min(420px, 100% - 8px);
   padding: 6px 8px;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 8px;
-  box-shadow: 0 4px 16px var(--wg-shadow);
+  box-shadow: 0 4px 16px var(--tpw-shadow);
   font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
-.wg-link-pop[hidden],
-.wg-link-pop [hidden] {
+.tpw-link-pop[hidden],
+.tpw-link-pop [hidden] {
   display: none;
 }
 
-.wg-link-form,
-.wg-link-chip {
+.tpw-link-form,
+.tpw-link-chip {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
 
-.wg-link-form input {
+.tpw-link-form input {
   font: inherit;
   width: 220px;
   min-width: 60px;
   padding: 4px 6px;
-  border: 1px solid var(--wg-field-border);
+  border: 1px solid var(--tpw-field-border);
   border-radius: 4px;
 }
 
-.wg-link-form input[aria-invalid='true'] {
-  border-color: var(--wg-danger);
-  outline-color: var(--wg-danger);
+.tpw-link-form input[aria-invalid='true'] {
+  border-color: var(--tpw-danger);
+  outline-color: var(--tpw-danger);
 }
 
-.wg-link-text {
+.tpw-link-text {
   width: 140px !important;
 }
 
-.wg-link-pop button {
+.tpw-link-pop button {
   font: inherit;
   padding: 3px 8px;
   border: 1px solid transparent;
   border-radius: 4px;
   background: transparent;
-  color: var(--wg-accent);
+  color: var(--tpw-accent);
   cursor: pointer;
 }
 
-.wg-link-pop button:hover {
-  background: var(--wg-hover-bg);
+.tpw-link-pop button:hover {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-link-open {
+.tpw-link-open {
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--wg-link);
+  color: var(--tpw-link);
 }
 
-.wg-link-open.wg-link-gone {
+.tpw-link-open.tpw-link-gone {
   max-width: 300px;
   color: inherit;
 }
 
-.wg-link-form:has(.wg-link-list:not([hidden])) {
+.tpw-link-form:has(.tpw-link-list:not([hidden])) {
   flex-wrap: wrap;
 }
 
-.wg-link-list {
+.tpw-link-list {
   flex: 0 0 100%;
   /* So that long headings do not make the box wider than its fields. */
   width: 0;
@@ -1361,9 +1361,9 @@
   overflow-y: auto;
 }
 
-.wg-link-list [role='option'] {
+.tpw-link-list [role='option'] {
   padding: 4px 6px;
-  padding-inline-start: calc(6px + 12px * var(--wg-depth, 0));
+  padding-inline-start: calc(6px + 12px * var(--tpw-depth, 0));
   overflow: hidden;
   border-radius: 4px;
   text-overflow: ellipsis;
@@ -1371,16 +1371,16 @@
   cursor: pointer;
 }
 
-.wg-link-list [role='option']:hover {
-  background: var(--wg-hover-bg);
+.tpw-link-list [role='option']:hover {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-link-list [role='option'][aria-selected='true'] {
-  background: var(--wg-active-bg);
+.tpw-link-list [role='option'][aria-selected='true'] {
+  background: var(--tpw-active-bg);
 }
 
 @media (forced-colors: active) {
-  .wg-link-list [role='option'][aria-selected='true'] {
+  .tpw-link-list [role='option'][aria-selected='true'] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
@@ -1388,7 +1388,7 @@
 
 /* --- special characters --------------------------------------------------- */
 
-.wg-symbols {
+.tpw-symbols {
   position: absolute;
   z-index: 30;
   display: flex;
@@ -1396,27 +1396,27 @@
   box-sizing: border-box;
   width: min(330px, 100% - 8px);
   padding: 8px;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 8px;
-  box-shadow: 0 4px 16px var(--wg-shadow);
-  color: var(--wg-text);
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+  color: var(--tpw-text);
   font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
-.wg-symbols[hidden],
-.wg-symbols [hidden] {
+.tpw-symbols[hidden],
+.tpw-symbols [hidden] {
   display: none;
 }
 
-.wg-symbols-search {
+.tpw-symbols-search {
   padding: 5px 7px;
-  border: 1px solid var(--wg-field-border);
+  border: 1px solid var(--tpw-field-border);
   border-radius: 4px;
   font: inherit;
 }
 
-.wg-symbols-grid {
+.tpw-symbols-grid {
   position: relative;
   max-height: 250px;
   min-height: 0;
@@ -1424,18 +1424,18 @@
   overflow-y: auto;
 }
 
-.wg-symbols-head {
+.tpw-symbols-head {
   padding: 6px 2px 2px;
-  color: var(--wg-text-muted);
+  color: var(--tpw-text-muted);
   font-size: 12px;
 }
 
-.wg-symbols-buttons {
+.tpw-symbols-buttons {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(32px, 1fr));
 }
 
-.wg-symbols-buttons button {
+.tpw-symbols-buttons button {
   min-height: 32px;
   padding: 0;
   border: 0;
@@ -1446,132 +1446,132 @@
   cursor: pointer;
 }
 
-.wg-symbols-buttons button:hover {
-  background: var(--wg-hover-bg);
+.tpw-symbols-buttons button:hover {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-symbols-buttons button:focus-visible {
-  outline: 2px solid var(--wg-focus);
+.tpw-symbols-buttons button:focus-visible {
+  outline: 2px solid var(--tpw-focus);
   outline-offset: -2px;
 }
 
-.wg-symbols-none {
+.tpw-symbols-none {
   margin: 8px 2px;
 }
 
-.wg-symbols-name {
+.tpw-symbols-name {
   min-height: 1.4em;
   padding: 6px 2px 0;
   overflow: hidden;
-  color: var(--wg-text-muted);
+  color: var(--tpw-text-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 @media (pointer: coarse) {
-  .wg-symbols-search,
-  .wg-symbols-buttons button {
+  .tpw-symbols-search,
+  .tpw-symbols-buttons button {
     min-height: 40px;
   }
 
-  .wg-symbols-buttons {
+  .tpw-symbols-buttons {
     grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
   }
 }
 
 @media print {
-  .wg-symbols {
+  .tpw-symbols {
     display: none;
   }
 }
 
 /* --- page setup ----------------------------------------------------------- */
 
-.wg-page-dialog {
+.tpw-page-dialog {
   box-sizing: border-box;
   width: min(560px, 100vw - 16px);
   max-height: calc(100dvh - 16px);
   margin: auto;
   padding: 0;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 8px;
-  box-shadow: 0 4px 16px var(--wg-shadow);
-  color: var(--wg-text);
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+  color: var(--tpw-text);
   font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
-.wg-page-dialog::backdrop {
+.tpw-page-dialog::backdrop {
   background: rgba(0, 0, 0, 0.3);
 }
 
-.wg-page-dialog form {
+.tpw-page-dialog form {
   display: flex;
   flex-direction: column;
   max-height: calc(100dvh - 18px);
 }
 
-.wg-page-dialog h2 {
+.tpw-page-dialog h2 {
   margin: 0;
   padding: 14px 16px 6px;
   font-size: 16px;
 }
 
-.wg-page-body,
-.wg-page-first {
+.tpw-page-body,
+.tpw-page-first {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-.wg-page-body {
+.tpw-page-body {
   min-height: 0;
   padding: 6px 16px 12px;
   overflow-y: auto;
 }
 
-.wg-page-dialog [hidden] {
+.tpw-page-dialog [hidden] {
   display: none;
 }
 
-.wg-page-dialog fieldset {
+.tpw-page-dialog fieldset {
   min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
 }
 
-.wg-page-dialog legend {
+.tpw-page-dialog legend {
   padding: 0 0 4px;
   font-weight: 600;
 }
 
-.wg-page-row {
+.tpw-page-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 12px;
 }
 
-.wg-page-row > * {
+.tpw-page-row > * {
   flex: 1 1 0;
 }
 
-.wg-page-row > .wg-page-field {
+.tpw-page-row > .tpw-page-field {
   min-width: 90px;
 }
 
-.wg-page-row > .wg-page-check {
+.tpw-page-row > .tpw-page-check {
   flex: none;
   padding-block: 6px;
 }
 
-.wg-page-field {
+.tpw-page-field {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.wg-page-sides {
+.tpw-page-sides {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 8px 12px;
@@ -1579,125 +1579,125 @@
 }
 
 @media (max-width: 480px) {
-  .wg-page-sides {
+  .tpw-page-sides {
     grid-template-columns: repeat(2, 1fr);
   }
 }
 
-.wg-page-field > span,
-.wg-page-hint {
-  color: var(--wg-text-muted);
+.tpw-page-field > span,
+.tpw-page-hint {
+  color: var(--tpw-text-muted);
 }
 
-.wg-page-body > .wg-page-row:first-child .wg-page-field > span {
+.tpw-page-body > .tpw-page-row:first-child .tpw-page-field > span {
   color: inherit;
   font-weight: 600;
 }
 
-.wg-page-input {
+.tpw-page-input {
   box-sizing: border-box;
   width: 100%;
   min-height: 30px;
   padding: 4px 6px;
-  border: 1px solid var(--wg-field-border);
+  border: 1px solid var(--tpw-field-border);
   border-radius: 4px;
-  background: var(--wg-surface);
+  background: var(--tpw-surface);
   color: inherit;
   font: inherit;
 }
 
-.wg-page-input.wg-page-number {
+.tpw-page-input.tpw-page-number {
   width: 90px;
 }
 
-.wg-page-input[aria-invalid='true'] {
-  border-color: var(--wg-danger);
-  outline-color: var(--wg-danger);
+.tpw-page-input[aria-invalid='true'] {
+  border-color: var(--tpw-danger);
+  outline-color: var(--tpw-danger);
 }
 
-.wg-page-check {
+.tpw-page-check {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.wg-page-hint {
+.tpw-page-hint {
   flex-basis: 100%;
   margin: 4px 0 0;
 }
 
-.wg-page-insert {
+.tpw-page-insert {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
-.wg-page-dialog button {
+.tpw-page-dialog button {
   min-height: 30px;
   padding: 3px 10px;
-  border: 1px solid var(--wg-border);
+  border: 1px solid var(--tpw-border);
   border-radius: 4px;
-  background: var(--wg-control-bg);
+  background: var(--tpw-control-bg);
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
 
-.wg-page-dialog button:hover {
-  background: var(--wg-hover-bg);
+.tpw-page-dialog button:hover {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-page-dialog button.wg-page-apply {
-  border-color: var(--wg-check);
-  background: var(--wg-check);
+.tpw-page-dialog button.tpw-page-apply {
+  border-color: var(--tpw-check);
+  background: var(--tpw-check);
   color: #fff;
 }
 
-.wg-page-error {
+.tpw-page-error {
   margin: 0;
   padding: 0 16px;
-  color: var(--wg-danger);
+  color: var(--tpw-danger);
 }
 
-.wg-page-ends {
+.tpw-page-ends {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
   padding: 10px 16px 14px;
-  border-top: 1px solid var(--wg-border);
+  border-top: 1px solid var(--tpw-border);
 }
 
 @media (pointer: coarse) {
-  .wg-page-dialog button,
-  .wg-page-input {
+  .tpw-page-dialog button,
+  .tpw-page-input {
     min-height: 40px;
   }
 }
 
 @media print {
-  .wg-page-dialog {
+  .tpw-page-dialog {
     display: none;
   }
 }
 
 /* --- outline -------------------------------------------------------------- */
 
-.wg-outline-dock {
+.tpw-outline-dock {
   position: sticky;
   z-index: 20;
   top: 0;
   height: 0;
 }
 
-.wg-outline-dock[hidden],
-.wg-outline [hidden] {
+.tpw-outline-dock[hidden],
+.tpw-outline [hidden] {
   display: none;
 }
 
-.wg-outline {
+.tpw-outline {
   /* Read by outline.js: whether it lies over the page. */
-  --wg-outline-over: 1;
+  --tpw-outline-over: 1;
   position: absolute;
   inset-inline-start: 0;
   box-sizing: border-box;
@@ -1705,29 +1705,29 @@
   flex-direction: column;
   width: min(280px, 85%);
   padding: 12px 8px;
-  background: var(--wg-surface);
-  border-inline-end: 1px solid var(--wg-border);
-  box-shadow: 0 4px 16px var(--wg-shadow);
-  color: var(--wg-text);
+  background: var(--tpw-surface);
+  border-inline-end: 1px solid var(--tpw-border);
+  box-shadow: 0 4px 16px var(--tpw-shadow);
+  color: var(--tpw-text);
   font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
 /* Beside the page, which keeps to the middle as long as there is room. */
-@container wg-scroller (min-width: 1000px) {
-  .wg-outline {
-    --wg-outline-over: 0;
+@container tpw-scroller (min-width: 1000px) {
+  .tpw-outline {
+    --tpw-outline-over: 0;
     width: 240px;
     background: transparent;
     border: 0;
     box-shadow: none;
   }
 
-  .wg-scroller.wg-has-outline > .wg-page {
+  .tpw-scroller.tpw-has-outline > .tpw-page {
     margin-inline-start: max(256px, (100cqw - 816px) / 2);
   }
 }
 
-.wg-outline-head {
+.tpw-outline-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1735,7 +1735,7 @@
   font-weight: 600;
 }
 
-.wg-outline-close {
+.tpw-outline-close {
   min-width: 28px;
   min-height: 28px;
   border: 0;
@@ -1747,25 +1747,25 @@
   cursor: pointer;
 }
 
-.wg-outline-close:hover {
-  background: var(--wg-hover-bg);
+.tpw-outline-close:hover {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-outline-empty {
+.tpw-outline-empty {
   margin: 4px 8px;
-  color: var(--wg-text-muted);
+  color: var(--tpw-text-muted);
 }
 
-.wg-outline-list {
+.tpw-outline-list {
   position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
 }
 
-.wg-outline-list [role='treeitem'] {
+.tpw-outline-list [role='treeitem'] {
   padding: 5px 8px;
-  padding-inline-start: calc(8px + 12px * var(--wg-depth, 0));
+  padding-inline-start: calc(8px + 12px * var(--tpw-depth, 0));
   overflow: hidden;
   border-inline-start: 3px solid transparent;
   border-radius: 4px;
@@ -1774,44 +1774,44 @@
   cursor: pointer;
 }
 
-.wg-outline-list [role='treeitem']:hover {
-  background: var(--wg-hover-bg);
+.tpw-outline-list [role='treeitem']:hover {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-outline-list [role='treeitem'][aria-current] {
-  background: var(--wg-active-bg);
-  border-inline-start-color: var(--wg-accent);
+.tpw-outline-list [role='treeitem'][aria-current] {
+  background: var(--tpw-active-bg);
+  border-inline-start-color: var(--tpw-accent);
   font-weight: 600;
 }
 
-.wg-outline :is(button, [role='treeitem']):focus-visible {
-  outline: 2px solid var(--wg-focus);
+.tpw-outline :is(button, [role='treeitem']):focus-visible {
+  outline: 2px solid var(--tpw-focus);
   outline-offset: -2px;
 }
 
 @media (forced-colors: active) {
-  .wg-outline-list [role='treeitem'] {
+  .tpw-outline-list [role='treeitem'] {
     border-inline-start-color: Canvas;
   }
 
-  .wg-outline-list [role='treeitem'][aria-current] {
+  .tpw-outline-list [role='treeitem'][aria-current] {
     border-inline-start-color: Highlight;
   }
 }
 
 @media print {
-  .wg-outline-dock {
+  .tpw-outline-dock {
     display: none;
   }
 
-  .wg-scroller.wg-has-outline > .wg-page {
+  .tpw-scroller.tpw-has-outline > .tpw-page {
     margin-inline-start: 0;
   }
 }
 
 /* --- images and dragging -------------------------------------------------- */
 
-.wg-image-pop {
+.tpw-image-pop {
   position: absolute;
   z-index: 30;
   display: flex;
@@ -1821,55 +1821,55 @@
   width: max-content;
   max-width: calc(100% - 8px);
   padding: 6px 8px;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 8px;
-  box-shadow: 0 4px 16px var(--wg-shadow);
+  box-shadow: 0 4px 16px var(--tpw-shadow);
   font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
-.wg-image-pop[hidden],
-.wg-image-pop [hidden],
-.wg-image-handle[hidden],
-.wg-drop-cursor[hidden] {
+.tpw-image-pop[hidden],
+.tpw-image-pop [hidden],
+.tpw-image-handle[hidden],
+.tpw-drop-cursor[hidden] {
   display: none;
 }
 
-.wg-image-pop input {
+.tpw-image-pop input {
   font: inherit;
   flex: 1 1 120px;
   width: 160px;
   min-width: 60px;
   padding: 4px 6px;
-  border: 1px solid var(--wg-field-border);
+  border: 1px solid var(--tpw-field-border);
   border-radius: 4px;
 }
 
-.wg-image-pop input[aria-invalid='true'] {
-  border-color: var(--wg-danger);
-  outline-color: var(--wg-danger);
+.tpw-image-pop input[aria-invalid='true'] {
+  border-color: var(--tpw-danger);
+  outline-color: var(--tpw-danger);
 }
 
-.wg-image-widths {
+.tpw-image-widths {
   display: flex;
 }
 
-.wg-image-pop button {
+.tpw-image-pop button {
   font: inherit;
   padding: 3px 7px;
   border: 1px solid transparent;
   border-radius: 4px;
   background: transparent;
-  color: var(--wg-accent);
+  color: var(--tpw-accent);
   white-space: nowrap;
   cursor: pointer;
 }
 
-.wg-image-pop button:hover {
-  background: var(--wg-hover-bg);
+.tpw-image-pop button:hover {
+  background: var(--tpw-hover-bg);
 }
 
-.wg-image-handle {
+.tpw-image-handle {
   position: absolute;
   z-index: 29;
   width: 12px;
@@ -1877,18 +1877,18 @@
   margin: -6px 0 0 -6px;
   border: 2px solid #fff;
   border-radius: 50%;
-  background: var(--wg-focus);
+  background: var(--tpw-focus);
   box-shadow: 0 0 2px rgba(0, 0, 0, 0.5);
   cursor: nwse-resize;
   touch-action: none;
 }
 
-.wg-image-handle-left {
+.tpw-image-handle-left {
   cursor: nesw-resize;
 }
 
 /* A placeholder for an image that is still being uploaded. */
-.wg-dom .wg-image-missing[data-wg-text*='](wg-upload:']::before {
+.tpw-dom .tpw-image-missing[data-tpw-text*='](tpw-upload:']::before {
   content: '';
   display: inline-block;
   width: 12px;
@@ -1898,142 +1898,142 @@
   border-right-color: transparent;
   border-radius: 50%;
   vertical-align: -2px;
-  animation: wg-upload-turn 1s linear infinite;
+  animation: tpw-upload-turn 1s linear infinite;
 }
 
-@keyframes wg-upload-turn {
+@keyframes tpw-upload-turn {
   to {
     transform: rotate(360deg);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .wg-dom .wg-image-missing[data-wg-text*='](wg-upload:']::before {
+  .tpw-dom .tpw-image-missing[data-tpw-text*='](tpw-upload:']::before {
     animation: none;
   }
 }
 
-.wg-drop-cursor {
+.tpw-drop-cursor {
   position: fixed;
   z-index: 31;
   width: 2px;
   margin-left: -1px;
-  background: var(--wg-focus);
+  background: var(--tpw-focus);
   pointer-events: none;
 }
 
-.wg-drop-cursor.wg-drop-block {
+.tpw-drop-cursor.tpw-drop-block {
   height: 2px;
   margin: -1px 0 0;
 }
 
 @media print {
-  .wg-image-pop,
-  .wg-image-handle,
-  .wg-drop-cursor {
+  .tpw-image-pop,
+  .tpw-image-handle,
+  .tpw-drop-cursor {
     display: none;
   }
 }
 
-.wg-fmt-toolbar select[data-cmd='font'] {
+.tpw-fmt-toolbar select[data-cmd='font'] {
   min-width: 112px;
   max-width: 132px;
 }
 
-.wg-fmt-toolbar select[data-cmd='size'] {
+.tpw-fmt-toolbar select[data-cmd='size'] {
   min-width: 58px;
 }
 
 /* A menu that opens under a button (popup-menu.js). */
-.wg-popup-menu {
+.tpw-popup-menu {
   position: fixed;
   z-index: 50;
   box-sizing: border-box;
   width: max-content;
   min-width: 180px;
   padding: 4px;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 6px;
-  box-shadow: 0 6px 18px var(--wg-shadow);
+  box-shadow: 0 6px 18px var(--tpw-shadow);
 }
 
 /* It takes the focus only when nothing in it can. */
-.wg-popup-menu:focus {
+.tpw-popup-menu:focus {
   outline: none;
 }
 
-.wg-popup-menu[hidden] {
+.tpw-popup-menu[hidden] {
   display: none;
 }
 
-.wg-popup-menu button {
+.tpw-popup-menu button {
   display: block;
   width: 100%;
   padding: 6px 10px;
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--wg-text);
+  color: var(--tpw-text);
   font: 13px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif;
   text-align: left;
   cursor: pointer;
 }
 
-.wg-popup-menu button:hover,
-.wg-popup-menu button:focus-visible {
-  background: var(--wg-active-bg);
+.tpw-popup-menu button:hover,
+.tpw-popup-menu button:focus-visible {
+  background: var(--tpw-active-bg);
 }
 
-.wg-popup-menu button:focus-visible {
-  outline: 2px solid var(--wg-focus);
+.tpw-popup-menu button:focus-visible {
+  outline: 2px solid var(--tpw-focus);
   outline-offset: -2px;
 }
 
-.wg-popup-menu button:disabled {
+.tpw-popup-menu button:disabled {
   opacity: 0.4;
   cursor: default;
 }
 
-.wg-popup-sep {
+.tpw-popup-sep {
   height: 1px;
   margin: 4px 2px;
-  background: var(--wg-border);
+  background: var(--tpw-border);
 }
 
 /* The page row stays one line: the stats shrink first, then the page links
    scroll, and the buttons keep their size. */
-.wg-toolbar.wg-app-row {
+.tpw-toolbar.tpw-app-row {
   flex-wrap: nowrap;
 }
 
-.wg-app-row > button,
-.wg-app-row > .badge {
+.tpw-app-row > button,
+.tpw-app-row > .badge {
   flex-shrink: 0;
 }
 
-.wg-app-row .wg-nav {
+.tpw-app-row .tpw-nav {
   min-width: 0;
   overflow-x: auto;
 }
 
-.wg-app-row .wg-nav a {
+.tpw-app-row .tpw-nav a {
   white-space: nowrap;
 }
 
 /* Below 760px the page row swaps its links for a select and its buttons for
    an overflow menu (app-row.js), so it never needs horizontal scrolling and
    the mode select always has its place. */
-.wg-nav-select,
-.wg-overflow {
+.tpw-nav-select,
+.tpw-overflow {
   display: none;
 }
 
-.wg-overflow {
+.tpw-overflow {
   position: relative;
 }
 
-.wg-overflow-menu {
+.tpw-overflow-menu {
   position: absolute;
   right: 0;
   top: calc(100% + 4px);
@@ -2042,17 +2042,17 @@
   flex-direction: column;
   min-width: 180px;
   padding: 4px 0;
-  background: var(--wg-surface);
-  border: 1px solid var(--wg-border);
+  background: var(--tpw-surface);
+  border: 1px solid var(--tpw-border);
   border-radius: 6px;
-  box-shadow: 0 4px 16px var(--wg-shadow);
+  box-shadow: 0 4px 16px var(--tpw-shadow);
 }
 
-.wg-overflow-menu[hidden] {
+.tpw-overflow-menu[hidden] {
   display: none;
 }
 
-.wg-toolbar .wg-overflow-menu button {
+.tpw-toolbar .tpw-overflow-menu button {
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -2060,41 +2060,41 @@
   padding: 7px 14px;
 }
 
-.wg-toolbar .wg-overflow-menu button[aria-disabled='true'] {
-  color: var(--wg-text-disabled);
+.tpw-toolbar .tpw-overflow-menu button[aria-disabled='true'] {
+  color: var(--tpw-text-disabled);
   cursor: default;
 }
 
-.wg-toolbar .wg-overflow-menu button:hover,
-.wg-toolbar .wg-overflow-menu button:focus-visible {
-  background: var(--wg-hover-bg);
+.tpw-toolbar .tpw-overflow-menu button:hover,
+.tpw-toolbar .tpw-overflow-menu button:focus-visible {
+  background: var(--tpw-hover-bg);
 }
 
 @media (max-width: 759.98px) {
-  .wg-toolbar.wg-app-row {
+  .tpw-toolbar.tpw-app-row {
     gap: 4px;
   }
 
-  .wg-app-row > .wg-nav,
-  .wg-app-row > .stats,
-  .wg-app-row > button {
+  .tpw-app-row > .tpw-nav,
+  .tpw-app-row > .stats,
+  .tpw-app-row > button {
     display: none;
   }
 
-  .wg-app-row > .wg-nav-select {
+  .tpw-app-row > .tpw-nav-select {
     display: block;
     min-width: 0;
     flex: 0 1 auto;
   }
 
-  .wg-app-row > .wg-overflow {
+  .tpw-app-row > .tpw-overflow {
     display: block;
     flex: 0 0 auto;
   }
 }
 
 @media (max-width: 479.98px) {
-  .wg-app-row > .badge {
+  .tpw-app-row > .badge {
     display: none;
   }
 }
@@ -2104,48 +2104,48 @@
 /* Room for a finger on each control. Only where that is what the user mostly has,
    as a mouse is better served by more of the page. */
 @media (pointer: coarse) {
-  .wg-toolbar button,
-  .wg-toolbar select,
-  .wg-fmt-toolbar button,
-  .wg-fmt-toolbar select,
-  .wg-table-toolbar button,
-  .wg-table-menu button,
-  .wg-table-menu input,
-  .wg-popup-menu button,
-  .wg-link-pop :is(button, input, a),
-  .wg-image-pop :is(button, input) {
+  .tpw-toolbar button,
+  .tpw-toolbar select,
+  .tpw-fmt-toolbar button,
+  .tpw-fmt-toolbar select,
+  .tpw-table-toolbar button,
+  .tpw-table-menu button,
+  .tpw-table-menu input,
+  .tpw-popup-menu button,
+  .tpw-link-pop :is(button, input, a),
+  .tpw-image-pop :is(button, input) {
     min-height: 40px;
   }
 
-  .wg-link-open {
+  .tpw-link-open {
     align-content: center;
   }
 
-  .wg-tb-palette {
+  .tpw-tb-palette {
     grid-template-columns: repeat(6, 40px);
   }
 
-  .wg-fmt-toolbar .wg-tb-palette .wg-swatch:not(.wg-swatch-none) {
+  .tpw-fmt-toolbar .tpw-tb-palette .tpw-swatch:not(.tpw-swatch-none) {
     width: 40px;
     height: 40px;
   }
 
   /* The margin that holds the table bar grows with it. */
-  .wg-dom table.wg-table {
+  .tpw-dom table.tpw-table {
     margin-top: 54px;
   }
 
-  .wg-table-toolbar button {
+  .tpw-table-toolbar button {
     min-width: 40px;
     padding: 2px 9px;
   }
 
-  .wg-image-widths {
+  .tpw-image-widths {
     flex-wrap: wrap;
   }
 
   /* Not down over the controls below the picture. */
-  .wg-image-handle::after {
+  .tpw-image-handle::after {
     content: '';
     position: absolute;
     inset: -28px -16px -6px;
@@ -2154,7 +2154,7 @@
 
 /* Any narrower and none of the buttons would fit beside Undo and Redo. */
 @media (pointer: coarse) and (min-width: 351px) {
-  .wg-fmt-toolbar button {
+  .tpw-fmt-toolbar button {
     min-width: 36px;
   }
 }
@@ -2166,44 +2166,44 @@
 @media (forced-colors: active) {
   :root,
   :host {
-    --wg-find-bg: Mark;
-    --wg-find-text: MarkText;
-    --wg-find-current: Highlight;
-    --wg-find-current-text: HighlightText;
+    --tpw-find-bg: Mark;
+    --tpw-find-text: MarkText;
+    --tpw-find-current: Highlight;
+    --tpw-find-current-text: HighlightText;
     /* Some systems have one colour for both. */
-    --wg-find-current-line: underline 2px;
+    --tpw-find-current-line: underline 2px;
   }
 
-  :is(.wg-toolbar, .wg-fmt-toolbar, .wg-table-toolbar, .wg-image-pop, .wg-find) button:is(.active, [aria-pressed='true']),
-  .wg-fmt-toolbar .wg-tb-palette button[aria-checked='true'],
-  .wg-dom li[data-kind='14'][data-checked='true']::before {
+  :is(.tpw-toolbar, .tpw-fmt-toolbar, .tpw-table-toolbar, .tpw-image-pop, .tpw-find) button:is(.active, [aria-pressed='true']),
+  .tpw-fmt-toolbar .tpw-tb-palette button[aria-checked='true'],
+  .tpw-dom li[data-kind='14'][data-checked='true']::before {
     forced-color-adjust: none;
     background-color: Highlight;
     border-color: Highlight;
     color: HighlightText;
   }
 
-  .wg-fmt-toolbar .wg-swatch,
-  .wg-tb-bar {
+  .tpw-fmt-toolbar .tpw-swatch,
+  .tpw-tb-bar {
     forced-color-adjust: none;
   }
 
-  .wg-fmt-toolbar .wg-tb-palette .wg-swatch[aria-checked='true'] {
+  .tpw-fmt-toolbar .tpw-tb-palette .tpw-swatch[aria-checked='true'] {
     outline: 3px solid Highlight;
   }
 
-  .wg-fmt-toolbar .wg-tb-palette .wg-swatch:focus-visible {
+  .tpw-fmt-toolbar .tpw-tb-palette .tpw-swatch:focus-visible {
     outline: 3px solid CanvasText;
   }
 
-  .wg-dom table.wg-table td.wg-cell-selected {
+  .tpw-dom table.tpw-table td.tpw-cell-selected {
     background-color: Highlight;
     color: HighlightText;
     forced-color-adjust: none;
   }
 
-  .wg-drop-cursor,
-  .wg-col-handle::after {
+  .tpw-drop-cursor,
+  .tpw-col-handle::after {
     background: Highlight;
   }
 }

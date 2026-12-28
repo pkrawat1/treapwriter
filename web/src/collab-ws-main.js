@@ -1,5 +1,5 @@
 // Page wiring for collab-ws.html: one EditorView per tab, synced through
-// wordgard-server over WebSocket (web/src/ws-transport.js). Open the page in
+// treapwriter-server over WebSocket (web/src/ws-transport.js). Open the page in
 // two tabs to see edits and carets travel. Query options:
 //   ?doc=<id>     document id (default "demo")
 //   ?name=<name>  display name
@@ -22,10 +22,10 @@ const wsUrl = params.get('ws') || `${location.protocol === 'https:' ? 'wss' : 'w
 function tabAuthor() {
   const fromQuery = Number(params.get('author'));
   if (Number.isInteger(fromQuery) && fromQuery > 0 && fromQuery < 65536) return fromQuery;
-  const kept = Number(sessionStorage.getItem('wg-ws-author'));
+  const kept = Number(sessionStorage.getItem('tpw-ws-author'));
   if (Number.isInteger(kept) && kept >= 4) return kept;
   const id = 4 + Math.floor(Math.random() * 60000);
-  sessionStorage.setItem('wg-ws-author', String(id));
+  sessionStorage.setItem('tpw-ws-author', String(id));
   return id;
 }
 
@@ -38,12 +38,12 @@ function log(text) {
 }
 
 async function main() {
-  const { WgEditor, name: backendName } = await loadBackend();
+  const { TpwEditor, name: backendName } = await loadBackend();
   $('backend-badge').textContent = `backend: ${backendName}`;
   $('backend-badge').classList.add(backendName);
   $('doc-id').textContent = docId;
   if (backendName !== 'wasm') {
-    // The server speaks wordgard-core's step format; the JS mock's steps differ.
+    // The server speaks treapwriter-core's step format; the JS mock's steps differ.
     $('ws-status').textContent = 'needs the wasm build (./scripts/build-wasm.sh)';
     return;
   }
@@ -56,7 +56,7 @@ async function main() {
   chip.textContent = name;
   chip.style.background = colorWithAlpha(color, 0.85);
 
-  const editor = new WgEditor();
+  const editor = new TpwEditor();
   let view = null;
   let carets = null;
 
@@ -101,7 +101,7 @@ async function main() {
     view.use(markdownInputRules);
     view.use(blockInputRules);
     carets = attachRemoteCarets(view, () => transport.remotePresence());
-    window.wgView = view;
+    window.tpwView = view;
   }
 
   const copies = new KeptCopies({
@@ -149,8 +149,8 @@ async function main() {
   guardUnload(() => transport.hasUnsent() || copies.hasUnsaved());
 
   // Exposed for the e2e test and for poking at from the console.
-  window.wgTransport = transport;
-  window.wgEditor = editor;
+  window.tpwTransport = transport;
+  window.tpwEditor = editor;
 
   $('offline-btn').addEventListener('click', () => {
     const off = !transport.offline;

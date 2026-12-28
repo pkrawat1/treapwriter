@@ -5,7 +5,7 @@
 // tested via its pure findMatches() function. No browser/DOM APIs used here.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { matchRule, markdownInputRules } from '../src/plugins/markdown-input-rules.js';
 import { matchBlockRule, blockInputRules } from '../src/plugins/block-input-rules.js';
 import { findMatches, searchHighlight } from '../src/plugins/search-highlight.js';
@@ -96,7 +96,7 @@ describe('markdown-input-rules: matchRule (pure regex application)', () => {
 
 describe('markdown-input-rules: apply() mutates a fake view (DOM-free)', () => {
   test('bold rule unwraps the delimiters and applies the bold mark to the inner text', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('say **hi** now', 1);
     const view = fakeView(ed);
     const hit = matchRule('say **hi**', 0);
@@ -110,7 +110,7 @@ describe('markdown-input-rules: apply() mutates a fake view (DOM-free)', () => {
   });
 
   test('one undo reverts the whole rule: delimiters back, mark gone', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('say **hi** now', 1);
     const hit = matchRule('say **hi**', 0);
     const boldRule = markdownInputRules.inputRules.find((r) => r.regex === hit.rule.regex);
@@ -121,7 +121,7 @@ describe('markdown-input-rules: apply() mutates a fake view (DOM-free)', () => {
   });
 
   test('code rule unwraps backticks and applies the code mark', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('`hey`', 2);
     const view = fakeView(ed, 2);
     const hit = matchRule('`hey`', 0);
@@ -174,7 +174,7 @@ describe('block-input-rules: matchBlockRule (pure regex application)', () => {
 
 describe('block-input-rules: apply() mutates a fake view (DOM-free)', () => {
   test('"# " at line start converts the line to H1 and removes the prefix', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('# hello', 1);
     const view = fakeView(ed);
     const hit = matchBlockRule('# ', 0);
@@ -193,7 +193,7 @@ describe('block-input-rules: apply() mutates a fake view (DOM-free)', () => {
       ['- ', 9],
       ['1. ', 10],
     ]) {
-      const ed = new WgEditor();
+      const ed = new TpwEditor();
       ed.load(`${prefix}item`, 1);
       const view = fakeView(ed);
       const hit = matchBlockRule(prefix, 0);
@@ -205,7 +205,7 @@ describe('block-input-rules: apply() mutates a fake view (DOM-free)', () => {
   });
 
   test('only the matched prefix is removed; the rest of the line is untouched', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('- buy milk\nsecond line', 1);
     const view = fakeView(ed);
     const hit = matchBlockRule('- ', 0);
@@ -217,7 +217,7 @@ describe('block-input-rules: apply() mutates a fake view (DOM-free)', () => {
   });
 
   test('the prefix delete and the kind change share one undo group', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('# hello', 1);
     const log = [];
     for (const m of ['beginUndoGroup', 'endUndoGroup', 'applyEdit', 'setBlockKind']) {
@@ -234,7 +234,7 @@ describe('block-input-rules: apply() mutates a fake view (DOM-free)', () => {
   });
 
   test('apply() is a no-op (leaves the typed prefix as plain text) when the backend lacks setBlockKind', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('# hello', 1);
     const noBlocksEditor = { ...ed, setBlockKind: undefined }; // capability check must short-circuit before touching applyEdit
     const view = fakeView(noBlocksEditor);
@@ -263,11 +263,11 @@ describe('search-highlight: findMatches (pure, case-insensitive)', () => {
     assert.deepEqual(findMatches('anything here', 'zzz'), []);
   });
 
-  test('plugin decorate() wraps findMatches for a line, returning wg-search-match classes', () => {
+  test('plugin decorate() wraps findMatches for a line, returning tpw-search-match classes', () => {
     const plugin = searchHighlight();
     plugin.setQuery('lo');
     assert.deepEqual(plugin.decorate(0, { text: 'hello world' }), [
-      { from: 3, to: 5, cls: 'wg-search-match' },
+      { from: 3, to: 5, cls: 'tpw-search-match' },
     ]);
     plugin.setQuery('');
     assert.deepEqual(plugin.decorate(0, { text: 'hello world' }), []);

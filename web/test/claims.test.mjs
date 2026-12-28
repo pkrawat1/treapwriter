@@ -6,7 +6,7 @@
 // an actual entry dump of the mock (see task report), not guessed.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { TABLE } from '../src/canvas/layout.js';
 import { searchHighlight } from '../src/plugins/search-highlight.js';
 import { match as realTableMatch } from '../src/plugins/table-widget.js';
@@ -138,7 +138,7 @@ function spy(plugin) {
 // 11:PARAGRAPH-dup/3 12:PARAGRAPH/0/"y" — blockCount 13, table subtree is the
 // 11 consecutive entries [1, 12).
 function buildTableDoc() {
-  const ed = new WgEditor();
+  const ed = new TpwEditor();
   ed.load('x\n', 1);
   ed.insertTable(ed.len(), 2, 2, 1, 0);
   ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -151,7 +151,7 @@ function consecutive(base, count) {
 
 describe('claims: resolveClaims', () => {
   test('1. no plugins, and plugins with no widgets object, resolve to nothing', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nb', 1);
 
     const empty = resolveClaims({ editor: ed, first: 0, last: 2, plugins: [], docRev: 0 });
@@ -168,7 +168,7 @@ describe('claims: resolveClaims', () => {
   });
 
   test('2. spanOne claims the one entry whose text is WIDGET', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET\nb', 1);
     const { starts, covered, windowFirst } = resolveClaims({
       editor: ed,
@@ -183,7 +183,7 @@ describe('claims: resolveClaims', () => {
   });
 
   test('3. first-registered plugin wins when two plugins both match', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\nWIDGET\nb', 1);
     const pluginA = spanOnePlugin('pluginA');
     const pluginB = spanOnePlugin('pluginB');
@@ -230,7 +230,7 @@ describe('claims: resolveClaims', () => {
   });
 
   test('6. backward windowing: first landing on a depth-2 CELL walks back to the TABLE start', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.insertTable(0, 2, 2, 1, 0); // table sits at the very start of the doc
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
     assert.equal(ed.blocks(2, 3)[0].depth, 2, 'sanity: idx 2 is a depth-2 CELL');
@@ -248,7 +248,7 @@ describe('claims: resolveClaims', () => {
   });
 
   test('7. a claim demanding more than the cap is declined and the resolver terminates', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load(Array.from({ length: 10 }, (_, i) => `p${i}`).join('\n'), 1);
     assert.equal(ed.blockCount(), 10);
     const cap = 5;
@@ -265,7 +265,7 @@ describe('claims: resolveClaims', () => {
   });
 
   test('8. claims never overlap: spanOne is never offered indices already covered by an earlier table claim', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -289,7 +289,7 @@ describe('claims: resolveClaims', () => {
   });
 
   test('9. an oversized "need more" sentinel does not pre-decline a claim that resolves small once more entries are fetched', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     // 'LATE' at entry 0, plus 19 plain paragraphs so lateBloomerPlugin has
     // somewhere to fetch into and only ever engages at index 0.
     ed.load(['LATE', ...Array.from({ length: 19 }, (_, i) => `p${i}`)].join('\n'), 1);
@@ -311,7 +311,7 @@ describe('claims: resolveClaims', () => {
   });
 
   test('10. a plugin that never settles is declined with fetch work bounded by cap, not document size', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     // 'NEVER' at entry 0, plus 199 plain paragraphs — big enough that an
     // O(document) regression here would be unmistakable (200 vs. a bound
     // well under 100).
@@ -370,7 +370,7 @@ describe('claims: resolveClaims', () => {
   // the end of `entries` there too, so `incomplete` is true, but the document
   // has nothing more to fetch and the measured span is exact.
   test('17. the REAL table plugin: a table at the very end of the document is still claimed', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     const plugins = [{ name: 'table', widgets: { match: realTableMatch } }];
@@ -393,7 +393,7 @@ describe('claims: resolveClaims', () => {
   // the real-world trigger was a >=1024-entry table whose chunked (64-entry)
   // extension fetches happened to land the same way.
   test('18. an `incomplete` claim whose span lands exactly on cap is declined, not accepted truncated', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load(['INCOMPLETE', ...Array.from({ length: 10 }, (_, i) => `p${i}`)].join('\n'), 1);
     const cap = 4;
     assert.ok(ed.blockCount() > cap, 'sanity: more document exists past the window below');
@@ -428,7 +428,7 @@ describe('claims: resolveClaims', () => {
   // there (no more entries past the window) -- the decline must NOT fire,
   // same exception test 17 pins for the real plugin.
   test('19. [supplementary] an `incomplete` claim landing exactly on cap IS accepted when the document also ends there', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('INCOMPLETE', 1); // a single block -- blockCount() === 1
     const cap = 1;
     assert.equal(ed.blockCount(), cap, 'sanity: the document ends exactly at the window/cap boundary too');

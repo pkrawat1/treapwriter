@@ -24,7 +24,7 @@ import { wordPages } from '../src/export/docx-setup.js';
 
 const keysOf = (changes, was = defaults()) => Object.fromEntries(changedKeys(was, changed(was, changes)));
 const fake = (pageSetup, page) => ({ pageSetup: () => pageSetup, page: () => page });
-const K = (name) => `x-wg-page-${name}`;
+const K = (name) => `x-tpw-page-${name}`;
 
 describe('the values of a page setup', () => {
   test('come back as they were set', () => {
@@ -33,7 +33,7 @@ describe('the values of a page setup', () => {
       differentFirst: true, firstHeader: { left: 'First' }, firstNumber: 0,
     };
     const keys = keysOf(changes);
-    assert.deepEqual(Object.keys(keys).map((k) => k.slice(10)).sort(), ['first', 'fm', 'hl', 'hl1', 'hr', 'margins', 'size', 'start', 'turn']);
+    assert.deepEqual(Object.keys(keys).map((k) => k.slice(11)).sort(), ['first', 'fm', 'hl', 'hl1', 'hr', 'margins', 'size', 'start', 'turn']);
     const got = told(setupOf(fake(keys)));
     assert.deepEqual([got.paper, got.landscape, got.margins, got.firstNumber], ['Legal', true, { top: 20, right: 18, bottom: 20, left: 30 }, 0]);
     assert.deepEqual([got.header, got.firstHeader.left], [{ left: 'A', center: '', right: '{page}' }, 'First']);
@@ -99,10 +99,10 @@ describe('the rules for paper', () => {
   });
 });
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   describe(`[${name}] the page setup of a document`, () => {
     const viewOf = (text) => {
-      const editor = new WgEditor();
+      const editor = new TpwEditor();
       editor.load(text, 0);
       const index = new ModelIndex(editor);
       const ctx = { editor, index, author: 1, time: 0, now: () => 0 };
@@ -162,7 +162,7 @@ for (const { name, WgEditor } of backends) {
       const { editor, index } = view;
       const ir = rangeToClipIR(index, 0, editor.len());
       const out = [editor.blocks(0, 2), editor.blockAttrs(0), ir, irToClipboardHtml(ir), irToMarkdown(documentIR(index)), documentIR(index)];
-      for (const o of out) assert.doesNotMatch(JSON.stringify(o), /wg-page|Secret/);
+      for (const o of out) assert.doesNotMatch(JSON.stringify(o), /tpw-page|Secret/);
     });
 
     test('a page that is pasted cannot bring one', () => {
@@ -173,7 +173,7 @@ for (const { name, WgEditor } of backends) {
     test('is saved, and goes when another document is opened', () => {
       const view = viewOf('One');
       view.set({ paper: 'Letter' });
-      const other = new WgEditor();
+      const other = new TpwEditor();
       other.fromJSON(view.editor.toJSON());
       assert.deepEqual(other.pageSetup(), { [K('size')]: 'Letter' });
       assert.ok(importIR(view, importTextToIR('a.txt', 'plain'), { replace: true }));

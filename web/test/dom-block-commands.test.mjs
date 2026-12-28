@@ -13,8 +13,8 @@ import { tabIndent } from '../src/dom/tab-indent.js';
 const EMOJI = '\u{1F600}';
 
 // `lines` are [kind, text, attrs].
-function setup(WgEditor, lines) {
-  const editor = new WgEditor();
+function setup(TpwEditor, lines) {
+  const editor = new TpwEditor();
   editor.load(lines.map((l) => l[1]).join('\n'), 0);
   const index = new ModelIndex(editor);
   const ctx = { editor, index, author: 1, now: () => 0 };
@@ -67,11 +67,11 @@ function undoable(s, fn) {
   return res;
 }
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   const wasm = name === 'wasm';
 
   test(`${name}: Enter at the start of a table between two tables makes a line there`, () => {
-    const s = setup(WgEditor, [[2, 'top', { align: 'center' }], [0, 'end']]);
+    const s = setup(TpwEditor, [[2, 'top', { align: 'center' }], [0, 'end']]);
     addTable(s, 0, ['c', 'd']);
     addTable(s, 0, [`a${EMOJI}`, 'b']);
     assert.deepEqual(s.texts(), ['top', `|a${EMOJI}`, '|b', '|c', '|d', 'end']);
@@ -95,7 +95,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a paragraph beside a table is plain, whatever is next to it`, () => {
-    const s = setup(WgEditor, [[TASK, 'top', { checked: 'true', indent: '2' }], [CODE, 'end']]);
+    const s = setup(TpwEditor, [[TASK, 'top', { checked: 'true', indent: '2' }], [CODE, 'end']]);
     addTable(s, 0, ['a', 'b']);
     let sel = undoable(s, () => insertParagraphBeside(s.ctx, s.editor.tableAt(s.at(1)), false));
     assert.deepEqual(sel, { anchor: s.at(1), head: s.at(1) });
@@ -107,7 +107,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a paragraph below a table that ends the document`, () => {
-    const s = setup(WgEditor, [[0, 'top'], [0, 'end']]);
+    const s = setup(TpwEditor, [[0, 'top'], [0, 'end']]);
     addTable(s, 0, ['a', EMOJI]);
     dropLine(s, 3);
     assert.deepEqual(s.texts(), ['top', '|a', `|${EMOJI}`]);
@@ -117,7 +117,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: a block the selection only touches is left alone`, () => {
-    const make = () => setup(WgEditor, [[TASK, `one${EMOJI}`, { checked: 'true' }], [TASK, 'two', { checked: 'true' }]]);
+    const make = () => setup(TpwEditor, [[TASK, `one${EMOJI}`, { checked: 'true' }], [TASK, 'two', { checked: 'true' }]]);
     const two = [TASK, 'two', { checked: 'true' }];
     let s = make();
     setKind(s.ctx, s.at(0), s.at(1), 1);
@@ -136,7 +136,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: every block of a whole range counts, its empty last one too`, () => {
-    const s = setup(WgEditor, [[0, 'one'], [0, ''], [CODE, 'x']]);
+    const s = setup(TpwEditor, [[0, 'one'], [0, ''], [CODE, 'x']]);
     setBlockAttrIn({ ...s.ctx, whole: true }, s.at(0), s.at(1), 'align', 'right');
     assert.deepEqual(s.blocks().map((b) => b[2].align), ['right', 'right', undefined]);
     tabIndent(s.ctx, s.at(0), s.at(2, 1), 1);
@@ -144,7 +144,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: several ranges toggle one way, as one undo step`, () => {
-    const s = setup(WgEditor, [[BULLET, 'a'], [0, 'between'], [0, 'c']]);
+    const s = setup(TpwEditor, [[BULLET, 'a'], [0, 'between'], [0, 'c']]);
     const ranges = [0, 2].map((n) => ({ from: s.at(n), to: s.end(n), whole: true }));
     assert.deepEqual(ranges.map((r) => allOfKind(s.ctx, r.from, r.to, BULLET)), [true, false]);
     undoable(s, () => overRanges(s.ctx, ranges, (ctx, from, to) => setBlockAttrIn(ctx, from, to, 'align', 'center')));
@@ -153,7 +153,7 @@ for (const { name, WgEditor } of backends) {
 
   test(`${name}: a list item moves with the items nested under it`, () => {
     const items = (...levels) => levels.map((n, i) => [i % 2 ? ORDERED : BULLET, `i${i}`, n ? { indent: String(n) } : {}]);
-    let s = setup(WgEditor, [...items(0, 0, 1, 2, 0, 1), [0, 'p']]);
+    let s = setup(TpwEditor, [...items(0, 0, 1, 2, 0, 1), [0, 'p']]);
     undoable(s, () => changeIndent(s.ctx, s.at(1), s.at(1), 1, true));
     assert.deepEqual(s.levels(), [0, 1, 2, 3, 0, 1, 0]);
     changeIndent(s.ctx, s.at(1), s.at(1), -1, true);
@@ -162,21 +162,21 @@ for (const { name, WgEditor } of backends) {
     changeIndent(s.ctx, s.at(1), s.at(2, 1), 1, true);
     assert.deepEqual(s.levels(), [0, 1, 2, 3, 0, 1, 0], 'also what is nested under the first of two');
     // The deepest item stops the whole group.
-    s = setup(WgEditor, items(6, 7));
+    s = setup(TpwEditor, items(6, 7));
     changeIndent(s.ctx, s.at(0), s.at(0), 1);
     changeIndent(s.ctx, s.at(0), s.at(0), 1);
     assert.deepEqual(s.levels(), [7, 8]);
     // Backspace and Enter lift an item the same way.
-    s = setup(WgEditor, items(0, 1, 2, 3));
+    s = setup(TpwEditor, items(0, 1, 2, 3));
     undoable(s, () => deleteBackward(s.ctx, s.at(1)));
     assert.deepEqual(s.levels(), [0, 0, 1, 2]);
-    s = setup(WgEditor, [[BULLET, 'a'], [BULLET, '', { indent: '1' }], [BULLET, 'c', { indent: '2' }], [0, 'p', { indent: '3' }]]);
+    s = setup(TpwEditor, [[BULLET, 'a'], [BULLET, '', { indent: '1' }], [BULLET, 'c', { indent: '2' }], [0, 'p', { indent: '3' }]]);
     splitBlock(s.ctx, s.at(1), s.at(1));
     assert.deepEqual(s.levels(), [0, 0, 1, 3], 'a paragraph is not nested under an item');
   });
 
   test(`${name}: Backspace takes the indent off before joining`, () => {
-    const s = setup(WgEditor, [[0, 'top'], [0, `p${EMOJI}`, { indent: '2' }]]);
+    const s = setup(TpwEditor, [[0, 'top'], [0, `p${EMOJI}`, { indent: '2' }]]);
     undoable(s, () => deleteBackward(s.ctx, s.at(1)));
     assert.deepEqual(s.levels(), [0, 1]);
     deleteBackward(s.ctx, s.at(1));
@@ -186,7 +186,7 @@ for (const { name, WgEditor } of backends) {
   });
 
   test(`${name}: leaving a checked item with Backspace drops its state`, () => {
-    const s = setup(WgEditor, [[TASK, 'done', { checked: 'true' }]]);
+    const s = setup(TpwEditor, [[TASK, 'done', { checked: 'true' }]]);
     if (wasm) undoable(s, () => deleteBackward(s.ctx, s.at(0)));
     else deleteBackward(s.ctx, s.at(0));
     assert.deepEqual(s.blocks(), [[0, 'done', {}]]);
@@ -201,7 +201,7 @@ test('graphemeStops never splits a character', () => {
 const wasm = backends.find((b) => b.name === 'wasm');
 // The mock keeps a table on its first line where it is, and has no merges.
 test('wasm: Enter at the start of a table that opens the document makes a line above', { skip: !wasm }, () => {
-  const s = setup(wasm.WgEditor, [[0, 'top'], [0, 'end']]);
+  const s = setup(wasm.TpwEditor, [[0, 'top'], [0, 'end']]);
   addTable(s, 0, [`a${EMOJI}`, 'b']);
   dropLine(s, 0);
   s.editor.tableMergeCells(s.at(0), 0, 0, 0, 1, 1, 0);

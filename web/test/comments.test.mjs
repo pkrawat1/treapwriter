@@ -28,8 +28,8 @@ function valuesPerLeaf(editor) {
   });
 }
 
-function seeded(WgEditor, text = 'alpha beta gamma\ndelta epsilon') {
-  const e = new WgEditor();
+function seeded(TpwEditor, text = 'alpha beta gamma\ndelta epsilon') {
+  const e = new TpwEditor();
   e.load(text, 0);
   return e;
 }
@@ -255,10 +255,10 @@ describe('CommentStore', () => {
   });
 });
 
-for (const { name, WgEditor } of backends) {
+for (const { name, TpwEditor } of backends) {
   describe(`${name}: comment anchors`, () => {
     test('addAnchor marks the range, scanAnchors finds it with its quote', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       const [l0] = leaves(e);
       assert.ok(addAnchor(ctxOf(e), l0.start + 6, l0.start + 10, 'c1'));
       const a = scanAnchors(e).get('c1');
@@ -267,7 +267,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a range over two blocks is one core step and one undo', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       const [l0, l1] = leaves(e);
       assert.ok(addAnchor(ctxOf(e), l0.start + 6, l1.start + 5, 'c1'));
       const a = scanAnchors(e).get('c1');
@@ -278,7 +278,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('overlapping comments share runs as id lists and each removes cleanly', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       const [l0] = leaves(e);
       const ctx = ctxOf(e);
       addAnchor(ctx, l0.start, l0.start + 10, 'c1'); // "alpha beta"
@@ -297,7 +297,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a ninth comment goes on the words that have room, and nowhere when none have', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       const ctx = ctxOf(e);
       const at = leaves(e)[0].start;
       for (let i = 1; i <= 8; i++) addAnchor(ctx, at + 6, at + 10, `c${i}`);
@@ -312,7 +312,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a picture and a formula take a comment as a whole, and keep it when they change', () => {
-      const e = seeded(WgEditor, 'above\n![A dot](https://example.com/a.png =40)\n$$x^2$$\n![](https://example.com/b.png)\nbelow');
+      const e = seeded(TpwEditor, 'above\n![A dot](https://example.com/a.png =40)\n$$x^2$$\n![](https://example.com/b.png)\nbelow');
       const ctx = ctxOf(e);
       const [, dot, formula, bare] = leaves(e);
       assert.ok(dot.atom && formula.atom && bare.atom);
@@ -332,7 +332,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a comment on a picture or a formula goes with it when that is cut and pasted', () => {
-      const e = seeded(WgEditor, 'above\n![A dot](https://example.com/a.png)\n$$x^2$$\nbelow');
+      const e = seeded(TpwEditor, 'above\n![A dot](https://example.com/a.png)\n$$x^2$$\nbelow');
       const ctx = ctxOf(e);
       const [, dot, formula] = leaves(e);
       addAnchor(ctx, dot.start, dot.start + dot.len, 'c1');
@@ -352,7 +352,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a comment inside one table cell is found', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       e.insertTable(0, 2, 2, 1, 0);
       const at = leaves(e)[1].start;
       e.applyEdit(at, at, 'in a \u{1F600} cell', 1, 0);
@@ -361,7 +361,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('removing a comment that spans runs is one undo step', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       const [l0] = leaves(e);
       const ctx = ctxOf(e);
       addAnchor(ctx, l0.start + 6, l0.start + 10, 'c2');
@@ -376,7 +376,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('the anchor follows its text through edits before it and inside it', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       const [l0] = leaves(e);
       addAnchor(ctxOf(e), l0.start + 6, l0.start + 10, 'c1'); // beta
       e.applyEdit(l0.start, l0.start, '>>', 1, 2000, -1);
@@ -386,7 +386,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('typing at either edge stays outside the comment', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       const [l0] = leaves(e);
       addAnchor(ctxOf(e), l0.start + 6, l0.start + 10, 'c1');
       e.applyEdit(l0.start + 10, l0.start + 10, '!', 1, 2000, -1);
@@ -395,7 +395,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('deleting the commented text leaves no anchor and undo brings it back', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       const [l0] = leaves(e);
       addAnchor(ctxOf(e), l0.start + 6, l0.start + 10, 'c1');
       e.applyEdit(l0.start + 5, l0.start + 11, '', 1, 2000, -1);
@@ -415,8 +415,8 @@ for (const { name, WgEditor } of backends) {
       };
       const texts = ['', 'x', 'a\nb', '\u{1F680}', 'more text'];
       for (let round = 0; round < 25; round++) {
-        const e = seeded(WgEditor, 'alpha \u{1F600} beta gamma\ndelta epsilon\n\nzeta eta theta iota');
-        const peer = seeded(WgEditor, 'alpha \u{1F600} beta gamma\ndelta epsilon\n\nzeta eta theta iota');
+        const e = seeded(TpwEditor, 'alpha \u{1F600} beta gamma\ndelta epsilon\n\nzeta eta theta iota');
+        const peer = seeded(TpwEditor, 'alpha \u{1F600} beta gamma\ndelta epsilon\n\nzeta eta theta iota');
         const ctx = ctxOf(e);
         const index = new AnchorIndex(e, COMMENT_KEY, { ids: commentIds });
         index.update();
@@ -457,7 +457,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('an AnchorIndex reads only what an edit touched, and starts again after a load', () => {
-      const e = seeded(WgEditor, Array.from({ length: 3000 }, (_, i) => `line ${i}`).join('\n'));
+      const e = seeded(TpwEditor, Array.from({ length: 3000 }, (_, i) => `line ${i}`).join('\n'));
       const rows = leaves(e);
       addAnchor(ctxOf(e), rows[2000].start, rows[2000].start + 4, 'c1');
       const index = new AnchorIndex(e, COMMENT_KEY, { ids: commentIds, pacer: { due: () => false, reset() {} } });
@@ -480,7 +480,7 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('a long scan runs in slices, reads what was just edited first and says when it is done', async () => {
-      const e = seeded(WgEditor, Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n'));
+      const e = seeded(TpwEditor, Array.from({ length: 2000 }, (_, i) => `line ${i}`).join('\n'));
       const rows = leaves(e);
       const ctx = ctxOf(e);
       addAnchor(ctx, rows[1900].start, rows[1900].start + 4, 'far');
@@ -498,14 +498,14 @@ for (const { name, WgEditor } of backends) {
     });
 
     test('rewriteComments reports no change when nothing differs', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       const [l0] = leaves(e);
       assert.equal(rewriteComments(ctxOf(e), l0.start, l0.start + 5, (v) => v), false);
       assert.equal(removeAnchor(ctxOf(e), 'missing'), false);
     });
 
     test('copy drops the comment ids from the clipboard payloads', () => {
-      const e = seeded(WgEditor);
+      const e = seeded(TpwEditor);
       const [l0] = leaves(e);
       addAnchor(ctxOf(e), l0.start + 6, l0.start + 10, 'cSECRET');
       const ir = rangeToClipIR(new ModelIndex(e), l0.start, l0.start + 16);
@@ -556,10 +556,10 @@ describe('rendering', () => {
       kind: PARAGRAPH, attrs: {}, text: 'abcd', len: 4, start: 0, idx: 0, depth: 0, leaf: true,
       spans: [[2, 0, 0, null], [2, 0, 0, { comment: value }]],
     });
-    const spans = find(mk('c1 c2'), (n) => n.className === 'wg-comment');
+    const spans = find(mk('c1 c2'), (n) => n.className === 'tpw-comment');
     assert.equal(spans.length, 1);
     assert.equal(spans[0].dataset.comment, 'c1 c2');
-    assert.equal(find(mk('"><b>'), (n) => n.className === 'wg-comment').length, 0);
+    assert.equal(find(mk('"><b>'), (n) => n.className === 'tpw-comment').length, 0);
   });
 });
 

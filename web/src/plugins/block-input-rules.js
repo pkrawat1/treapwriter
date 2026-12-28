@@ -6,11 +6,11 @@
 // out as a pure, DOM-free function (matchBlockRule) so it is unit-testable
 // directly against a fake `view` — no EditorView/DOM required, only
 // `{ editor, refresh(), setCaret(), notifyChange(), authorId() }`, which the
-// real WgEditor mock already satisfies for `.editor`.
+// real TpwEditor mock already satisfies for `.editor`.
 import { withUndoGroup } from '../undo-group.js';
 import { numberingBefore } from '../dom/list-numbers.js';
 
-// Block kinds (u8) — frozen contract, mirrors crates/wordgard-core/src/block.rs.
+// Block kinds (u8) — frozen contract, mirrors crates/treapwriter-core/src/block.rs.
 // Duplicated (not imported from mock-editor.js) for the same backend-agnostic
 // reason view.js duplicates the Marks bitflags: this plugin must work
 // whichever backend (mock or real wasm) is active.

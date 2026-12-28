@@ -17,7 +17,7 @@
 // does (see view.js) — not a reimplementation of that logic.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor, BLOCK_KINDS } from '../src/mock-editor.js';
+import { TpwEditor, BLOCK_KINDS } from '../src/mock-editor.js';
 import { computeIslandCharRange } from '../src/view.js';
 import { blockContentStart } from '../src/block-pos.js';
 import { tableModel } from '../src/plugins/table-model.js';
@@ -80,7 +80,7 @@ function realEntries(ed) {
 // and in the acting op calls (3) below, so undo-equality checks can tell
 // "acting author" apart from "original author" (the attribution assertion).
 function buildFilledMidDocTable() {
-  const ed = new WgEditor();
+  const ed = new TpwEditor();
   ed.load('x\n', 1);
   ed.insertTable(ed.len(), 2, 2, 1, 0);
   ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -128,7 +128,7 @@ describe('table-ops: insertRow', () => {
   });
 
   test('1b. insertRow at doc start: docHash() matches after one undo()', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.insertTable(0, 2, 2, 1, 0);
     ed.applyEdit(ed.lineStarts[0], ed.lineStarts[0], 'a', 7, 0);
     ed.applyEdit(ed.lineStarts[1], ed.lineStarts[1], 'b', 7, 0);
@@ -218,7 +218,7 @@ describe('table-ops: deleteRow', () => {
   });
 
   test('3b. deleteRow on a 1xN table is a no-op (doc unchanged) — use deleteTable instead', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 1, 3, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -262,7 +262,7 @@ describe('table-ops: deleteCol', () => {
   // extension beyond the brief's literal wording, documented in its source:
   // a 0-col table is equally degenerate).
   test('4b. deleteCol on an Nx1 table is a no-op (doc unchanged)', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 3, 1, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -320,7 +320,7 @@ describe('table-ops: deleteTable', () => {
 
 describe('table-ops: doc-start / doc-end edges (case 6)', () => {
   test('6a. deleteTable at doc start: surviving head block is repaired to PARAGRAPH, not left as a stale CELL/ROW/TABLE kind', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.insertTable(0, 2, 2, 1, 0); // table is entry 0 (doc-start island)
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
     const model = modelAt(ed, 0);
@@ -339,7 +339,7 @@ describe('table-ops: doc-start / doc-end edges (case 6)', () => {
   });
 
   test('6b. insertRow at doc end (table is the last structure, no trailing content) has the same invariants as case 1', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.lineStarts[1], ed.lineStarts[1], 'p', 7, 0);
@@ -368,7 +368,7 @@ describe('table-ops: doc-start / doc-end edges (case 6)', () => {
   });
 
   test('6c. deleteTable at doc end (table is the entire tail of the doc) merges back to just the preceding content', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('a\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0); // nothing after the table at all
     const model = modelAt(ed, 1);
@@ -457,7 +457,7 @@ describe('table-ops: mechanism (Task 6 review fix wave, HIGH-1)', () => {
   });
 
   test('multi-length refill: cells with differing text lengths survive insertRow, back-to-front, in the right places', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -483,7 +483,7 @@ describe('table-ops: mechanism (Task 6 review fix wave, HIGH-1)', () => {
   });
 
   test('multi-length refill: cells with differing text lengths survive deleteCol, back-to-front, in the right places', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('x\n', 1);
     ed.insertTable(ed.len(), 2, 2, 1, 0);
     ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);

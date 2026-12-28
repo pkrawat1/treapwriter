@@ -58,7 +58,7 @@ export class SymbolPicker {
   attach(view) {
     this.detach();
     this.view = view;
-    const undefine = view.highlights.define({ 'symbol-pending': 'background:var(--wg-comment-pending,rgba(26,86,219,.22))' }, { screen: true });
+    const undefine = view.highlights.define({ 'symbol-pending': 'background:var(--tpw-comment-pending,rgba(26,86,219,.22))' }, { screen: true });
     this._remove = view.use({
       name: 'symbols',
       readOnlyChanged: (v, on) => on && this.close(),
@@ -118,23 +118,23 @@ export class SymbolPicker {
       into.append(el);
       return el;
     };
-    this.el = make('div', 'wg-symbols', this.host, { contenteditable: 'false', role: 'dialog', 'aria-label': t('symbols.label') });
+    this.el = make('div', 'tpw-symbols', this.host, { contenteditable: 'false', role: 'dialog', 'aria-label': t('symbols.label') });
     this.el.hidden = true;
-    this.input = make('input', 'wg-symbols-search', this.el, {
+    this.input = make('input', 'tpw-symbols-search', this.el, {
       type: 'text', placeholder: t('symbols.search'), 'aria-label': t('symbols.search'), autocomplete: 'off', spellcheck: 'false',
     });
     // Firefox has Tab stop at what scrolls.
-    this.grid = make('div', 'wg-symbols-grid', this.el, { tabindex: '-1' });
-    this.none = make('p', 'wg-symbols-none', this.el);
+    this.grid = make('div', 'tpw-symbols-grid', this.el, { tabindex: '-1' });
+    this.none = make('p', 'tpw-symbols-none', this.el);
     this.none.textContent = t('symbols.none');
     // What the pointer or the keyboard is at. A screen reader has it from the
     // button.
-    this.name = make('div', 'wg-symbols-name', this.el, { 'aria-hidden': 'true' });
+    this.name = make('div', 'tpw-symbols-name', this.el, { 'aria-hidden': 'true' });
     this.items = new Map();
     this.groups = ['symbols.recent', ...GROUPS.map(([label]) => label)].map((label) => {
-      const el = make('div', 'wg-symbols-group', this.grid, { role: 'group', 'aria-label': t(label) });
-      make('div', 'wg-symbols-head', el, { 'aria-hidden': 'true' }).textContent = t(label);
-      return { el, buttons: make('div', 'wg-symbols-buttons', el) };
+      const el = make('div', 'tpw-symbols-group', this.grid, { role: 'group', 'aria-label': t(label) });
+      make('div', 'tpw-symbols-head', el, { 'aria-hidden': 'true' }).textContent = t(label);
+      return { el, buttons: make('div', 'tpw-symbols-buttons', el) };
     });
     this.made = new Map();
     GROUPS.forEach(([, names], k) => {
@@ -200,7 +200,7 @@ export class SymbolPicker {
   }
 
   _shown() {
-    return [...this.grid.querySelectorAll('button:not([hidden])')].filter((b) => !b.closest('.wg-symbols-group').hidden);
+    return [...this.grid.querySelectorAll('button:not([hidden])')].filter((b) => !b.closest('.tpw-symbols-group').hidden);
   }
 
   _show(item) {

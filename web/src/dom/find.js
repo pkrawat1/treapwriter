@@ -27,29 +27,29 @@ const NARROW_PX = 60;
 const MAX_PREFILL = 200;
 
 const STYLE = `
-.wg-find{position:fixed;top:60px;right:20px;z-index:60;display:flex;flex-direction:column;gap:6px;box-sizing:border-box;width:min(460px,calc(100vw - 40px));padding:6px;background:var(--wg-surface, #fff);border:1px solid var(--wg-border, #d0d7de);border-radius:6px;box-shadow:0 4px 14px var(--wg-shadow, rgba(0,0,0,.15));font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--wg-text, #1f2328)}
-.wg-find[hidden]{display:none}
-.wg-find-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
-.wg-find-nav{display:flex;align-items:center;gap:4px;margin-inline-start:auto}
-.wg-find-replace-row{padding-inline-start:24px}
-.wg-find-row[hidden]{display:none}
-.wg-find input{flex:1 1 100px;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--wg-field-border, #868e97);border-radius:4px}
-.wg-find input.invalid{border-color:var(--wg-danger, #cf222e);outline-color:var(--wg-danger, #cf222e)}
-.wg-find button{font:inherit;min-width:26px;padding:2px 6px;border:1px solid var(--wg-border, #d0d7de);border-radius:4px;background:var(--wg-control-bg, #f6f8fa);color:inherit;cursor:pointer}
-.wg-find button:disabled{opacity:.45;cursor:default}
-.wg-find button[aria-pressed=true]{background:var(--wg-active-bg, #dbe9ff);border-color:var(--wg-active-border, #5b8def)}
-.wg-find .wg-find-toggle{min-width:20px;padding:2px 3px;border-color:transparent;background:transparent}
-.wg-find-count{min-width:70px;text-align:end;unicode-bidi:plaintext;color:var(--wg-text-muted, #57606a);font-size:12px;white-space:nowrap}
-.wg-find-count.invalid{color:var(--wg-danger, #cf222e)}
-.wg-find-layer{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
-.wg-find-rect{position:absolute;background:var(--wg-find-rect, rgba(255,200,0,.5));border-radius:2px;mix-blend-mode:var(--wg-find-blend, multiply)}
-.wg-find-rect.current{background:var(--wg-find-rect-current, rgba(255,130,0,.65))}
-@media (pointer:coarse){.wg-find :is(input,button){min-height:40px}.wg-find button:not(.wg-find-toggle){min-width:40px}.wg-find .wg-find-toggle{min-width:32px}.wg-find-replace-row{padding-inline-start:0}}
+.tpw-find{position:fixed;top:60px;right:20px;z-index:60;display:flex;flex-direction:column;gap:6px;box-sizing:border-box;width:min(460px,calc(100vw - 40px));padding:6px;background:var(--tpw-surface, #fff);border:1px solid var(--tpw-border, #d0d7de);border-radius:6px;box-shadow:0 4px 14px var(--tpw-shadow, rgba(0,0,0,.15));font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--tpw-text, #1f2328)}
+.tpw-find[hidden]{display:none}
+.tpw-find-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.tpw-find-nav{display:flex;align-items:center;gap:4px;margin-inline-start:auto}
+.tpw-find-replace-row{padding-inline-start:24px}
+.tpw-find-row[hidden]{display:none}
+.tpw-find input{flex:1 1 100px;min-width:0;font:inherit;padding:3px 6px;border:1px solid var(--tpw-field-border, #868e97);border-radius:4px}
+.tpw-find input.invalid{border-color:var(--tpw-danger, #cf222e);outline-color:var(--tpw-danger, #cf222e)}
+.tpw-find button{font:inherit;min-width:26px;padding:2px 6px;border:1px solid var(--tpw-border, #d0d7de);border-radius:4px;background:var(--tpw-control-bg, #f6f8fa);color:inherit;cursor:pointer}
+.tpw-find button:disabled{opacity:.45;cursor:default}
+.tpw-find button[aria-pressed=true]{background:var(--tpw-active-bg, #dbe9ff);border-color:var(--tpw-active-border, #5b8def)}
+.tpw-find .tpw-find-toggle{min-width:20px;padding:2px 3px;border-color:transparent;background:transparent}
+.tpw-find-count{min-width:70px;text-align:end;unicode-bidi:plaintext;color:var(--tpw-text-muted, #57606a);font-size:12px;white-space:nowrap}
+.tpw-find-count.invalid{color:var(--tpw-danger, #cf222e)}
+.tpw-find-layer{position:absolute;inset:0;pointer-events:none;z-index:1;overflow:hidden}
+.tpw-find-rect{position:absolute;background:var(--tpw-find-rect, rgba(255,200,0,.5));border-radius:2px;mix-blend-mode:var(--tpw-find-blend, multiply)}
+.tpw-find-rect.current{background:var(--tpw-find-rect-current, rgba(255,130,0,.65))}
+@media (pointer:coarse){.tpw-find :is(input,button){min-height:40px}.tpw-find button:not(.tpw-find-toggle){min-width:40px}.tpw-find .tpw-find-toggle{min-width:32px}.tpw-find-replace-row{padding-inline-start:0}}
 `;
 
 const HIGHLIGHTS = {
-  find: 'background:var(--wg-find-bg,#ffe58a);color:var(--wg-find-text,inherit)',
-  'find-current': 'background:var(--wg-find-current,#ff9632);color:var(--wg-find-current-text,#000);text-decoration:var(--wg-find-current-line,none)',
+  find: 'background:var(--tpw-find-bg,#ffe58a);color:var(--tpw-find-text,inherit)',
+  'find-current': 'background:var(--tpw-find-current,#ff9632);color:var(--tpw-find-current-text,#000);text-decoration:var(--tpw-find-current-line,none)',
 };
 
 function button(doc, cls, text, title) {
@@ -111,52 +111,52 @@ export class FindBar {
   _build(container) {
     const d = this.doc;
     const el = d.createElement('div');
-    el.className = 'wg-find';
+    el.className = 'tpw-find';
     el.setAttribute('role', 'search');
     el.setAttribute('aria-label', t('find.label'));
     el.hidden = true;
     const row1 = d.createElement('div');
-    row1.className = 'wg-find-row';
-    this.toggleBtn = button(d, 'wg-find-toggle', '\u25b8', t('find.showReplace'));
+    row1.className = 'tpw-find-row';
+    this.toggleBtn = button(d, 'tpw-find-toggle', '\u25b8', t('find.showReplace'));
     this.toggleBtn.setAttribute('aria-expanded', 'false');
     this.input = d.createElement('input');
-    this.input.className = 'wg-find-input';
+    this.input.className = 'tpw-find-input';
     this.input.type = 'text';
     this.input.placeholder = t('find.find');
     this.input.setAttribute('aria-label', t('find.find'));
     this.input.spellcheck = false;
     this.input.autocomplete = 'off';
     const option = (key) => (isMac() ? t(key).replace(/ \(Alt\+.\)$/, '') : t(key));
-    this.caseBtn = button(d, 'wg-find-opt', 'Aa', option('find.matchCase'));
-    this.wordBtn = button(d, 'wg-find-opt', 'ab', option('find.wholeWord'));
-    this.regexBtn = button(d, 'wg-find-opt', '.*', option('find.regex'));
+    this.caseBtn = button(d, 'tpw-find-opt', 'Aa', option('find.matchCase'));
+    this.wordBtn = button(d, 'tpw-find-opt', 'ab', option('find.wholeWord'));
+    this.regexBtn = button(d, 'tpw-find-opt', '.*', option('find.regex'));
     for (const b of [this.caseBtn, this.wordBtn, this.regexBtn]) b.setAttribute('aria-pressed', 'false');
     this.countEl = d.createElement('span');
-    this.countEl.className = 'wg-find-count';
-    this.prevBtn = button(d, 'wg-find-prev', '\u25b2', t('find.previous'));
-    this.nextBtn = button(d, 'wg-find-next', '\u25bc', t('find.next'));
-    this.closeBtn = button(d, 'wg-find-close', '\u00d7', t('find.close'));
+    this.countEl.className = 'tpw-find-count';
+    this.prevBtn = button(d, 'tpw-find-prev', '\u25b2', t('find.previous'));
+    this.nextBtn = button(d, 'tpw-find-next', '\u25bc', t('find.next'));
+    this.closeBtn = button(d, 'tpw-find-close', '\u00d7', t('find.close'));
     // In a narrow window these go to the next line together.
     const nav = d.createElement('span');
-    nav.className = 'wg-find-nav';
+    nav.className = 'tpw-find-nav';
     nav.append(this.countEl, this.prevBtn, this.nextBtn, this.closeBtn);
     row1.append(this.toggleBtn, this.input, this.caseBtn, this.wordBtn, this.regexBtn, nav);
     const row2 = d.createElement('div');
-    row2.className = 'wg-find-row wg-find-replace-row';
+    row2.className = 'tpw-find-row tpw-find-replace-row';
     row2.hidden = true;
     this.replaceRow = row2;
     row2.addEventListener('focusout', (e) => {
       if (this.view?.readOnly && !row2.contains(e.relatedTarget)) this.setReplaceVisible(false);
     });
     this.replaceInput = d.createElement('input');
-    this.replaceInput.className = 'wg-find-replace';
+    this.replaceInput.className = 'tpw-find-replace';
     this.replaceInput.type = 'text';
     this.replaceInput.placeholder = t('find.replaceWith');
     this.replaceInput.setAttribute('aria-label', t('find.replaceWith'));
     this.replaceInput.spellcheck = false;
     this.replaceInput.autocomplete = 'off';
-    this.replaceBtn = button(d, 'wg-find-replace-one', t('find.replace'), t('find.replaceTitle'));
-    this.replaceAllBtn = button(d, 'wg-find-replace-all', t('find.replaceAll'), t('find.replaceAllTitle'));
+    this.replaceBtn = button(d, 'tpw-find-replace-one', t('find.replace'), t('find.replaceTitle'));
+    this.replaceAllBtn = button(d, 'tpw-find-replace-all', t('find.replaceAll'), t('find.replaceAllTitle'));
     row2.append(this.replaceInput, this.replaceBtn, this.replaceAllBtn);
     el.append(row1, row2);
     container.append(el);
@@ -334,7 +334,7 @@ export class FindBar {
   open({ replace } = {}) {
     if (!this.view) return;
     if (this.view.readOnly) replace = undefined;
-    ensureStyle(treeOf(this.el), 'wg-find-style', STYLE);
+    ensureStyle(treeOf(this.el), 'tpw-find-style', STYLE);
     const wasOpen = this.isOpen;
     this.isOpen = true;
     this.el.hidden = false;
@@ -754,7 +754,7 @@ export class FindBar {
     if (!this._layer || this._layer.parentElement !== page) {
       this._layer?.remove();
       this._layer = this.doc.createElement('div');
-      this._layer.className = 'wg-find-layer';
+      this._layer.className = 'tpw-find-layer';
       this._layer.setAttribute('aria-hidden', 'true');
       page.append(this._layer);
       // A table that scrolls sideways moves its matches under their boxes.
@@ -769,7 +769,7 @@ export class FindBar {
         const r = clipToTable(range.commonAncestorContainer, whole);
         if (!r) continue;
         const d = this.doc.createElement('div');
-        d.className = isCurrent ? 'wg-find-rect current' : 'wg-find-rect';
+        d.className = isCurrent ? 'tpw-find-rect current' : 'tpw-find-rect';
         d.style.cssText = `left:${r.left - base.left}px;top:${r.top - base.top}px;width:${r.width}px;height:${r.height}px`;
         frag.append(d);
       }

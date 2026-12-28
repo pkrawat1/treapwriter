@@ -29,7 +29,7 @@ const NAME = /^[a-zA-Z][\w-]*$/;
 // of its own. The count is kept on the page too: a page can hold two copies
 // of this module.
 function nextViewId() {
-  const key = Symbol.for('wordgard.viewCount');
+  const key = Symbol.for('treapwriter.viewCount');
   globalThis[key] = (globalThis[key] ?? 0) + 1;
   return globalThis[key];
 }
@@ -52,7 +52,7 @@ export class Highlights {
   }
 
   nameOf(name) {
-    return `wg-${this.id}-${name}`;
+    return `tpw-${this.id}-${name}`;
   }
 
   // Adds the look of some names and returns a function that takes it away.

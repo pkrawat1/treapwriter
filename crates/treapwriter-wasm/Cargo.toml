@@ -1,0 +1,18 @@
+[package]
+name = "treapwriter-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WASM bindings for treapwriter."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+treapwriter-core = { path = "../treapwriter-core" }
+wasm-bindgen = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde-wasm-bindgen = "0.6"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"

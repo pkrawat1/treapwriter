@@ -194,7 +194,7 @@ function lineXml(kind, line, width, says) {
 // holds for every section, but each keeps the way its sheets lie, and where its
 // numbers start, unless that was set.
 export function withSetup(writer, { keys, setup, title = '', date = '' }) {
-  const has = (name) => Boolean(keys[`x-wg-page-${name}`]);
+  const has = (name) => Boolean(keys[`x-tpw-page-${name}`]);
   const says = { title: cleanText(title), date };
   writer.sections = writer.sections.map(({ props, refs }, n) => ({
     refs,

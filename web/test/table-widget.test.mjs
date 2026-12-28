@@ -5,7 +5,7 @@
 // Task 12." No DOM is touched anywhere in this file.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { TABLE, ROW, CELL } from '../src/canvas/layout.js';
 import { blockContentStart } from '../src/view.js';
 import { emptyCellInsertPos } from '../src/plugins/table-ops.js';
@@ -18,7 +18,7 @@ import { match, commitCellInput, nextCell } from '../src/plugins/table-widget.js
 // there), reused here so match()'s expected span is already ground-truthed
 // elsewhere rather than re-derived from this implementation's own output.
 function buildFilledTableDoc() {
-  const ed = new WgEditor();
+  const ed = new TpwEditor();
   ed.load('x\n', 1);
   ed.insertTable(ed.len(), 2, 2, 1, 0);
   ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);
@@ -42,7 +42,7 @@ function buildFilledTableDoc() {
 //   6 PARAGRAPH-dup/3 ""
 //   7 PARAGRAPH/0 "y"
 function buildMixedCellDoc() {
-  const ed = new WgEditor();
+  const ed = new TpwEditor();
   ed.load('x\n', 1);
   ed.insertTable(ed.len(), 1, 2, 1, 0);
   ed.applyEdit(ed.len(), ed.len(), '\ny', 1, 0);

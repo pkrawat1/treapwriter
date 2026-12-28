@@ -7,7 +7,7 @@
 // blocks right next to the edit re-estimate too.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { EditorView } from '../src/view.js';
 import { HeightMap } from '../src/canvas/heightmap.js';
 
@@ -47,7 +47,7 @@ function measureAll(view) {
 }
 
 function measuredView(text) {
-  const ed = new WgEditor();
+  const ed = new TpwEditor();
   ed.load(text, 1);
   const view = fakeViewFor(ed);
   for (let i = 0; i < ed.blockCount(); i++) view.heightMap.setMeasured(i, 40 + i);

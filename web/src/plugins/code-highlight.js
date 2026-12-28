@@ -11,7 +11,7 @@
 //
 // Backtick strings are one opaque span in v1: no `${...}` interpolation
 // parsing — the whole `...` (including any embedded expression syntax) is a
-// single wg-code-str token.
+// single tpw-code-str token.
 import { CODE } from '../canvas/layout.js';
 
 const KEYWORDS = new Set([
@@ -68,7 +68,7 @@ export function tokenizeCode(text) {
     // Line comment: the rest of the line.
     if (two === '//') {
       const to = lineEnd(text, i);
-      out.push({ from: i, to, cls: 'wg-code-com' });
+      out.push({ from: i, to, cls: 'tpw-code-com' });
       i = to;
       continue;
     }
@@ -78,7 +78,7 @@ export function tokenizeCode(text) {
     if (two === '/*') {
       const end = text.indexOf('*/', i + 2);
       const to = end === -1 ? n : end + 2;
-      out.push({ from: i, to, cls: 'wg-code-com' });
+      out.push({ from: i, to, cls: 'tpw-code-com' });
       i = to;
       continue;
     }
@@ -101,7 +101,7 @@ export function tokenizeCode(text) {
         j += 1;
       }
       const to = Math.min(j, stop); // dangling escape at EOL can push j past it
-      out.push({ from: i, to, cls: 'wg-code-str' });
+      out.push({ from: i, to, cls: 'tpw-code-str' });
       i = to;
       continue;
     }
@@ -119,7 +119,7 @@ export function tokenizeCode(text) {
           while (isDigit(text[j])) j++;
         }
       }
-      out.push({ from: i, to: j, cls: 'wg-code-num' });
+      out.push({ from: i, to: j, cls: 'tpw-code-num' });
       i = j;
       continue;
     }
@@ -133,7 +133,7 @@ export function tokenizeCode(text) {
       let j = i;
       while (isIdentChar(text[j])) j++;
       const word = text.slice(i, j);
-      if (KEYWORDS.has(word)) out.push({ from: i, to: j, cls: 'wg-code-kw' });
+      if (KEYWORDS.has(word)) out.push({ from: i, to: j, cls: 'tpw-code-kw' });
       i = j;
       continue;
     }
@@ -156,10 +156,10 @@ export function codeHighlight() {
     // Foreground colors only ({color}, no fill) — a CODE line's normal
     // background/selection painting shows through every token unchanged.
     register(view) {
-      view.registerDecorationStyle('wg-code-kw', { color: '#c678dd' });
-      view.registerDecorationStyle('wg-code-str', { color: '#98c379' });
-      view.registerDecorationStyle('wg-code-num', { color: '#d19a66' });
-      view.registerDecorationStyle('wg-code-com', { color: '#7f848e' });
+      view.registerDecorationStyle('tpw-code-kw', { color: '#c678dd' });
+      view.registerDecorationStyle('tpw-code-str', { color: '#98c379' });
+      view.registerDecorationStyle('tpw-code-num', { color: '#d19a66' });
+      view.registerDecorationStyle('tpw-code-com', { color: '#7f848e' });
     },
   };
 }

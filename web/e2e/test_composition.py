@@ -29,24 +29,24 @@ def ime_key(s, key='Process', **extra):
 
 
 def composing(ed):
-    return ed.js('!!wg.view.composing')
+    return ed.js('!!tpw.view.composing')
 
 
 def fresh(ed, *lines):
     """Replaces the document with plain paragraphs."""
     ed.open()
     ed.js("""(text) => {
-      wg.editor.load(text, 0);
-      wg.view.refresh();
-      wg.view.focus();
-      wg.view.setCaret(wg.view.index.firstLeaf().start);
+      tpw.editor.load(text, 0);
+      tpw.view.refresh();
+      tpw.view.focus();
+      tpw.view.setCaret(tpw.view.index.firstLeaf().start);
     }""", '\n'.join(lines))
     return ed
 
 
 def atom(ed, kind):
     return ed.js("""(kind) => {
-      const r = wg.view.leaves.find((r) => r.atom && r.atom.type === kind);
+      const r = tpw.view.leaves.find((r) => r.atom && r.atom.type === kind);
       return { start: r.start, len: r.len, text: r.text };
     }""", kind)
 
@@ -60,8 +60,8 @@ def ime_composition_commits_through_model(ed):
     s.send('Input.imeSetComposition', {'text': 'に', 'selectionStart': 1, 'selectionEnd': 1})
     s.send('Input.imeSetComposition', {'text': 'にほ', 'selectionStart': 2, 'selectionEnd': 2})
     mid = ed.js("""(() => ({
-      composing: !!wg.view.composing,
-      model: wg.view.leaves.find((r) => r.text.startsWith('Bullet')).text,
+      composing: !!tpw.view.composing,
+      model: tpw.view.leaves.find((r) => r.text.startsWith('Bullet')).text,
       dom: document.querySelector('#editor ul > li').textContent,
       same: window.__li === document.querySelector('#editor ul > li'),
     }))()""")
@@ -88,9 +88,9 @@ def composition_survives_remote_render(ed):
     ed.js("window.__li = document.querySelector('#editor ul > li')")
     s.send('Input.imeSetComposition', {'text': 'ka', 'selectionStart': 2, 'selectionEnd': 2})
     ed.js("""(() => {
-      const t = wg.view.leaves.find((r) => r.text.startsWith('Numbered'));
-      wg.editor.applyEdit(t.start, t.start, 'R ', 2, Date.now(), -1);
-      wg.view.refresh();
+      const t = tpw.view.leaves.find((r) => r.text.startsWith('Numbered'));
+      tpw.editor.applyEdit(t.start, t.start, 'R ', 2, Date.now(), -1);
+      tpw.view.refresh();
     })()""")
     same = ed.js("window.__li === document.querySelector('#editor ul > li')")
     assert same, 'the composing block element survives a refresh'
@@ -108,7 +108,7 @@ def foreign_text_mutation_is_read_back(ed):
       const t = document.querySelector('#editor ul > li').firstChild;
       t.data = t.data.replace('group', 'GROUP');
     })()""")
-    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.includes('GROUP'))", timeout=2000)
+    ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text.includes('GROUP'))", timeout=2000)
     eq(ed.leaf('Bullets')['text'], 'Bullets GROUP into one list')
     # The edit is undoable like any other.
     ed.press('Mod+z')
@@ -123,7 +123,7 @@ def a_foreign_change_elsewhere_does_not_format_the_next_typed_text(ed):
     ed.press('Mod+b')
     ed.caret('plain', None)
     ed.js("document.querySelector('#editor strong').firstChild.data = ''")
-    ed.page.wait_for_function("wg.view.leaves[0].text === 'a  word'", timeout=2000)
+    ed.page.wait_for_function("tpw.view.leaves[0].text === 'a  word'", timeout=2000)
     ed.type('x')
     eq(ed.js("document.querySelectorAll('#editor > p')[1].innerHTML"), 'plainx')
 
@@ -138,7 +138,7 @@ def foreign_markup_is_replaced_by_model(ed):
       b.textContent = 'Hi ';
       li.insertBefore(b, li.firstChild);
     })()""")
-    ed.page.wait_for_function("wg.view.leaves.some((r) => r.text.startsWith('Hi '))", timeout=2000)
+    ed.page.wait_for_function("tpw.view.leaves.some((r) => r.text.startsWith('Hi '))", timeout=2000)
     eq(ed.leaf('Hi ')['text'], 'Hi Bullets group into one list')
     eq(ed.js("document.querySelectorAll('#editor font').length"), 0)
 
@@ -238,7 +238,7 @@ def composition_over_selected_cells_replaces_the_anchor_cell(ed):
     ed.open()
     ed.caret('Name', None)
     ed.press('Shift+ArrowRight')
-    assert ed.js('wg.view.cells.active'), 'two cells are selected'
+    assert ed.js('tpw.view.cells.active'), 'two cells are selected'
     s = cdp(ed)
     comp(s, 'に')
     commit(s, '日')
@@ -309,7 +309,7 @@ def typing_through_a_composition_the_browser_dropped_keeps_its_order(ed):
     s = cdp(ed)
     comp(s, 'abc')
     ed.js("""(() => {
-      const el = wg.view.leaves.find((r) => r.text.startsWith('Type anywhere')).el;
+      const el = tpw.view.leaves.find((r) => r.text.startsWith('Type anywhere')).el;
       el.textContent = el.textContent;
     })()""")
     box = ed.js("(() => { const r = document.querySelector('#editor h2').getBoundingClientRect(); return [r.left + 20, r.top + 8]; })()")
@@ -346,8 +346,8 @@ def composition_ends_when_its_block_leaves_the_document(ed):
     comp(s, 'abc')
     # A script removes the composing element: nothing was committed, and
     # the model still has the block.
-    ed.js("wg.view.leaves.find((r) => r.text.startsWith('Type anywhere')).el.remove()")
-    ed.page.wait_for_function('!wg.view.composing', timeout=2000)
+    ed.js("tpw.view.leaves.find((r) => r.text.startsWith('Type anywhere')).el.remove()")
+    ed.page.wait_for_function('!tpw.view.composing', timeout=2000)
     eq(ed.texts()[-1], LAST)
     eq(ed.js("document.querySelector('#editor').lastElementChild.textContent"), LAST)
     # An edit that deletes the composing block (a peer's, say) takes the
@@ -356,10 +356,10 @@ def composition_ends_when_its_block_leaves_the_document(ed):
     comp(s, 'xyz')
     assert composing(ed)
     ed.js("""(() => {
-      const r = wg.view.leaves.find((r) => r.text.startsWith('Type anywhere'));
-      const sentinel = wg.view.index.model === 'newline' ? 0 : 1;
-      wg.editor.applyEdit(r.start - 1, r.start + r.len + sentinel, '', 2, Date.now(), -1);
-      wg.view.refresh();
+      const r = tpw.view.leaves.find((r) => r.text.startsWith('Type anywhere'));
+      const sentinel = tpw.view.index.model === 'newline' ? 0 : 1;
+      tpw.editor.applyEdit(r.start - 1, r.start + r.len + sentinel, '', 2, Date.now(), -1);
+      tpw.view.refresh();
     })()""")
     eq(composing(ed), False)
     eq(len(ed.texts()), n - 1)
@@ -381,7 +381,7 @@ def composition_beside_an_image_gets_its_own_paragraph(ed):
     i = texts.index(img['text'])
     eq(texts[i + 1], '日', 'the text went into a paragraph of its own after the image')
     eq(len(texts), n + 1)
-    eq(ed.js("document.querySelectorAll('#editor img.wg-image').length"), 1)
+    eq(ed.js("document.querySelectorAll('#editor img.tpw-image').length"), 1)
     eq(ed.sel()['head'], ed.leaf('日')['start'] + 1)
     eq(ed.dom_sel()['head'], ed.sel()['head'])
     # Before a formula the new paragraph goes above it.
@@ -393,13 +393,13 @@ def composition_beside_an_image_gets_its_own_paragraph(ed):
     j = texts.index(math['text'])
     eq(texts[j - 1], '本')
     eq(len(texts), n + 2)
-    eq(ed.js("document.querySelectorAll('#editor .wg-math').length"), 1)
+    eq(ed.js("document.querySelectorAll('#editor .tpw-math').length"), 1)
     eq(ed.sel()['head'], ed.leaf('本')['start'] + 1)
     # One undo per commit takes each paragraph away again.
     ed.press('Mod+z')
     ed.press('Mod+z')
     eq(len(ed.texts()), n)
-    eq(ed.js("document.querySelectorAll('#editor img.wg-image').length"), 1)
+    eq(ed.js("document.querySelectorAll('#editor img.tpw-image').length"), 1)
 
 
 @test
@@ -410,14 +410,14 @@ def composition_over_a_clicked_atom_replaces_it(ed):
         ed.open()
         before = ed.texts()
         i = before.index(atom(ed, kind)['text'])
-        ed.page.locator(f'[data-wg-atom={kind}]').click()
+        ed.page.locator(f'[data-tpw-atom={kind}]').click()
         s = cdp(ed)
         comp(s, 'に')
         commit(s, '日')
         ed.type('xy')
         eq(composing(ed), False)
         eq(ed.texts(), before[:i] + ['日xy'] + before[i + 1:])
-        eq(ed.js('wg.view.root.textContent').count('日xy'), 1)
+        eq(ed.js('tpw.view.root.textContent').count('日xy'), 1)
         for _ in range(3):
             if ed.texts() == before:
                 break
@@ -425,19 +425,19 @@ def composition_over_a_clicked_atom_replaces_it(ed):
         eq(ed.texts(), before)
         # Cancelled: only the selected atom is gone, and the caret is still
         # where it was.
-        ed.page.locator(f'[data-wg-atom={kind}]').click()
+        ed.page.locator(f'[data-tpw-atom={kind}]').click()
         comp(s, 'に')
         comp(s, '')
         ed.type('z')
         eq(ed.texts(), before[:i] + ['z'] + before[i + 1:])
-        eq(ed.js("wg.view.leaves.filter((r) => !r.atom && r.el.textContent !== r.text).map((r) => r.text)"), [])
+        eq(ed.js("tpw.view.leaves.filter((r) => !r.atom && r.el.textContent !== r.text).map((r) => r.text)"), [])
 
 
 @test
 def composition_at_a_caret_between_blocks_lands_where_typing_does(ed):
     """A click beside a table, or a script, can leave such a caret."""
     spots = ["""root.querySelector(':scope > table')""", """root.querySelector(':scope > table').nextSibling""",
-             """root.querySelector('[data-wg-atom=image]').closest('#editor > *')"""]
+             """root.querySelector('[data-tpw-atom=image]').closest('#editor > *')"""]
     between = 0
     for spot in spots:
         got = []
@@ -445,7 +445,7 @@ def composition_at_a_caret_between_blocks_lands_where_typing_does(ed):
             ed.open()
             ed.js(f"""(() => {{
               const root = document.getElementById('editor');
-              wg.view.focus();
+              tpw.view.focus();
               document.getSelection().collapse(root, [...root.childNodes].indexOf({spot}));
             }})()""")
             ed.page.wait_for_timeout(30)
@@ -465,7 +465,7 @@ def composition_at_a_caret_between_blocks_lands_where_typing_does(ed):
 def runs(ed, needle):
     """[text, marks, attrs] of each run of the block holding `needle`."""
     return ed.js("""(needle) => {
-      const r = wg.view.leaves.find((r) => r.text.includes(needle));
+      const r = tpw.view.leaves.find((r) => r.text.includes(needle));
       let at = 0;
       return r.spans.map(([n, , marks, attrs]) => [r.text.slice(at, at += n), marks, attrs ?? {}]);
     }""", needle)
@@ -535,16 +535,16 @@ def an_untracked_edit_mid_composition_leaves_it_running(ed):
         comp(s, 'ni')
         at = ed.leaf('Bullets' if where == 'elsewhere' else 'Type')['start']
         if where == 'attribute':
-            ed.js("(at) => wg.view.applyUntracked((e) => e.setBlockAttr(at, at, 'align', 'center', 0, Date.now()))", at)
+            ed.js("(at) => tpw.view.applyUntracked((e) => e.setBlockAttr(at, at, 'align', 'center', 0, Date.now()))", at)
         else:
-            ed.js("(at) => wg.view.applyUntracked((e) => e.applyEdit(at, at, 'HOST', 0, Date.now()))", at)
+            ed.js("(at) => tpw.view.applyUntracked((e) => e.applyEdit(at, at, 'HOST', 0, Date.now()))", at)
         eq(composing(ed), True, where)
         comp(s, 'nih')
         commit(s, '你好')
         eq(composing(ed), False)
         want = ('HOST' if where == 'same block' else '') + LAST + '你好'
         eq(ed.texts()[-1], want, where)
-        eq(ed.js("wg.view.leaves.at(-1).el.textContent"), want, where)
+        eq(ed.js("tpw.view.leaves.at(-1).el.textContent"), want, where)
         if where == 'elsewhere':
             ed.leaf('HOSTBullets')
         ed.type('!')
@@ -557,28 +557,28 @@ def a_document_loaded_mid_composition_takes_the_word_with_it(ed):
     ed.caret('Type', None)
     s = cdp(ed)
     comp(s, 'ni')
-    ed.js("wg.view.applyUntracked((e) => e.load('new page', 0))")
+    ed.js("tpw.view.applyUntracked((e) => e.load('new page', 0))")
     eq(composing(ed), False)
-    eq(ed.js('wg.view.root.textContent'), 'new page')
+    eq(ed.js('tpw.view.root.textContent'), 'new page')
 
 
 LONG = """({ n, kind = 0 }) => {
   const text = Array.from({ length: n }, (_, i) => `line ${i} short`).join('\\n');
-  const peer = new wg.editor.constructor();
-  for (const ed of [wg.editor, peer]) {
+  const peer = new tpw.editor.constructor();
+  for (const ed of [tpw.editor, peer]) {
     ed.load(text, 0);
     if (kind) ed.setBlockKind(0, ed.len(), kind, 1, 0);
   }
   window.peer = peer;
   window.sc = document.getElementById('scroller');
-  wg.view.refresh();
-  wg.view.focus();
-  wg.view.setSelection(wg.view.leaves[4].start + 4);
+  tpw.view.refresh();
+  tpw.view.focus();
+  tpw.view.setSelection(tpw.view.leaves[4].start + 4);
 }"""
 FRAMES = "new Promise((r) => { let k = 8; const f = () => (--k ? requestAnimationFrame(f) : r()); requestAnimationFrame(f); })"
 LINES_ON_SCREEN = """(() => {
   const box = sc.getBoundingClientRect();
-  return wg.view.leaves.filter((l) => { const b = l.el.getBoundingClientRect(); return b.bottom > box.top && b.top < box.bottom; }).length;
+  return tpw.view.leaves.filter((l) => { const b = l.el.getBoundingClientRect(); return b.bottom > box.top && b.top < box.bottom; }).length;
 })()"""
 
 
@@ -594,7 +594,7 @@ def scrolling_away_from_a_composition_shows_the_text_there(ed):
     assert ed.js(LINES_ON_SCREEN) > 5
     commit(s, 'NI')
     ed.js(FRAMES)
-    eq(ed.js('wg.editor.blocks(4, 5)[0].text'), 'lineNI 4 short')
+    eq(ed.js('tpw.editor.blocks(4, 5)[0].text'), 'lineNI 4 short')
 
 
 @test
@@ -612,21 +612,21 @@ def a_peer_edit_while_the_composition_is_scrolled_away_does_not_double_the_word(
           peer.applyEdit(pos, pos, 'peer\\nline ', 2, Date.now());
           const batch = peer.collabSendable().batch;
           peer.collabReceive(batch, true, new Uint32Array());
-          wg.view.applyRemote(batch, false);
+          tpw.view.applyRemote(batch, false);
         }""", at)
         ed.js(FRAMES)
         commit(s, 'NI')
         ed.js(FRAMES)
-        words = ed.js("wg.editor.blocks(0, 12).map((b) => b.text).filter((t) => /ni/i.test(t.slice(4, 8)))")
+        words = ed.js("tpw.editor.blocks(0, 12).map((b) => b.text).filter((t) => /ni/i.test(t.slice(4, 8)))")
         eq([w for w in words if not w.startswith('line ')], ['lineNI 4 short'], (kind, at))
 
 
 def drop_the_last_block(ed):
     ed.js("""(() => {
-      const r = wg.view.index.lastLeaf();
-      const sentinel = wg.view.index.model === 'newline' ? 0 : 1;
-      wg.editor.applyEdit(r.start - 1, r.start + r.len + sentinel, '', 2, Date.now(), -1);
-      wg.view.refresh();
+      const r = tpw.view.index.lastLeaf();
+      const sentinel = tpw.view.index.model === 'newline' ? 0 : 1;
+      tpw.editor.applyEdit(r.start - 1, r.start + r.len + sentinel, '', 2, Date.now(), -1);
+      tpw.view.refresh();
     })()""")
 
 
@@ -653,8 +653,8 @@ def a_composition_outside_the_document_is_read_from_its_end(ed):
     ed.js("""(() => {
       const gone = document.createTextNode('ab');
       const range = new StaticRange({ startContainer: gone, startOffset: 0, endContainer: gone, endOffset: 2 });
-      wg.view.root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertCompositionText', data: 'xyz', isComposing: true, bubbles: true, targetRanges: [range] }));
-      wg.view.root.dispatchEvent(new CompositionEvent('compositionend', { data: 'xyz', bubbles: true }));
+      tpw.view.root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertCompositionText', data: 'xyz', isComposing: true, bubbles: true, targetRanges: [range] }));
+      tpw.view.root.dispatchEvent(new CompositionEvent('compositionend', { data: 'xyz', bubbles: true }));
     })()""")
     eq(ed.texts(), ['onexyz', 'two'])
     eq(composing(ed), False)

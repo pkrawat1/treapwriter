@@ -35,10 +35,10 @@ const STORY = [P('see', '#habc'), TOC, H(1, 'One', 'habc'), H(3, 'Deep <i>'), H(
 describe('places in HTML', () => {
   test('ours has ids that no page has, and is read back as it was', () => {
     const html = irToHtml(STORY);
-    assert.match(html, /<a href="#wg-habc">see<\/a>/);
-    assert.match(html, /<h1 id="wg-habc"/);
-    assert.match(html, /<h3 id="wg--1">Deep &lt;i&gt;<\/h3><h2 id="wg--2">/);
-    assert.match(html, /<nav data-wg-toc="6" aria-label="Table of contents"><ul><li><a href="#wg-habc">One<\/a><ul><li><a href="#wg--1">Deep &lt;i&gt;<\/a><\/li><li><a href="#wg--2">Two<\/a><\/li><\/ul><\/li><\/ul><\/nav>/);
+    assert.match(html, /<a href="#tpw-habc">see<\/a>/);
+    assert.match(html, /<h1 id="tpw-habc"/);
+    assert.match(html, /<h3 id="tpw--1">Deep &lt;i&gt;<\/h3><h2 id="tpw--2">/);
+    assert.match(html, /<nav data-tpw-toc="6" aria-label="Table of contents"><ul><li><a href="#tpw-habc">One<\/a><ul><li><a href="#tpw--1">Deep &lt;i&gt;<\/a><\/li><li><a href="#tpw--2">Two<\/a><\/li><\/ul><\/li><\/ul><\/nav>/);
     for (const again of [read(html), read(irToClipboardHtml(STORY))]) {
       assert.deepEqual(again.map((b) => [b.kind, textOf(b)]), STORY.map((b) => [b.kind, textOf(b)]));
       assert.equal(leadsTo(again, 'see'), 'One');
@@ -105,7 +105,7 @@ describe('places in Markdown', () => {
 
 gone
 
-[row](#wg-p1)
+[row](#tpw-p1)
 
 - [A & \\[b\\]!](#a--b)
   - [Two \\*times\\*](#two-times)
@@ -117,7 +117,7 @@ gone
 
 ## Two \\*times\\*
 
-<a id="wg-p1"></a>words
+<a id="tpw-p1"></a>words
 
 - item
 `);

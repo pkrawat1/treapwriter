@@ -339,10 +339,10 @@ describe('headers and footers of a .docx', () => {
     assert.doesNotMatch(with_((v) => (v.sections[0].props += '<w:printerSettings r:id="rId1"/><w:evil/>')).get('word/document.xml'), /printer|evil/);
   });
 
-  for (const { name, WgEditor } of backends) {
+  for (const { name, TpwEditor } of backends) {
     // A view as far as importIR needs one.
     const viewOf = (text = '') => {
-      const editor = new WgEditor();
+      const editor = new TpwEditor();
       editor.load(text, 0);
       const index = new ModelIndex(editor);
       let time = 1;

@@ -16,24 +16,24 @@ def fresh(ed, lines):
     caret at the start of the first one."""
     ed.open()
     ed.js("""(lines) => {
-      const e = wg.editor;
+      const e = tpw.editor;
       e.load(lines.map((l) => l[1]).join('\\n'), 0);
-      const leaves = () => wg.view.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf);
+      const leaves = () => tpw.view.index.rowsBetween(0, e.blockCount()).filter((r) => r.leaf);
       const ls = leaves();
       lines.forEach(([kind, , attrs], i) => {
         const at = ls[i].start;
         if (kind) e.setBlockKind(at, at, kind, 0, 0);
         for (const [k, v] of Object.entries(attrs || {})) e.setBlockAttr(at, at, k, v, 0, 0);
       });
-      wg.view.refresh();
-      wg.view.focus();
-      wg.view.setCaret(leaves()[0].start);
+      tpw.view.refresh();
+      tpw.view.focus();
+      tpw.view.setCaret(leaves()[0].start);
     }""", [[l[0], l[1], l[2] if len(l) > 2 else {}] for l in lines])
     return ed
 
 
 def attrs(ed, n):
-    return ed.js('(n) => wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf)[n].attrs', n)
+    return ed.js('(n) => tpw.view.index.rowsBetween(0, tpw.editor.blockCount()).filter((r) => r.leaf)[n].attrs', n)
 
 
 def kinds(ed):
@@ -43,7 +43,7 @@ def kinds(ed):
 def spans(ed, n):
     """[text, marks, valued marks] runs of leaf n."""
     return ed.js("""(n) => {
-      const r = wg.view.index.rowsBetween(0, wg.editor.blockCount()).filter((r) => r.leaf)[n];
+      const r = tpw.view.index.rowsBetween(0, tpw.editor.blockCount()).filter((r) => r.leaf)[n];
       const out = [];
       let pos = 0;
       for (const [len, , marks, a] of r.spans) {
@@ -67,7 +67,7 @@ def click_tb(ed, cmd):
 
 
 def set_mark_attr(ed, start, end, key, value):
-    ed.js('(a) => { wg.editor.setMarkAttr(a.s, a.e, a.k, a.v, 2, 0); wg.view.refresh(); }',
+    ed.js('(a) => { tpw.editor.setMarkAttr(a.s, a.e, a.k, a.v, 2, 0); tpw.view.refresh(); }',
           {'s': start, 'e': end, 'k': key, 'v': value})
 
 
@@ -76,11 +76,11 @@ def renders_every_mark_and_sanitises_peer_values(ed):
     fresh(ed, [[0, 'abcdefghijklmn']])
     s = ed.leaf('abc')['start']
     ed.js("""(s) => {
-      const e = wg.editor;
+      const e = tpw.editor;
       e.toggleMark(s, s + 2, 16, true, 2, 0);
       e.toggleMark(s + 2, s + 3, 32, true, 2, 0);
       e.toggleMark(s + 3, s + 4, 64, true, 2, 0);
-      wg.view.refresh();
+      tpw.view.refresh();
     }""", s)
     set_mark_attr(ed, s + 4, s + 6, 'link', 'https://example.com/a')
     set_mark_attr(ed, s + 6, s + 8, 'color', '#cc0000')
@@ -99,7 +99,7 @@ def renders_every_mark_and_sanitises_peer_values(ed):
     eq(got['s'], ['ab'])
     eq(got['sub'], ['c'])
     eq(got['sup'], ['d'])
-    eq(got['links'], [['ef', 'https://example.com/a', ''], ['mn', None, 'wg-link-inert']])
+    eq(got['links'], [['ef', 'https://example.com/a', ''], ['mn', None, 'tpw-link-inert']])
     eq(got['styled'], [['gh', 'rgb(204, 0, 0)', ''], ['ij', '', 'yellow']], 'expression() renders unstyled')
 
 
@@ -184,7 +184,7 @@ def list_shape(ed):
     'value:text'."""
     return ed.js("""(() => {
       const walk = (list) => [list.nodeName, Number(list.dataset.level), [...list.children].map((li) => {
-        if (li.classList.contains('wg-nest')) return [...li.children].map(walk);
+        if (li.classList.contains('tpw-nest')) return [...li.children].map(walk);
         return list.nodeName === 'OL' ? `${li.value}:${li.textContent}` : li.textContent;
       })];
       return [...document.getElementById('editor').children].filter((n) => /^(UL|OL)$/.test(n.nodeName)).map(walk);
@@ -293,8 +293,8 @@ def link_popover_adds_edits_and_removes(ed):
     s = ed.leaf('go')['start']
     ed.select(s + 6, s + 10)
     ed.press('Mod+k')
-    eq(ed.js("document.activeElement.className"), 'wg-link-url')
-    eq(ed.js("document.querySelector('.wg-link-text').hidden"), True, 'no text box over a selection')
+    eq(ed.js("document.activeElement.className"), 'tpw-link-url')
+    eq(ed.js("document.querySelector('.tpw-link-text').hidden"), True, 'no text box over a selection')
     ed.type('javascript:alert(1)')
     ed.press('Enter')
     eq(ed.js("document.activeElement.getAttribute('aria-invalid')"), 'true', 'unsafe address refused')
@@ -308,25 +308,25 @@ def link_popover_adds_edits_and_removes(ed):
     # The chip follows a caret inside the link.
     ed.select(s + 8, s + 8)
     ed.page.wait_for_timeout(50)
-    eq(ed.js("!document.querySelector('.wg-link-pop').hidden && !document.querySelector('.wg-link-chip').hidden"), True)
-    eq(ed.js("document.querySelector('.wg-link-open').getAttribute('href')"), 'https://example.com')
+    eq(ed.js("!document.querySelector('.tpw-link-pop').hidden && !document.querySelector('.tpw-link-chip').hidden"), True)
+    eq(ed.js("document.querySelector('.tpw-link-open').getAttribute('href')"), 'https://example.com')
     eq(pressed(ed, 'link'), 'true')
-    ed.page.click('.wg-link-edit')
+    ed.page.click('.tpw-link-edit')
     ed.press('Mod+a')
     ed.type('https://example.org/x')
     ed.press('Enter')
     eq(spans(ed, 0)[1], ['docs', 0, {'link': 'https://example.org/x'}])
     ed.select(s + 8, s + 8)
     ed.page.wait_for_timeout(50)
-    ed.page.click('.wg-link-remove')
+    ed.page.click('.tpw-link-remove')
     eq(len(spans(ed, 0)), 1)
-    eq(ed.js("document.querySelector('.wg-link-pop').hidden"), True)
+    eq(ed.js("document.querySelector('.tpw-link-pop').hidden"), True)
     # At a caret with no link, the form inserts linked text.
     ed.caret('go', None)
     ed.press('Mod+k')
-    ed.page.fill('.wg-link-text', 'site')
-    ed.page.fill('.wg-link-url', 'https://a.org')
-    ed.page.press('.wg-link-url', 'Enter')
+    ed.page.fill('.tpw-link-text', 'site')
+    ed.page.fill('.tpw-link-url', 'https://a.org')
+    ed.page.press('.tpw-link-url', 'Enter')
     eq(ed.texts()[0], 'go to docs nowsite')
     eq(spans(ed, 0)[-1], ['site', 0, {'link': 'https://a.org'}])
     # Typing straight after a link stays plain.
@@ -361,21 +361,21 @@ def colour_and_highlight_pickers(ed):
     s = ed.leaf('plain')['start']
     ed.select(s + 6, s + 11)
     click_tb(ed, 'color')
-    eq(ed.js(f"document.querySelector('{TB} .wg-tb-palette').hidden"), False)
-    ed.page.click(f'{TB} .wg-swatch[data-value="#cc0000"]')
+    eq(ed.js(f"document.querySelector('{TB} .tpw-tb-palette').hidden"), False)
+    ed.page.click(f'{TB} .tpw-swatch[data-value="#cc0000"]')
     eq(spans(ed, 0)[1], ['words', 0, {'color': '#cc0000'}])
-    eq(ed.js(f"document.querySelectorAll('{TB} .wg-tb-palette:not([hidden])').length"), 0, 'palette closes')
+    eq(ed.js(f"document.querySelectorAll('{TB} .tpw-tb-palette:not([hidden])').length"), 0, 'palette closes')
     eq(ed.js(f'document.querySelector(\'{TB} [data-cmd="color"]\').dataset.current'), '#cc0000')
     click_tb(ed, 'highlight')
-    ed.page.click(f'{TB} [data-cmd="highlight"] + .wg-tb-palette .wg-swatch[data-value="#ffff00"]')
+    ed.page.click(f'{TB} [data-cmd="highlight"] + .tpw-tb-palette .tpw-swatch[data-value="#ffff00"]')
     eq(spans(ed, 0)[1][2], {'color': '#cc0000', 'highlight': '#ffff00'})
     click_tb(ed, 'highlight')
-    ed.page.click(f'{TB} [data-cmd="highlight"] + .wg-tb-palette .wg-swatch-none')
+    ed.page.click(f'{TB} [data-cmd="highlight"] + .tpw-tb-palette .tpw-swatch-none')
     eq(spans(ed, 0)[1][2], {'color': '#cc0000'})
     # Picked at a caret, the colour applies to what is typed next.
     ed.caret('plain', 5)
     click_tb(ed, 'color')
-    ed.page.click(f'{TB} .wg-swatch[data-value="#1155cc"]')
+    ed.page.click(f'{TB} .tpw-swatch[data-value="#1155cc"]')
     ed.type('XY')
     eq(spans(ed, 0)[1], ['XY', 0, {'color': '#1155cc'}])
     eq(ed.js("[...document.querySelectorAll('#editor span[style]')].map((n) => n.textContent)"), ['XY', 'words'])
@@ -383,7 +383,7 @@ def colour_and_highlight_pickers(ed):
     click_tb(ed, 'color')
     ed.press('Escape')
     ed.page.mouse.click(5, 300)
-    eq(ed.js(f"document.querySelectorAll('{TB} .wg-tb-palette:not([hidden])').length"), 0)
+    eq(ed.js(f"document.querySelectorAll('{TB} .tpw-tb-palette:not([hidden])').length"), 0)
 
 
 @test
@@ -414,7 +414,7 @@ def font_and_size_selects(ed):
 def clear_formatting_keeps_links(ed):
     fresh(ed, [[0, 'all of this text']])
     s = ed.leaf('all')['start']
-    ed.js('(s) => { wg.editor.toggleMark(s, s + 6, 1, true, 2, 0); wg.editor.toggleMark(s + 2, s + 11, 16, true, 2, 0); }', s)
+    ed.js('(s) => { tpw.editor.toggleMark(s, s + 6, 1, true, 2, 0); tpw.editor.toggleMark(s + 2, s + 11, 16, true, 2, 0); }', s)
     set_mark_attr(ed, s, s + 16, 'color', '#cc0000')
     set_mark_attr(ed, s + 12, s + 16, 'link', 'https://x.org')
     ed.select(s, s + 16)
@@ -477,7 +477,7 @@ def markdown_autoformat_on_typing(ed):
     ]
     fresh(ed, [[0, '']])
     for prefix, kind, checked in cases:
-        ed.js('wg.view.setCaret(wg.view.index.lastLeaf().start)')
+        ed.js('tpw.view.setCaret(tpw.view.index.lastLeaf().start)')
         ed.type(prefix)
         last = ed.leaves()[-1]
         eq(last[:2], [kind, ''], f'{prefix!r}')
@@ -485,11 +485,11 @@ def markdown_autoformat_on_typing(ed):
         eq(attrs(ed, n).get('checked'), checked, f'{prefix!r} checked')
         ed.type('x')
         ed.js('''(() => {
-          const l = wg.view.index.lastLeaf();
-          wg.editor.applyEdit(l.start + l.len, l.start + l.len, '\\n', 1, 0);
-          const n = wg.view.index.lastLeaf();
-          wg.editor.setBlockKind(n.start, n.start, 0, 1, 0);
-          wg.view.refresh();
+          const l = tpw.view.index.lastLeaf();
+          tpw.editor.applyEdit(l.start + l.len, l.start + l.len, '\\n', 1, 0);
+          const n = tpw.view.index.lastLeaf();
+          tpw.editor.setBlockKind(n.start, n.start, 0, 1, 0);
+          tpw.view.refresh();
         })()''')
     # Inside code the prefix is content.
     fresh(ed, [[CODE, '']])
@@ -502,9 +502,9 @@ def urls_link_themselves_on_space_and_enter(ed):
     fresh(ed, [[0, '']])
     ed.type('see https://example.com/a. next')
     eq(spans(ed, 0), [['see ', 0, {}], ['https://example.com/a', 0, {'link': 'https://example.com/a'}], ['. next', 0, {}]])
-    ed.type(' www.wordgard.dev')
+    ed.type(' www.treapwriter.dev')
     ed.press('Enter')
-    eq(spans(ed, 0)[-1], ['www.wordgard.dev', 0, {'link': 'https://www.wordgard.dev'}])
+    eq(spans(ed, 0)[-1], ['www.treapwriter.dev', 0, {'link': 'https://www.treapwriter.dev'}])
     eq(len(ed.leaves()), 2)
     # Undo right after an autolink keeps the text and drops the link.
     fresh(ed, [[0, '']])
@@ -585,7 +585,7 @@ def toolbar_is_reachable_from_the_keyboard(ed):
 
 
 def bold(ed, start, end):
-    ed.js('([s, e]) => { wg.editor.toggleMark(s, e, 1, true, 2, 0); wg.view.refresh(); }', [start, end])
+    ed.js('([s, e]) => { tpw.editor.toggleMark(s, e, 1, true, 2, 0); tpw.view.refresh(); }', [start, end])
 
 
 def looks(ed, n):
@@ -748,7 +748,7 @@ def table(ed, rows=2, cols=2):
     """A table a1 b1 .. between 'above' and 'below', every b cell bold."""
     fresh(ed, [[0, 'above'], [0, 'below']])
     ed.js("""async ({ rows, cols }) => {
-      const { editor: e, view: v } = wg;
+      const { editor: e, view: v } = tpw;
       const { insertTableAt, insertText } = await import('./src/dom/commands.js');
       const ctx = { editor: e, index: v.index, author: 0, now: () => 0 };
       insertTableAt(ctx, v.leaves[0].start, rows, cols);
@@ -766,7 +766,7 @@ def cell_state(ed):
     """{cell text: [kind, attrs, marks, valued marks]} for the table."""
     return ed.js("""(() => {
       const out = {};
-      for (const r of wg.view.index.rowsBetween(0, wg.editor.blockCount())) {
+      for (const r of tpw.view.index.rowsBetween(0, tpw.editor.blockCount())) {
         if (r.leaf && r.depth > 0) out[r.text.slice(0, 2)] = [r.kind, r.attrs, r.spans[0][2], r.spans[0][3] ?? {}];
       }
       return out;
@@ -777,7 +777,7 @@ def select_cells(ed, first, *keys):
     ed.caret(first, None)
     for k in keys:
         ed.press(k)
-    return ed.js("[...document.querySelectorAll('#editor td.wg-cell-selected')].map((td) => td.textContent.slice(0, 2))")
+    return ed.js("[...document.querySelectorAll('#editor td.tpw-cell-selected')].map((td) => td.textContent.slice(0, 2))")
 
 
 @test
@@ -800,21 +800,21 @@ def formats_apply_to_the_selected_cells_only(ed):
         for k in ('a1', 'a2', 'a3'):
             expected[k][slot] = want
         eq(got, expected, name)
-        eq(ed.js("document.querySelectorAll('#editor td.wg-cell-selected').length"), 3, f'{name} keeps the cells')
-        ed.page.evaluate('wg.view.focus()')
+        eq(ed.js("document.querySelectorAll('#editor td.tpw-cell-selected').length"), 3, f'{name} keeps the cells')
+        ed.page.evaluate('tpw.view.focus()')
         ed.press('Mod+z')
         if ed.backend == 'wasm':
             eq(cell_state(ed), plain, f'one undo reverts {name}')
-            eq(ed.js("document.querySelectorAll('#editor td.wg-cell-selected').length"), 3, f'undo of {name} keeps the cells')
+            eq(ed.js("document.querySelectorAll('#editor td.tpw-cell-selected').length"), 3, f'undo of {name} keeps the cells')
             ed.press('Mod+Shift+z')
             eq(cell_state(ed), expected)
-            eq(ed.js("document.querySelectorAll('#editor td.wg-cell-selected').length"), 3, f'redo of {name} keeps the cells')
+            eq(ed.js("document.querySelectorAll('#editor td.tpw-cell-selected').length"), 3, f'redo of {name} keeps the cells')
             ed.press('Mod+z')
         eq(cell_state(ed), plain, name)
 
 
 def set_style(ed, key, value):
-    ed.js("""async ([key, value]) => (await import('./src/dom/formatting.js')).setStyle(wg.view, key, value)""", [key, value])
+    ed.js("""async ([key, value]) => (await import('./src/dom/formatting.js')).setStyle(tpw.view, key, value)""", [key, value])
 
 
 @test
@@ -831,13 +831,13 @@ def clearing_and_linking_selected_cells_leaves_the_others(ed):
     ed.press('Mod+b')
     eq(cell_state(ed), before)
     ed.press('Mod+k')
-    ed.page.fill('.wg-link-url', 'https://x.test/')
+    ed.page.fill('.tpw-link-url', 'https://x.test/')
     ed.press('Enter')
     linked = cell_state(ed)
     eq([linked[k][3].get('link') for k in ('a1', 'b1', 'a2', 'b2')], ['https://x.test/', None, 'https://x.test/', None])
     eq(select_cells(ed, 'a1', 'Shift+ArrowDown'), ['a1', 'a2'])
     ed.press('Mod+k')
-    ed.page.fill('.wg-link-url', '')
+    ed.page.fill('.tpw-link-url', '')
     ed.press('Enter')
     eq(cell_state(ed), before)
 
@@ -847,20 +847,20 @@ def cells_of_mixed_kinds_become_one_list(ed):
     """Merged cells, a cell with two blocks and one that is a list already."""
     table(ed, 3, 3)
     ed.js("""(() => {
-      const e = wg.editor;
-      const at = (t) => wg.view.leaves.find((r) => r.text.startsWith(t));
+      const e = tpw.editor;
+      const at = (t) => tpw.view.leaves.find((r) => r.text.startsWith(t));
       e.setBlockKind(at('a1').start, at('a1').start, 9, 0, 0);
       const a3 = at('a3');
       e.applyEdit(a3.start + a3.len, a3.start + a3.len, '\\n', 0, 0);
       e.tableMergeCells(at('a2').start, 1, 0, 1, 1, 0, 0);
-      wg.view.refresh();
+      tpw.view.refresh();
     })()""")
     kinds_now = lambda: [[k, t[:2]] for k, t, d in ed.leaves() if d > 0]  # noqa: E731
     before = kinds_now()
     ed.caret('a1', None)
     ed.press('Shift+ArrowDown')
     ed.press('Shift+ArrowDown')
-    chosen = ed.js("[...document.querySelectorAll('#editor td.wg-cell-selected')].map((td) => td.textContent.slice(0, 2))")
+    chosen = ed.js("[...document.querySelectorAll('#editor td.tpw-cell-selected')].map((td) => td.textContent.slice(0, 2))")
     assert 'a1' in chosen and 'a3' in chosen and 'c1' not in chosen, chosen
     click_tb(ed, 'list-bullet')
     after = kinds_now()
@@ -967,7 +967,7 @@ def a_colour_picked_right_after_a_caret_move_waits_for_the_next_letter(ed):
     ed.js("""async () => {
       const { setStyle } = await import('./src/dom/formatting.js');
       document.getSelection().modify('move', 'forward', 'character');
-      setStyle(wg.view, 'color', '#cc0000');
+      setStyle(tpw.view, 'color', '#cc0000');
     }""")
     ed.page.wait_for_timeout(50)
     ed.type('X')
@@ -978,28 +978,28 @@ def a_colour_picked_right_after_a_caret_move_waits_for_the_next_letter(ed):
 def bold_armed_in_a_cell_stays_out_of_the_others(ed):
     for leave, where in (('Escape', 'b1'), ('Tab', 'a2'), (None, 'a1')):
         table(ed)
-        ed.js("(() => { for (const r of wg.view.leaves) if (r.len) wg.editor.toggleMark(r.start, r.start + r.len, 1, false, 0, 0); wg.view.refresh(); })()")
+        ed.js("(() => { for (const r of tpw.view.leaves) if (r.len) tpw.editor.toggleMark(r.start, r.start + r.len, 1, false, 0, 0); tpw.view.refresh(); })()")
         ed.caret('a1', None)
         ed.press('Mod+b')
         eq(pressed(ed, 'bold'), 'true')
         ed.press('Shift+ArrowRight')
-        eq(ed.js('wg.view.cells.active'), True)
+        eq(ed.js('tpw.view.cells.active'), True)
         if leave:
             ed.press(leave)
         eq(pressed(ed, 'bold'), 'false', leave)
         ed.type('X')
-        eq(ed.js('wg.editor.marksAt(wg.view.getSelection().head)'), 0, f'{leave}: typed in {where}')
+        eq(ed.js('tpw.editor.marksAt(tpw.view.getSelection().head)'), 0, f'{leave}: typed in {where}')
 
 
 @test
 def a_rule_does_not_run_once_the_host_locked_the_view(ed):
     fresh(ed, [[0, 'x '], [0, '']])
-    ed.js("(() => { const v = wg.view, was = v.onChange; v.onChange = (c) => { was(c); if (window.lock) v.setReadOnly(true); }; })()")
+    ed.js("(() => { const v = tpw.view, was = v.onChange; v.onChange = (c) => { was(c); if (window.lock) v.setReadOnly(true); }; })()")
     ed.caret('x', None)
     ed.type('**b*')
     ed.js('window.lock = true')
     ed.type('*')
-    eq(ed.js('wg.view.readOnly'), True)
+    eq(ed.js('tpw.view.readOnly'), True)
     eq(ed.texts()[0], 'x **b**')
 
 

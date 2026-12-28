@@ -6,17 +6,17 @@
 // edit (blockAt for the touched block, blocks() for a 60-entry window), since
 // a cache rebuilt lazily there is still per-keystroke cost.
 //
-// Build: wasm-pack build crates/wordgard-wasm --target nodejs --release --out-dir <dir>
-// Run:   WG_PKG=<dir> node scripts/keystroke-bench.mjs
+// Build: wasm-pack build crates/treapwriter-wasm --target nodejs --release --out-dir <dir>
+// Run:   TPW_PKG=<dir> node scripts/keystroke-bench.mjs
 // (defaults to the dev-profile pkg-node build, which is much slower than release)
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const pkgDir = process.env.WG_PKG
-  ? path.resolve(process.env.WG_PKG)
-  : new URL('../crates/wordgard-wasm/pkg-node', import.meta.url).pathname;
-const { WgEditor } = require(path.join(pkgDir, 'wordgard_wasm.js'));
+const pkgDir = process.env.TPW_PKG
+  ? path.resolve(process.env.TPW_PKG)
+  : new URL('../crates/treapwriter-wasm/pkg-node', import.meta.url).pathname;
+const { TpwEditor } = require(path.join(pkgDir, 'treapwriter_wasm.js'));
 
 // bigdoc.js draws from Math.random; seed it so every run builds the same doc.
 let seed = 0x2545f491;
@@ -28,11 +28,11 @@ Math.random = () => {
 };
 const { generate } = await import('../web/src/bigdoc.js');
 
-const REPS = Number(process.env.WG_REPS ?? 40);
+const REPS = Number(process.env.TPW_REPS ?? 40);
 const AUTHOR = 1;
 
 const text = generate(10);
-const ed = new WgEditor();
+const ed = new TpwEditor();
 let t0 = performance.now();
 ed.load(text, AUTHOR);
 const loadMs = performance.now() - t0;
@@ -128,4 +128,4 @@ for (const [name, idx] of targets) {
   console.log(`  enter|join+view ${fmt(results[name].enter)} ms`);
 }
 
-if (process.env.WG_JSON) console.log(JSON.stringify(results));
+if (process.env.TPW_JSON) console.log(JSON.stringify(results));

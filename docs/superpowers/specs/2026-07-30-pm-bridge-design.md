@@ -1,17 +1,17 @@
 # PM step bridge — design (Track A v1: shadow authority)
 
-**Goal:** a Rust crate that lets wordgard-core act as a *shadow authority* behind the
+**Goal:** a Rust crate that lets treapwriter-core act as a *shadow authority* behind the
 existing Tiptap/ProseMirror editor: it imports a PM document, ingests the
-live prosemirror-collab **step JSON stream**, and maintains an equivalent wordgard doc
+live prosemirror-collab **step JSON stream**, and maintains an equivalent treapwriter doc
 with per-author attribution and history — without changing a single editor extension
 or the existing collab flow.
-V2 (wordgard as the *actual* authority emitting steps) builds on the same mappings.
+V2 (treapwriter as the *actual* authority emitting steps) builds on the same mappings.
 
 **Decisions taken autonomously** (user delegated: "do this on your own entirely").
 
 ## Scope
 
-- New crate `crates/wordgard-pm-bridge` (Rust, depends on wordgard-core +
+- New crate `crates/treapwriter-pm-bridge` (Rust, depends on treapwriter-core +
   serde/serde_json). Native-first: the production home is the authority service.
   wasm exposure is a follow-up, not v1.
 - Operates purely on **JSON**: PM doc JSON (`Node.toJSON()`) and step JSON
@@ -27,16 +27,16 @@ Every PM node type maps to exactly one of three categories:
 
 | Category | Flat-position cost | Types (v1) |
 |---|---|---|
-| **Block** — 1:1 with a wordgard block (open/close sentinels) | +1 open, +1 close | `paragraph`→PARAGRAPH, `heading[level 1-6]`→H1..H6, `codeBlock`→CODE, `table`→TABLE, `tableRow`→ROW, `tableCell`/`tableHeader`→CELL; a `paragraph` whose ancestry crosses a list/quote container maps to BULLET/ORDERED/QUOTE instead (nearest such ancestor wins) |
-| **Transparent container** — no wordgard counterpart; instead *re-kinds* its descendant paragraphs | +1 open, +1 close in PM; **0** flat units | `doc` (open/close cost 0 — PM doesn't count them), `bulletList`, `orderedList`, `listItem`, `blockquote` (PM's blockquote wraps paragraphs; wordgard QUOTE is per-block, so the wrapper is transparent and children become QUOTE) |
+| **Block** — 1:1 with a treapwriter block (open/close sentinels) | +1 open, +1 close | `paragraph`→PARAGRAPH, `heading[level 1-6]`→H1..H6, `codeBlock`→CODE, `table`→TABLE, `tableRow`→ROW, `tableCell`/`tableHeader`→CELL; a `paragraph` whose ancestry crosses a list/quote container maps to BULLET/ORDERED/QUOTE instead (nearest such ancestor wins) |
+| **Transparent container** — no treapwriter counterpart; instead *re-kinds* its descendant paragraphs | +1 open, +1 close in PM; **0** flat units | `doc` (open/close cost 0 — PM doesn't count them), `bulletList`, `orderedList`, `listItem`, `blockquote` (PM's blockquote wraps paragraphs; treapwriter QUOTE is per-block, so the wrapper is transparent and children become QUOTE) |
 | **Inline atom** — no children, occupies 1 PM position | 1 flat unit: placeholder char U+FFFC | `image`, `math` (LaTeX attr), `hardBreak`, any unknown inline node |
 
-- Text nodes: PM sizes text in JS string length = UTF-16 units = wordgard units.
+- Text nodes: PM sizes text in JS string length = UTF-16 units = treapwriter units.
   **The two position models are unit-compatible by construction.**
 - Marks: `bold`→BOLD, `italic`→ITALIC, `underline`→UNDERLINE, `code`→CODE. Unknown
   marks are dropped and recorded in the import report (never an error).
 - Unknown block-level nodes → PARAGRAPH, recorded in the import report.
-- Node attrs wordgard can't hold (image src, math latex, heading beyond kind) are
+- Node attrs treapwriter can't hold (image src, math latex, heading beyond kind) are
   NOT round-tripped in v1 — the shadow tracks text + structure + attribution, and
   `verify()` compares only what the shadow claims to hold.
 
@@ -82,7 +82,7 @@ from the PM JSON walk at import time; after every mutating native step, fully
 rebuilt from scratch by grouping `Editor::blocks()`'s *current* kinds (not patched
 incrementally in place) — exact, not approximate, for the step vocabulary v1
 ingests natively (no native step can turn "one run" and "several adjacent runs of
-the same kind" into each other; see `crates/wordgard-pm-bridge/src/steps.rs`'s
+the same kind" into each other; see `crates/treapwriter-pm-bridge/src/steps.rs`'s
 module doc comment for the full argument). Rebuilt from doc JSON on resync, same as
 `PosMap`.
 
@@ -121,7 +121,7 @@ this periodically and on suspicion; a divergence triggers `resync` + telemetry.
 `tools/pm-fixtures/` — a tiny npm package (devDependencies: prosemirror-model,
 prosemirror-transform, prosemirror-schema-basic, prosemirror-schema-list,
 prosemirror-tables) with a generator script that builds real PM docs, applies real
-transforms, and writes `crates/wordgard-pm-bridge/tests/fixtures/*.json`: each
+transforms, and writes `crates/treapwriter-pm-bridge/tests/fixtures/*.json`: each
 fixture = `{ name, source, doc_before, steps: [{ json, author, doc_after_step }],
 doc_after }`. `doc_after_step` (the doc right after that one step, not just the
 fixture's final state) lets `tests/replay.rs` resync mid-sequence on a

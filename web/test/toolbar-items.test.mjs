@@ -9,7 +9,7 @@
 // real global `document`.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { WgEditor } from '../src/mock-editor.js';
+import { TpwEditor } from '../src/mock-editor.js';
 import { PARAGRAPH } from '../src/canvas/layout.js';
 import { renderToolbarItems, insertBlockLine } from '../src/toolbar-items.js';
 
@@ -160,7 +160,7 @@ function recordingView(ed, authorId, { withNotifyChange = false, delegate = fals
 // blockContentStart + that block's text length -- see insertBlockLine's own
 // doc comment for the full derivation, including why an earlier,
 // character-content-based version of this rule broke doc start/end on the
-// real backend specifically, which is why crates/wordgard-wasm/tests-node/
+// real backend specifically, which is why crates/treapwriter-wasm/tests-node/
 // toolbar-items.test.mjs re-pins these same placements against pkg-node, not
 // just against this file's mock). Also verified by direct execution, not
 // hand-derived only. Table-adjacency (the caret landing inside a table's own
@@ -169,7 +169,7 @@ function recordingView(ed, authorId, { withNotifyChange = false, delegate = fals
 // its post-table appends through this function.
 describe('toolbar-items: insertBlockLine', () => {
   test('1. caret at doc start (non-empty first block, more content follows): no leading, trailing added', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('existing\nafter', 1);
     const { view, calls } = recordingView(ed, 4, { delegate: true, head: 0, withNotifyChange: true });
 
@@ -196,7 +196,7 @@ describe('toolbar-items: insertBlockLine', () => {
   });
 
   test('2. caret mid-block interior (real content strictly on both sides): both leading and trailing added', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('before\nhello world\nafter', 1);
     const head = 12; // right after "hello", before the space -- see file header derivation
     const { view, calls } = recordingView(ed, 4, { delegate: true, head });
@@ -218,7 +218,7 @@ describe('toolbar-items: insertBlockLine', () => {
   });
 
   test('3. caret at end-of-block mid-doc (immediately followed by the block\'s own separator): leading added, trailing omitted', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('before\nafter', 1);
     const head = 6; // right after "before", right before its own terminating '\n'
     const { view, calls } = recordingView(ed, 4, { delegate: true, head });
@@ -240,7 +240,7 @@ describe('toolbar-items: insertBlockLine', () => {
   });
 
   test('4. caret at doc end (nothing follows): leading added, trailing omitted', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('before\nafter', 1);
     const head = ed.len(); // 12
     const { view, calls } = recordingView(ed, 4, { delegate: true, head });
@@ -261,7 +261,7 @@ describe('toolbar-items: insertBlockLine', () => {
   });
 
   test('5. empty doc: both omitted -- the inserted text becomes the sole (formerly empty) block, not a second one', () => {
-    const ed = new WgEditor(); // len()===0, blockCount()===1 (one empty PARAGRAPH)
+    const ed = new TpwEditor(); // len()===0, blockCount()===1 (one empty PARAGRAPH)
     assert.equal(ed.len(), 0);
     assert.equal(ed.blockCount(), 1);
     const { view, calls } = recordingView(ed, 4, { delegate: true, head: 0 });
@@ -282,7 +282,7 @@ describe('toolbar-items: insertBlockLine', () => {
   });
 
   test('6. [supplementary] caret at start-of-block mid-doc (immediately preceded by the previous block\'s own separator): leading omitted, trailing added', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('before\nafter', 1);
     const head = 7; // right after "before\n" -- the very start of "after"
     const { view, calls } = recordingView(ed, 4, { delegate: true, head });
@@ -301,7 +301,7 @@ describe('toolbar-items: insertBlockLine', () => {
   });
 
   test('7. [supplementary] no-op text ("") still inserts a real (empty) block, never throws -- not a documented case but must not crash', () => {
-    const ed = new WgEditor();
+    const ed = new TpwEditor();
     ed.load('before\nafter', 1);
     const { view } = recordingView(ed, 4, { delegate: true, head: ed.len() });
     assert.doesNotThrow(() => insertBlockLine(view, ''));

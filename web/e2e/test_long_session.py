@@ -14,12 +14,12 @@ from workday import Desk, Worker, kept, report_html
 
 workday.TIMED = 0  # no pauses for a clock
 
-LOAD = """(html) => { wg.view.selectAll(); wd.pasteHtml(html); wg.editor.clearHistory(); }"""
+LOAD = """(html) => { tpw.view.selectAll(); wd.pasteHtml(html); tpw.editor.clearHistory(); }"""
 
 # Work that leaves the document as it was, `n` times over: whatever is more at
 # the end is something the editor kept.
 ROUND = r"""async ({ n }) => {
-  const { view: v, editor: e, comments, suggestions, find } = wg;
+  const { view: v, editor: e, comments, suggestions, find } = tpw;
   const frame = () => new Promise((r) => requestAnimationFrame(r));
   const home = v.leaves.find((l) => l.kind === 0 && l.depth === 0 && l.len > 100).start + 10;
   const hash = e.docHash();
@@ -110,14 +110,14 @@ def a_short_day_loses_nothing_and_leaves_no_more_than_the_document(ed):
     s = cdp(ed)
     s.send('Performance.enable')
     old = kept(ed.page, s)
-    doc = w.js('() => JSON.stringify(wg.editor.toJSON())')
-    threads = w.js('() => JSON.stringify(wg.comments.store.snapshot())')
+    doc = w.js('() => JSON.stringify(tpw.editor.toJSON())')
+    threads = w.js('() => JSON.stringify(tpw.comments.store.snapshot())')
     ed.open()
     w.js("""([doc, threads]) => {
-      wg.comments.store.load(JSON.parse(threads));
-      wg.view.applyUntracked((e) => e.fromJSON(JSON.parse(doc)));
-      wg.view.refresh();
-      wg.view.focus();
+      tpw.comments.store.load(JSON.parse(threads));
+      tpw.view.applyUntracked((e) => e.fromJSON(JSON.parse(doc)));
+      tpw.view.refresh();
+      tpw.view.focus();
     }""", [doc, threads])
     ed.page.wait_for_timeout(500)
     new = kept(ed.page, s)
@@ -131,7 +131,7 @@ def three_people_share_a_short_day(ed):
     open_collab(ed.page, 'wasm', 'clients=3&latency=0')
     desk = Desk()
     team = [Worker(ed.page, desk, 20 + i, client=i) for i in range(3)]
-    ids = ed.js('[...wgc.clients.keys()]')
+    ids = ed.js('[...tpwc.clients.keys()]')
 
     def turn(i):
         ed.js('(i) => { window.wdClient = i; }', i)
@@ -143,17 +143,17 @@ def three_people_share_a_short_day(ed):
         # Each of them once works on without a connection.
         away = ids[part] if part < 3 else None
         if away:
-            ed.js('(id) => wgc.setOffline(id, true)', away)
+            ed.js('(id) => tpwc.setOffline(id, true)', away)
         for i in [0, 1, 2] * 3:
             turn(i).task()
         if away:
-            ed.js('(id) => wgc.setOffline(id, false)', away)
+            ed.js('(id) => tpwc.setOffline(id, false)', away)
         wait_converged(ed.page)
         turn(part % 3).review()
         wait_converged(ed.page)
     for i in range(3):
         eq(desk.check(lambda words: turn(i).js('(x) => wd.count(x)', words)), [], ids[i])
-    eq(ed.js('new Set([...wgc.clients.values()].map((c) => JSON.stringify([...c.comments.store.threads.values()].sort((a, b) => (a.id < b.id ? -1 : 1))))).size'), 1)
+    eq(ed.js('new Set([...tpwc.clients.values()].map((c) => JSON.stringify([...c.comments.store.threads.values()].sort((a, b) => (a.id < b.id ? -1 : 1))))).size'), 1)
 
 
 OPEN_AND_CLOSE = """async ([n, html]) => {
@@ -199,8 +199,8 @@ def an_editor_of_one_person_keeps_no_changes_for_a_server(ed):
     ed.open()
     out = ed.js("""(async () => {
       const { createEditor } = await import('/src/index.js');
-      const { WgEditor } = await (await import('/src/backend.js')).loadBackend();
-      const own = new WgEditor();
+      const { TpwEditor } = await (await import('/src/backend.js')).loadBackend();
+      const own = new TpwEditor();
       own.load('a line of text', 0);
       const seen = [];
       for (const opts of [{ doc: 'a line of text' }, { editor: own }]) {

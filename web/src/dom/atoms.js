@@ -43,10 +43,10 @@ const image = {
       if (atom.width) el.style.width = `${atom.width}px`;
     } else {
       el = doc.createElement('span');
-      el.className = 'wg-image-missing';
+      el.className = 'tpw-image-missing';
       asPicture(el, atom.alt || t('image.noAlt')).textContent = atom.alt || t('image.label');
     }
-    el.classList.add('wg-image');
+    el.classList.add('tpw-image');
     return el;
   },
 };
@@ -58,7 +58,7 @@ const math = {
   },
   toDOM(atom, { doc }) {
     const el = doc.createElement('span');
-    el.className = 'wg-math';
+    el.className = 'tpw-math';
     const parsed = parseMath(atom.src);
     const drawn = asPicture(el, t('math.label', atom.src));
     if (parsed.ok) for (const n of parsed.nodes) drawn.appendChild(mathNode(doc, n));
@@ -74,15 +74,15 @@ function mathNode(doc, node) {
     el.append(...kids);
     return el;
   };
-  const seq = (nodes) => span('wg-math-seq', ...nodes.map((n) => mathNode(doc, n)));
+  const seq = (nodes) => span('tpw-math-seq', ...nodes.map((n) => mathNode(doc, n)));
   switch (node.t) {
     case 'text':
     case 'sym':
       return doc.createTextNode(node.s);
     case 'frac':
-      return span('wg-math-frac', span('wg-math-frac-num', seq(node.num)), span('wg-math-frac-den', seq(node.den)));
+      return span('tpw-math-frac', span('tpw-math-frac-num', seq(node.num)), span('tpw-math-frac-den', seq(node.den)));
     case 'sqrt':
-      return span('wg-math-sqrt', span('wg-math-sqrt-glyph', '√'), span('wg-math-sqrt-arg', seq(node.arg)));
+      return span('tpw-math-sqrt', span('tpw-math-sqrt-glyph', '√'), span('tpw-math-sqrt-arg', seq(node.arg)));
     case 'sup':
     case 'sub': {
       const tag = doc.createElement(node.t);
@@ -120,8 +120,8 @@ const toc = {
 
 // The first three are written as images, so they are asked before those.
 const builtIn = {
-  'page-break': separator('page-break', 'wg-page-break', 'break.page', true),
-  line: separator('line', 'wg-rule', 'break.line', false),
+  'page-break': separator('page-break', 'tpw-page-break', 'break.page', true),
+  line: separator('line', 'tpw-rule', 'break.line', false),
   toc,
   image,
   math,
@@ -162,13 +162,13 @@ export class AtomRegistry {
     } catch (err) {
       this._report(atom.type, 'toDOM', err);
       el = view.doc.createElement('span');
-      el.className = 'wg-atom-failed';
+      el.className = 'tpw-atom-failed';
       el.textContent = row.text;
     }
     el.setAttribute('contenteditable', 'false');
-    el.setAttribute('data-wg-atom', atom.type);
-    el.setAttribute('data-wg-len', String(row.len));
-    el.setAttribute('data-wg-text', row.text);
+    el.setAttribute('data-tpw-atom', atom.type);
+    el.setAttribute('data-tpw-len', String(row.len));
+    el.setAttribute('data-tpw-text', row.text);
     return el;
   }
 

@@ -25,7 +25,7 @@ export class ContentsBlocks {
   constructor(view) {
     this.view = view;
     // For ids on paper, where a page can have several editors.
-    this.id = `wg-${++views}`;
+    this.id = `tpw-${++views}`;
     // Those drawn, by element: { levels, list }, `list` what is in it.
     this.blocks = new Map();
     this._stop = null;
@@ -34,7 +34,7 @@ export class ContentsBlocks {
   // The element for a contents block with `levels` levels.
   draw(levels) {
     const el = this.view.doc.createElement('span');
-    el.className = 'wg-toc';
+    el.className = 'tpw-toc';
     el.setAttribute('aria-label', t('toc.label'));
     el.addEventListener('keydown', (e) => this._onKeyDown(e));
     this.blocks.set(el, { levels, list: null });
@@ -72,7 +72,7 @@ export class ContentsBlocks {
     if (!list?.length) {
       block.list = [];
       const note = doc.createElement('span');
-      note.className = 'wg-toc-empty';
+      note.className = 'tpw-toc-empty';
       note.textContent = list ? t('toc.empty') : t('toc.reading');
       el.replaceChildren(note);
       return;
@@ -96,12 +96,12 @@ export class ContentsBlocks {
   _line(h, depth) {
     const { doc } = this.view;
     const line = doc.createElement('span');
-    line.className = 'wg-toc-line';
+    line.className = 'tpw-toc-line';
     line.setAttribute('role', 'listitem');
     // Firefox gives no <a> in text that can be edited the focus, and dragging one
     // would take its address where here the block goes.
     const link = doc.createElement('span');
-    link.className = 'wg-toc-link';
+    link.className = 'tpw-toc-link';
     link.setAttribute('role', 'link');
     link.tabIndex = -1;
     link.dir = 'auto';
@@ -112,18 +112,18 @@ export class ContentsBlocks {
 
   _say(line, { text }, depth) {
     line.setAttribute('aria-level', String(depth + 1));
-    line.style.setProperty('--wg-depth', String(depth));
+    line.style.setProperty('--tpw-depth', String(depth));
     if (line.firstChild.textContent !== text) line.firstChild.textContent = text;
   }
 
   linksIn(el) {
-    return [...el.getElementsByClassName('wg-toc-link')];
+    return [...el.getElementsByClassName('tpw-toc-link')];
   }
 
   // With the text locked, Tab gets to the links. In text that can be edited it
   // would stop there each time it comes back to the text.
   _tabStop(el) {
-    const first = el.querySelector('.wg-toc-link');
+    const first = el.querySelector('.tpw-toc-link');
     const stop = el.querySelector('[tabindex="0"]');
     if (stop && stop !== first) stop.tabIndex = -1;
     if (first) first.tabIndex = this.view.readOnly ? 0 : -1;
@@ -136,7 +136,7 @@ export class ContentsBlocks {
   // Goes to the heading of an entry's link. The document may have changed since
   // the entry was drawn.
   follow(link) {
-    const el = link.closest('.wg-toc');
+    const el = link.closest('.tpw-toc');
     const k = this.linksIn(el).indexOf(link);
     const drawn = this.blocks.get(el)?.list[k];
     if (!drawn) return;
@@ -152,14 +152,14 @@ export class ContentsBlocks {
     const { anchor, head } = view.getSelection();
     const leaf = view.index.leafAt(Math.min(anchor, head));
     if (leaf?.atom?.type !== 'toc') return false;
-    const el = view._leafRowAt(leaf.start)?.el?.querySelector('.wg-toc');
+    const el = view._leafRowAt(leaf.start)?.el?.querySelector('.tpw-toc');
     const first = el && this.linksIn(el)[0];
     first?.focus();
     return true;
   }
 
   _onKeyDown(e) {
-    const link = e.target.closest('.wg-toc-link');
+    const link = e.target.closest('.tpw-toc-link');
     if (!link || e.ctrlKey || e.metaKey || e.altKey) return;
     // What the text does with a key is about the selection.
     e.stopPropagation();

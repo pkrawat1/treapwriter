@@ -7,11 +7,11 @@ from pdf import page_sizes, page_texts
 from test_export import DOCX, download, open_menu, pick_file, wait_frames
 from test_print import embed, paras
 
-DIALOG = '.wg-page-dialog'
-SETUP = "(async () => (await import('/src/index.js')).getPageSetup(wg.view))()"
+DIALOG = '.tpw-page-dialog'
+SETUP = "(async () => (await import('/src/index.js')).getPageSetup(tpw.view))()"
 
 
-def set_up(ed, changes, view='wg.view'):
+def set_up(ed, changes, view='tpw.view'):
     return ed.js(f"async (c) => (await import('/src/index.js')).setPageSetup({view}, c)", changes)
 
 
@@ -19,7 +19,7 @@ def fill(ed, name, text):
     """Types over the field with this name; `name` may start with its group."""
     ed.js("""(name) => {
       const at = name.split(': ');
-      const root = [...document.querySelectorAll('.wg-page-dialog fieldset')].find((f) => at[1] && f.querySelector('legend').textContent.startsWith(at[0])) ?? document.querySelector('.wg-page-dialog');
+      const root = [...document.querySelectorAll('.tpw-page-dialog fieldset')].find((f) => at[1] && f.querySelector('legend').textContent.startsWith(at[0])) ?? document.querySelector('.tpw-page-dialog');
       const label = [...root.querySelectorAll('label')].find((l) => l.textContent === at.at(-1));
       const input = label.querySelector('input');
       input.focus();
@@ -30,7 +30,7 @@ def fill(ed, name, text):
 
 def open_dialog(ed):
     open_menu(ed)
-    ed.page.click('.wg-file-menu >> text=Page setup')
+    ed.page.click('.tpw-file-menu >> text=Page setup')
     ed.page.wait_for_selector(DIALOG)
 
 
@@ -44,7 +44,7 @@ def a_writer_sets_the_pages_with_the_keyboard(ed):
     ed.open()
     ed.js("document.documentElement.lang = 'de-DE'")
     ed.caret('Lists', 2)
-    steps = ed.js('wg.editor.undoStep()')
+    steps = ed.js('tpw.editor.undoStep()')
     blocks = ed.leaves()
     open_dialog(ed)
     eq(ed.js("document.activeElement.closest('label').textContent.startsWith('Paper size')"), True)
@@ -53,7 +53,7 @@ def a_writer_sets_the_pages_with_the_keyboard(ed):
     ed.press('Tab')
     ed.press('ArrowRight')
     fill(ed, 'Margins: Left', '3,5')
-    eq(ed.js("document.querySelectorAll('.wg-page-dialog select')[1].value"), 'custom')
+    eq(ed.js("document.querySelectorAll('.tpw-page-dialog select')[1].value"), 'custom')
     fill(ed, 'Header: Left', 'My essay')
     fill(ed, 'Footer: Middle', 'Page ')
     ed.page.click('[data-field=page]')
@@ -64,11 +64,11 @@ def a_writer_sets_the_pages_with_the_keyboard(ed):
     got = ed.js(SETUP)
     eq([got['paper'], got['landscape'], got['margins']['left'], got['margins']['top'], got['header']['left'], got['footer']['center']],
        ['A5', True, 35, 20, 'My essay', 'Page {page} of {pages}'])
-    assert ed.js('wg.view.hasFocus()')
+    assert ed.js('tpw.view.hasFocus()')
     eq(ed.leaves(), blocks)
     ed.press('Mod+z')
-    eq(ed.js('wg.editor.undoStep()'), steps)
-    eq(ed.js('wg.editor.pageSetup()'), {})
+    eq(ed.js('tpw.editor.undoStep()'), steps)
+    eq(ed.js('tpw.editor.pageSetup()'), {})
     ed.press('Mod+Shift+z')
     eq(ed.js(SETUP), got)
     eq(ed.leaves(), blocks)
@@ -83,39 +83,39 @@ def the_dialog_refuses_what_leaves_no_room_and_escape_changes_nothing(ed):
     for value in ('9', 'x', '-1'):
         fill(ed, 'Margins: Left', value)
         ed.press('Enter')
-        eq(ed.js("[document.querySelector('.wg-page-error').textContent.length > 0, document.activeElement.getAttribute('aria-invalid')]"), [True, 'true'])
+        eq(ed.js("[document.querySelector('.tpw-page-error').textContent.length > 0, document.activeElement.getAttribute('aria-invalid')]"), [True, 'true'])
     fill(ed, 'Margins: Left', '1')
     fill(ed, 'Number of the first page', '1.5')
     ed.press('Enter')
-    eq(ed.js("document.activeElement.classList.contains('wg-page-number')"), True)
+    eq(ed.js("document.activeElement.classList.contains('tpw-page-number')"), True)
     ed.press('Escape')
     ed.page.wait_for_function(f"!document.querySelector('{DIALOG}')")
-    eq(ed.js('[Object.keys(wg.editor.pageSetup()).length, wg.view.hasFocus()]'), [0, True])
+    eq(ed.js('[Object.keys(tpw.editor.pageSetup()).length, tpw.view.hasFocus()]'), [0, True])
     # Nothing was changed, so there is nothing to undo.
     open_dialog(ed)
-    ed.page.click('.wg-page-apply')
+    ed.page.click('.tpw-page-apply')
     ed.page.wait_for_function(f"!document.querySelector('{DIALOG}')")
-    eq(ed.js('[Object.keys(wg.editor.pageSetup()).length, wg.view.canUndo()]'), [0, False])
+    eq(ed.js('[Object.keys(tpw.editor.pageSetup()).length, tpw.view.canUndo()]'), [0, False])
 
 
 @test
 def nobody_sets_the_pages_of_a_locked_document(ed):
     ed.open()
     open_dialog(ed)
-    ed.js('wg.view.setReadOnly(true)')
+    ed.js('tpw.view.setReadOnly(true)')
     ed.page.wait_for_function(f"!document.querySelector('{DIALOG}')")
     open_menu(ed)
-    eq(ed.js("[...document.querySelectorAll('.wg-file-menu button')].find((b) => b.textContent.startsWith('Page setup')).disabled"), True)
+    eq(ed.js("[...document.querySelectorAll('.tpw-file-menu button')].find((b) => b.textContent.startsWith('Page setup')).disabled"), True)
     ed.press('Escape')
-    eq(ed.js("(async () => (await import('/src/index.js')).openPageSetup(wg.view))()"), False)
+    eq(ed.js("(async () => (await import('/src/index.js')).openPageSetup(tpw.view))()"), False)
     eq(set_up(ed, {'paper': 'A5'}), False)
-    eq(ed.js('wg.editor.pageSetup()'), {})
+    eq(ed.js('tpw.editor.pageSetup()'), {})
 
 
 @test
 def it_is_no_suggestion(ed):
     ed.open()
-    ed.js("wg.view.setMode('suggest')")
+    ed.js("tpw.view.setMode('suggest')")
     before = ed.html()
     eq(set_up(ed, {'paper': 'A5'}), True)
     eq(ed.js(SETUP)['paper'], 'A5')
@@ -137,8 +137,8 @@ def it_stays_when_all_the_text_goes(ed):
     ed.press('Mod+a')
     ed.js("""() => {
       const dt = new DataTransfer();
-      dt.setData('text/html', '<h1 data-x-wg-page-size="A3">Other</h1><p>words</p>');
-      wg.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      dt.setData('text/html', '<h1 data-x-tpw-page-size="A3">Other</h1><p>words</p>');
+      tpw.view.root.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     }""")
     eq(ed.texts()[0], 'Other')
     eq(ed.js(SETUP), want)
@@ -149,8 +149,8 @@ def another_document_does_not_get_it(ed):
     ed.open()
     set_up(ed, {'paper': 'A5'})
     pick_file(ed, 'Open file (replace', 'a.md', '# Hi\n\nthere')
-    ed.page.wait_for_function("wg.view.leaves[0].text === 'Hi'")
-    eq(ed.js('wg.editor.pageSetup()'), {})
+    ed.page.wait_for_function("tpw.view.leaves[0].text === 'Hi'")
+    eq(ed.js('tpw.editor.pageSetup()'), {})
 
 
 SHEETS = [
@@ -167,7 +167,7 @@ LINES = {'header': {'left': 'Left {title}', 'right': 'Right'}, 'footer': {'cente
 def each_sheet_has_the_text_and_its_header(ed):
     cells = '\u03b1\u03b2\u03b3\u03b4\u03b5\u03b6\u03b7\u03b8\u03b9\u03ba\u03bb\u03bc'
     wide = ''.join(f'<td>{c}</td>' for c in cells)
-    doc = ('<h1>Report</h1><nav data-wg-toc></nav><p>before<sup><a href="#n1" role="doc-noteref">1</a></sup></p>'
+    doc = ('<h1>Report</h1><nav data-tpw-toc></nav><p>before<sup><a href="#n1" role="doc-noteref">1</a></sup></p>'
            f'<table><tr>{wide}</tr></table>' + paras(150) + '<section role="doc-endnotes"><ol><li id="n1"><p>the note</p></li></ol></section>')
     for changes, size in SHEETS:
         embed(ed, doc)
@@ -186,14 +186,14 @@ def each_sheet_has_the_text_and_its_header(ed):
                 assert 'Left Report' in page and 'Right' in page and f'Page {i + 1} of {len(pages)}' in page, page
         # The page is as it was, and Firefox says what it cannot do.
         eq(ed.js("document.adoptedStyleSheets.filter((s) => s.cssRules[0]?.cssText.startsWith('@page')).length"), 0)
-        said = ed.js("[...document.querySelectorAll('.wg-toast:not([hidden])')].map((t) => t.textContent).join()")
+        said = ed.js("[...document.querySelectorAll('.tpw-toast:not([hidden])')].map((t) => t.textContent).join()")
         eq('does not print headers' in said, FIREFOX)
 
 
 @test(backends=['wasm'])
 def the_first_page_can_be_another_and_have_any_number(ed):
     ed.open()
-    ed.js("(t) => wg.ed.setHTML(t)", paras(150))
+    ed.js("(t) => tpw.ed.setHTML(t)", paras(150))
     set_up(ed, {**LINES, 'differentFirst': True, 'firstNumber': 7, 'firstFooter': {'left': 'Cover'}})
     sizes, pages = printed(ed)
     eq(sizes[0], [210, 297])
@@ -228,7 +228,7 @@ EVIL = '"}</style><img src=x onerror="window.hit=1"><script>window.hit=1</script
 def what_a_peer_puts_there_is_text(ed):
     ed.open()
     ed.js("""(evil) => {
-      for (const [k, v] of Object.entries({ hl: evil, fm: '</style><b>', size: 'A4;} body{display:none}', margins: '1mm;}' })) wg.editor.setBlockAttrAt(0, 'x-wg-page-' + k, v, 9, 0);
+      for (const [k, v] of Object.entries({ hl: evil, fm: '</style><b>', size: 'A4;} body{display:none}', margins: '1mm;}' })) tpw.editor.setBlockAttrAt(0, 'x-tpw-page-' + k, v, 9, 0);
     }""", EVIL)
     _, pages = printed(ed)
     assert 'Lists' in ' '.join(pages)
@@ -265,18 +265,18 @@ def a_word_file_brings_its_pages_and_takes_them_along(ed):
     data = download(ed, 'Export as Word')[1]
     ed.open()
     pick_file(ed, 'Open file (replace', 'essay.docx', data, DOCX)
-    ed.page.wait_for_function("wg.editor.page()")
+    ed.page.wait_for_function("tpw.editor.page()")
     wait_frames(ed)
     eq(ed.js(SETUP), setup)
     open_dialog(ed)
     fill(ed, 'Header: Left', 'Changed')
     ed.press('Enter')
     ed.page.wait_for_function(f"!document.querySelector('{DIALOG}')")
-    eq(ed.js('Object.keys(wg.editor.pageSetup())'), ['x-wg-page-hl'])
+    eq(ed.js('Object.keys(tpw.editor.pageSetup())'), ['x-tpw-page-hl'])
     data = download(ed, 'Export as Word')[1]
     ed.open()
     pick_file(ed, 'Open file (replace', 'essay.docx', data, DOCX)
-    ed.page.wait_for_function("wg.editor.page()")
+    ed.page.wait_for_function("tpw.editor.page()")
     wait_frames(ed)
     eq(ed.js(SETUP), {**setup, 'header': {**setup['header'], 'left': 'Changed'}})
 
@@ -285,11 +285,11 @@ def a_word_file_brings_its_pages_and_takes_them_along(ed):
 def it_fits_a_phone_and_reads_from_the_right(ed):
     ed.open()
     ed.js("Object.assign(document.documentElement, { lang: 'he', dir: 'rtl' })")
-    ed.js("import('/src/index.js').then((m) => m.openPageSetup(wg.view))")
+    ed.js("import('/src/index.js').then((m) => m.openPageSetup(tpw.view))")
     ed.page.wait_for_selector(DIALOG)
     ed.js(f"document.querySelector('{DIALOG} [type=checkbox]').click()")
     got = ed.js(f"""(() => {{
-      const el = document.querySelector('{DIALOG}'), box = el.getBoundingClientRect(), body = el.querySelector('.wg-page-body');
+      const el = document.querySelector('{DIALOG}'), box = el.getBoundingClientRect(), body = el.querySelector('.tpw-page-body');
       const x = (n) => el.querySelectorAll('fieldset')[2].querySelectorAll('input')[n].getBoundingClientRect().left;
       const all = [...el.querySelectorAll('input, select, button')].map((c) => c.getBoundingClientRect());
       return [box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight, body.scrollWidth <= body.clientWidth,
@@ -302,13 +302,13 @@ def it_fits_a_phone_and_reads_from_the_right(ed):
 def an_embedded_editor_has_it_in_its_insert_menu(ed):
     embed(ed, '<p>one</p>')
     ed.js("ed.view.focus()")
-    ed.js("[...document.querySelectorAll('.wg-toolbar button')].find((b) => /^Insert( and outline)?$/.test(b.getAttribute('aria-label') ?? '')).click()")
+    ed.js("[...document.querySelectorAll('.tpw-toolbar button')].find((b) => /^Insert( and outline)?$/.test(b.getAttribute('aria-label') ?? '')).click()")
     ed.js("[...document.querySelectorAll('[role=menuitem], [role=menuitemcheckbox]')].find((b) => b.textContent.startsWith('Page setup')).click()")
     ed.page.wait_for_selector(DIALOG)
     fill(ed, 'Header: Middle', 'Here')
     ed.press('Enter')
     ed.page.wait_for_function(f"!document.querySelector('{DIALOG}')")
-    eq(ed.js("ed.editor.pageSetup()"), {'x-wg-page-hm': 'Here'})
+    eq(ed.js("ed.editor.pageSetup()"), {'x-tpw-page-hm': 'Here'})
     assert ed.js('ed.view.hasFocus()')
     ed.js("import('/src/index.js').then((m) => m.openPageSetup(ed.view))")
     ed.page.wait_for_selector(DIALOG)

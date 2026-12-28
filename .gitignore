@@ -1,7 +1,7 @@
 /target
 node_modules
 /web/pkg
-/crates/wordgard-wasm/pkg-node
+/crates/treapwriter-wasm/pkg-node
 dist
 .DS_Store
 proptest-regressions
