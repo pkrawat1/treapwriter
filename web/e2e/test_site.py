@@ -64,7 +64,7 @@ def wait(ed, expr, arg=None, seconds=20):
 
 
 @contextlib.contextmanager
-def visit(ed, *paths):
+def visit(ed):
     _, base = site()
     asked, said = [], []
     ed.page.on('request', lambda r: asked.append(r.url))
@@ -74,6 +74,8 @@ def visit(ed, *paths):
     answers.clear()
 
     def go(path):
+        # Firefox calls a module that a page left behind an error of that page.
+        rest()
         ed.page.goto(base + path)
         wait(ed, "document.readyState === 'complete'")
         return base + path
@@ -81,8 +83,12 @@ def visit(ed, *paths):
     def check():
         eq(ed.js('window.__refused'), [], 'refused by the policy')
 
+    def rest():
+        wait(ed, "!document.querySelector('.stage[aria-busy]')")
+
     go.check = check
     yield go
+    rest()
     check()
     eq(said, [])
     eq([a for a in answers if a[1] >= 400], [])
@@ -91,11 +97,7 @@ def visit(ed, *paths):
 
 def start(ed, id):
     ed.js("(id) => document.getElementById(id).scrollIntoView({ block: 'center' })", id)
-    at = ed.js('scrollY')
     wait(ed, "(id) => document.querySelector(`#${id} .tpw-dom`) && !document.querySelector(`#${id} .stage[aria-busy]`)", id)
-    # The ones around it start as well, and none may move the page under a visitor.
-    wait(ed, "!document.querySelector('.offstage')")
-    eq(ed.js('scrollY'), at, f'{id} scrolls the page')
 
 
 def text(ed, id, nth=0):
@@ -234,6 +236,26 @@ def each_example_starts_near_the_view_takes_text_and_starts_afresh(ed):
             start(ed, id)
             eq(text(ed, id), before, id)
             go.check()
+
+
+@test(backends=['wasm'])
+def an_example_that_starts_takes_neither_the_caret_nor_the_page(ed):
+    with visit(ed) as go:
+        go('')
+        start(ed, 'together')
+        # Not type_in, whose clicks and scrolling would hide what the others do.
+        ed.js("document.querySelector('#together .tpw-dom').focus()")
+        ed.press('Mod+a')
+        at = ed.js('scrollY')
+        for again in ('versions', 'review', 'full', 'files'):
+            ed.js("(id) => document.querySelector(`#${id} .again`).click()", again)
+            # It gives the focus to its button at the end, as after a click.
+            for i in range(5):
+                eq(ed.js("getSelection().anchorNode.parentElement.closest('.example')?.id"), 'together', again)
+                time.sleep(0.05)
+            wait(ed, "(id) => !document.querySelector(`#${id} .again`).disabled", again)
+            eq(ed.js("getSelection().anchorNode.parentElement.closest('.example')?.id"), 'together', again)
+            eq(ed.js('scrollY'), at, again)
 
 
 @test(backends=['wasm'])
