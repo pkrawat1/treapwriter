@@ -628,7 +628,7 @@ export class FindBar {
     c.dataset.index = String(this.index);
     const has = n > 0;
     this.prevBtn.disabled = this.nextBtn.disabled = !has;
-    this._syncReplaceButtons();
+    this.replaceBtn.disabled = this.replaceAllBtn.disabled = !has || Boolean(this.view?.readOnly);
   }
 
   // Puts the focus on `el` when it is in the bar. A button that has nothing
