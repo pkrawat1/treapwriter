@@ -354,7 +354,11 @@ The usual cause of a slow key is work that grows with the document: `editor.text
 
 ## The website
 
-[scripts/build-site.mjs](../scripts/build-site.mjs) makes the website in `dist-site`: the examples of [site/](../site), and these guides, which it reads with the editor's own Markdown import. It copies only the files that a page loads, and stops at a link in a guide that leads nowhere. [scripts/publish-site.sh](../scripts/publish-site.sh) pushes the result to the branch `gh-pages`. It wants a clean tree, the commit that the remote's `main` has, and a `web/pkg` that is no older than the Rust sources. [test_site.py](../web/e2e/test_site.py) opens every page and types in every example.
+[scripts/build-site.mjs](../scripts/build-site.mjs) makes the website in `dist-site`: the examples of [site/](../site), and these guides, which it reads with the editor's own Markdown import. It copies only the files that a page loads, and stops at a link in a guide that leads nowhere.
+
+The code in [plugins.md](plugins.md) runs on the website, in an editor right below it. The build takes it from the guide and writes it into a module of [site/live/](../site/live), which has what the code needs around it, such as `ed` and a text. [site/live.mjs](../site/live.mjs) says which module belongs to which heading, what the reader should try, and which names the module and the code share. The build stops when a heading, a block of code or one of those names is gone, and when a new block of code has no example. It does not run anything, so after a change to the code run the test below.
+
+[scripts/publish-site.sh](../scripts/publish-site.sh) pushes the result to the branch `gh-pages`. It wants a clean tree, the commit that the remote's `main` has, and a `web/pkg` that is no older than the Rust sources. [test_site.py](../web/e2e/test_site.py) opens every page and types in every example, and does in each one of the guide what the text above it says.
 
 ## Recipes
 
