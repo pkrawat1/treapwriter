@@ -85,8 +85,13 @@ def visit(ed):
         eq(ed.js('window.__refused'), [], 'refused by the policy')
 
     def rest():
-        # The examples near the top start a moment after the page is complete.
-        wait(ed, "(!document.getElementById('full') || document.querySelector('#full .tpw-dom')) && !document.querySelector('.stage[aria-busy]')")
+        # An example starts a moment after it comes near, which front.js calls
+        # 500 pixels.
+        wait(ed, """[...document.querySelectorAll('.example')].every((e) => {
+          const { top, bottom } = e.getBoundingClientRect();
+          const far = top > innerHeight + 500 || bottom < -500;
+          return !e.querySelector('.stage[aria-busy]') && (far || e.querySelector('.tpw-dom'));
+        })""")
 
     go.check = check
     yield go
