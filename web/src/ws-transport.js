@@ -622,6 +622,8 @@ export class WsTransport {
         this.editor.collabJoin(checkpoint.version);
       } else {
         this.editor.load(text, author);
+        // At version 0 nothing else tells a host's load that peers have it too.
+        this.editor.collabJoin(0);
       }
       this.history = [];
       this.lastSent = null;

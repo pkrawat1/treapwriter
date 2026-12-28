@@ -180,6 +180,17 @@ test('two clients with concurrent edits and an offline spell converge with the s
   }
 });
 
+test('an editor in a document nobody has edited yet knows that the server has it', async () => {
+  const s = await startServer();
+  try {
+    const a = makeClient(s.addr, 'untouched', 1);
+    await waitFor(() => a.t.status === 'online');
+    assert.deepEqual([a.editor.collabVersion(), a.editor.collabJoined()], [0, true]);
+  } finally {
+    stopServer(s);
+  }
+});
+
 test('a client keeps editing through a server restart and resumes from the log', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'treapwriter-ws-'));
   let server = await startServer(['--data', dir]);

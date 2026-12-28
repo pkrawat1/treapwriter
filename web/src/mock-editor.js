@@ -770,6 +770,7 @@ export class TpwEditor {
     this._blockSplice = null;
     this.logEntries = [];
     this._collabVersion = 0;
+    this._joined = false;
     this._unconfirmed = [];
     // Mirrors CollabClient: how many steps have left `_unconfirmed`, and the
     // number of the first one collabSendable() never returned.
@@ -2111,8 +2112,21 @@ export class TpwEditor {
     return this._collabVersion;
   }
 
+  collabJoin(version) {
+    this._collabVersion = version;
+    this._joined = true;
+    this._gone += this._unconfirmed.length;
+    this._unconfirmed = [];
+    this._offered = this._gone;
+  }
+
+  collabJoined() {
+    return this._joined || this._collabVersion > 0;
+  }
+
   collabSendable() {
     this._offered = this._gone + this._unconfirmed.length;
+    this._joined ||= this._unconfirmed.length > 0;
     return this.collabPending();
   }
 

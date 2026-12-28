@@ -622,6 +622,13 @@ impl TpwEditor {
         self.inner.collab_join(version as u64);
     }
 
+    /// Whether a server has this document too: `collabJoin` was called since
+    /// the last load, or changes were sent or received.
+    #[wasm_bindgen(js_name = collabJoined)]
+    pub fn collab_joined(&self) -> bool {
+        self.inner.collab_joined()
+    }
+
     /// Say that nobody else edits this document, so that a long session does
     /// not keep every change for a server to ask for. `collabSendable`,
     /// `collabReceive` and `collabJoin` take it back, and so does a load. Once changes are gone,

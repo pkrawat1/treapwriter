@@ -133,7 +133,7 @@ ed.setJSON(snapshot);
 
 Undo never goes back past a load. `setJSON` throws for something that is no snapshot, and the document stays as it was.
 
-Do not use the two setters in a collaboration session, since peers would go on editing the old document. They throw once the document has had an edit there. In one that nobody has edited yet they do not, no peer sees the new text, and the server refuses the next edit and puts its own text back. Replace the text with an edit instead:
+Do not use the two setters in a collaboration session, since peers would go on editing the old document. They throw there. Replace the text with an edit instead:
 
 ```js
 import { htmlToIR, importIR } from '/web/src/index.js';

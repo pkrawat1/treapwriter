@@ -434,6 +434,27 @@ export const scenarios = [
     expected: [],
   },
   {
+    name: 'an editor says whether a server has its document, also at version 0',
+    run({ TpwEditor }) {
+      const own = editor(TpwEditor, 'ab');
+      const told = [own.collabJoined()];
+      own.applyEdit(at(own, 0, 1), at(own, 0, 1), '1', 1, 0);
+      told.push(own.collabJoined());
+      const sent = own.collabSendable();
+      told.push(own.collabJoined());
+      const peer = editor(TpwEditor, 'ab');
+      peer.collabJoin(0);
+      told.push(peer.collabJoined(), peer.collabVersion());
+      peer.load('other', 0);
+      told.push(peer.collabJoined());
+      peer.load('ab', 0);
+      peer.collabReceive(sent.batch, false, []);
+      told.push(peer.collabJoined());
+      return told;
+    },
+    expected: [false, false, true, true, 0, false, true],
+  },
+  {
     name: 'mapCarets keeps a caret behind its own text and no other',
     run({ TpwEditor }) {
       const e = editor(TpwEditor, 'ab');

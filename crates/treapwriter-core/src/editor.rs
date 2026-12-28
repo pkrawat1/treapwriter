@@ -220,6 +220,8 @@ pub struct Editor {
     feed: ChangeFeed,
     past: Past,
     alone: Cell<Alone>,
+    /// See [`Editor::collab_joined`].
+    joined: Cell<bool>,
     /// Each [`attr::OF_DOCUMENT`] of a block that went, until the document has
     /// another.
     lost: page::Held,
@@ -657,6 +659,7 @@ impl Editor {
             history: History::new(),
             past: Past::default(),
             alone: Cell::new(Alone::No),
+            joined: Cell::new(false),
             lost: Default::default(),
             just_lost: 0,
             page_edits: Vec::new(),
@@ -734,6 +737,7 @@ impl Editor {
         self.remote_unbalanced = false;
         self.collab.reset(author);
         self.alone.set(Alone::No);
+        self.joined.set(false);
         self.base = None;
         self.log.clear();
         self.local_author = author;
@@ -5023,10 +5027,18 @@ impl Editor {
     /// confirming from there instead of replaying the whole log.
     pub fn collab_join(&mut self, version: u64) {
         self.alone.set(Alone::No);
+        self.joined.set(true);
         self.collab.version = version;
         self.collab.discard();
         self.base = None;
         self.past.clear(self.collab.next_id(), version);
+    }
+
+    /// Whether an authority has this document too, so that a load here would
+    /// leave everyone else with another one. The version alone does not say it:
+    /// it is 0 until somebody edits.
+    pub fn collab_joined(&self) -> bool {
+        self.alone.get() == Alone::No && (self.joined.get() || self.collab.version > 0)
     }
 
     /// Whether a peer's batch left a block half open or half closed, which
@@ -5046,7 +5058,11 @@ impl Editor {
             return None;
         }
         self.alone.set(Alone::No);
-        self.collab.sendable()
+        let sendable = self.collab.sendable();
+        if sendable.is_some() {
+            self.joined.set(true);
+        }
+        sendable
     }
 
     /// What [`Editor::collab_sendable`] would return.

@@ -177,7 +177,7 @@ Repair is needed because two edits can each be fine and not fit together, as whe
 
 `docHash()` covers the text, authors, marks, blocks and attributes. It leaves out deleted text and undo history. Clients at the same version with nothing waiting must have the same hash, and most of the random tests check just that.
 
-An editor with no server would keep its steps for ever. `setAlone(true)` lets it drop them, after which `collabSendable` throws until the next load or `collabJoin`.
+An editor with no server would keep its steps for ever. `setAlone(true)` lets it drop them, after which `collabSendable` throws until the next load or `collabJoin`. `collabJoined` says whether a server has the document too. A transport of your own calls `collabJoin(version)` after each load, also at version 0, or `setHTML` and `setJSON` cannot tell that peers would be left behind.
 
 ## Undo and redo
 

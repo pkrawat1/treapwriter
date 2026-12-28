@@ -295,7 +295,7 @@ function handle(view, ui, convert, destroy, alone) {
   const load = (doc) => {
     // It would replace this copy and tell no one, so peers would be left
     // editing another document.
-    if (editor.collabVersion() > 0) throw new Error('treapwriter: this editor is in a collaboration session, so its document is not replaced but edited; see importIR and restoreJSON');
+    if (editor.collabJoined()) throw new Error('treapwriter: this editor is in a collaboration session, so its document is not replaced but edited; see importIR and restoreJSON');
     const snapshot = toSnapshot(editor.constructor, doc, convert);
     ui.versions?.leave({ focus: false });
     ui.versions?.before('file');

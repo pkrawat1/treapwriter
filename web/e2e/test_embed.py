@@ -433,6 +433,23 @@ def a_shared_document_is_not_replaced_behind_the_peers(ed):
 
 
 @test
+def nor_is_one_that_nobody_has_edited_yet(ed):
+    open_page(ed)
+    mount(ed, "doc: 'shared'")
+    ed.js('''(async () => {
+      const own = new tpw.editor.constructor();
+      own.load('shared', 0);
+      own.collabJoin(0);
+      tpw.destroy();
+      window.tpw = await treapwriter.createEditor({ parent: document.getElementById('host'), editor: own });
+    })()''')
+    out = ed.js('''[() => tpw.setHTML('<p>mine</p>'), () => tpw.setJSON({ v: 1, blocks: [{ kind: 0, depth: 0, runs: [{ text: 'mine', author: 1 }] }] })].map((load) => {
+      try { load(); return 'loaded'; } catch (e) { return e.message.includes('collaboration'); }
+    })''')
+    eq([out, text(ed)], [[True, True], 'shared'])
+
+
+@test
 def a_composition_is_given_up_when_another_document_opens(ed):
     open_page(ed)
     mount(ed, "doc: 'word'")
