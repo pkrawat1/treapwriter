@@ -61,6 +61,46 @@ def written_and_back_by_the_keyboard(ed):
 
 
 @test
+def a_note_that_begins_with_a_list_item_has_its_number(ed):
+    doc(ed, ['one two', 'three'])
+    add(ed, 'one', 3, 'first of one')
+    add(ed, 'three', None, 'first of three')
+    ed.press('Enter')
+    ed.type('second of three')
+    look = """(() => wg.view.leaves.filter((r) => r.el.classList.contains('wg-note')).map((r) => {
+      const [box, before, marker] = [r.el.getBoundingClientRect(), getComputedStyle(r.el, '::before'), getComputedStyle(r.el, '::marker')];
+      const text = document.createRange();
+      text.selectNodeContents(r.el);
+      // The number, how far left of the words it ends, and whether it is in the page.
+      const said = (style) => (style.content.startsWith('"') ? style.content.replaceAll('"', '').trim() : '');
+      const at = said(before) ? box.left + parseFloat(before.left) + parseFloat(before.width) : box.left;
+      return [r.el.nodeName, said(before) || said(marker), Math.round(text.getBoundingClientRect().left - at) > 0, at > wg.view.root.getBoundingClientRect().left];
+    }))()"""
+    eq(ed.js(look), [['P', '1.', True, True], ['P', '2.', True, True], ['P', '', True, True]])
+    for keys, tag in (('Mod+Shift+8', 'LI'), ('Mod+Shift+7', 'LI'), ('Mod+Shift+9', 'LI')):
+        ed.caret('first of three', 3)
+        ed.press(keys)
+        eq(ed.js(look), [['P', '1.', True, True], [tag, '2.', True, True], ['P', '', True, True]], keys)
+    eq(ed.leaf('first of three')['kind'], 14)
+    # The box of a checklist item is still one to tick, and its number leads back.
+    box = ed.js("(() => { const b = wg.view.leaves.find((r) => r.text === 'first of three').el.getBoundingClientRect(); return [b.left, b.top + b.height / 2]; })()")
+    ed.page.mouse.click(box[0] + 10, box[1])
+    eq(ed.js("wg.view.leaves.find((r) => r.text === 'first of three').el.dataset.checked"), 'true')
+    ed.press('Mod+Shift+8')
+    eq(ed.leaf('first of three')['kind'], 9)
+    box = ed.js("(() => { const b = wg.view.leaves.find((r) => r.text === 'first of three').el.getBoundingClientRect(); return [b.left, b.top + b.height / 2]; })()")
+    ed.page.mouse.click(box[0] - 44, box[1])
+    eq(at(ed), ['three#', 6, 6], 'back by a click on the number')
+    # A list that goes on from the text into the notes has it only from the note on.
+    ed.caret('three', 0)
+    ed.press('Mod+Shift+8')
+    ed.caret('second of three', 0)
+    ed.press('Mod+Shift+8')
+    shifts = ed.js("wg.view.leaves.filter((r) => r.el.nodeName === 'LI').map((r) => [r.el.classList.contains('wg-note'), parseFloat(getComputedStyle(r.el).marginInlineStart) > 0])")
+    eq(shifts, [[False, False], [True, True], [True, True]])
+
+
+@test
 def by_the_menu_and_one_undo_step(ed):
     doc(ed, ['one two'])
     ed.caret('one', 3)

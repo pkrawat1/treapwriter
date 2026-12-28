@@ -230,7 +230,8 @@ export function noteClick(view, e) {
   if (!el || !view.root.contains(el) || anchor !== head) return false;
   const box = el.getBoundingClientRect();
   const style = getComputedStyle(el);
-  const room = parseFloat(style.paddingInlineStart) || 0;
+  // That of a list item is outside of it, and its own room is for its box.
+  const room = el.nodeName === 'LI' ? 0 : parseFloat(style.paddingInlineStart) || 0;
   const inNumber = style.direction === 'rtl' ? e.clientX > box.right - room : e.clientX < box.left + room;
   return inNumber && goToReference(view, noteId(el.wgRow?.attrs));
 }

@@ -928,6 +928,12 @@
   padding-inline-start: 2.4em;
 }
 
+/* A list item has its marker at its edge, so it stands in as far as the
+   paragraphs of its note, and the number is out before the marker. */
+.wg-dom li.wg-note {
+  margin-inline-start: 2.4em;
+}
+
 /* Kept apart from the text by a line, as on a printed page. */
 .wg-dom .wg-note-first {
   margin-top: 2.2em;
@@ -942,7 +948,7 @@
   border-top: 1px solid var(--wg-border);
 }
 
-.wg-dom .wg-note[data-note-number]:not(li)::before {
+.wg-dom .wg-note[data-note-number]:not([data-kind='14'])::before {
   content: attr(data-note-number) '.';
   position: absolute;
   inset-inline-start: 0;
@@ -950,6 +956,17 @@
   color: var(--wg-link);
   text-align: end;
   cursor: pointer;
+}
+
+/* Left of the room for the marker and of the margin above. */
+.wg-dom li.wg-note[data-note-number]:not([data-kind='14'])::before {
+  inset-inline-start: -4em;
+}
+
+/* A checklist item has its box in ::before and no marker. */
+.wg-dom li[data-kind='14'].wg-note[data-note-number]::marker {
+  content: attr(data-note-number) '.\2002';
+  color: var(--wg-link);
 }
 
 .wg-dom .wg-note-link {
