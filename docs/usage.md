@@ -1,6 +1,6 @@
 # Using the editor in your page
 
-This guide is for a developer who puts the editor in a web page. [plugins.md](plugins.md) says how to extend it and [internals.md](internals.md) how it works. The types of everything here are in [web/index.d.ts](../web/index.d.ts).
+This guide is for a developer who puts the editor in a web page. [plugins.md](plugins.md) says how to extend it and [internals.md](internals.md) how it works. The types are in [web/index.d.ts](../web/index.d.ts), except those of the modules for [collaboration](#collaboration), which have none.
 
 - [Build and serve](#build-and-serve)
 - [The smallest page](#the-smallest-page)
