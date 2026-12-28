@@ -71,7 +71,9 @@ def a_card_stays_under_the_finger_until_the_click_of_its_tap(ed):
     do(ed, "T.select('second', 0, 0)")
     where = "document.querySelector('.tpw-cc-resolve').getBoundingClientRect().top"
     at = ed.js(where)
-    ed.js("""() => {
+    # Read in the page: it is held for a moment only, which a slow way there and
+    # back can outlast.
+    held = ed.js("""() => {
       const finger = (type) => document.querySelector('.tpw-cc-resolve').dispatchEvent(
         new PointerEvent(type, { bubbles: true, pointerType: 'touch', button: 0 }));
       finger('pointerdown');
@@ -80,9 +82,9 @@ def a_card_stays_under_the_finger_until_the_click_of_its_tap(ed):
         core.applyEdit(at, at, 'one\\u2028two\\u2028three\\u2028', 9, 1);
       });
       finger('pointerup');
+      return new Promise((done) => setTimeout(() => done(document.querySelector('.tpw-cc-resolve').getBoundingClientRect().top), 100));
     }""")
-    ed.page.wait_for_timeout(100)
-    eq(ed.js(where), at, 'the click is still to come')
+    eq(held, at, 'the click is still to come')
     ed.page.wait_for_function(f'(at) => {where} > at + 20', arg=at)
 
 
