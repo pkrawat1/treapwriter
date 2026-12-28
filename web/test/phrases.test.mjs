@@ -70,11 +70,12 @@ const NOT_UI = new Set([
   'Enter', 'Escape', 'Home', 'End', 'Tab', 'Backspace', 'Delete',
   'Arial', 'Georgia', 'Times New Roman', 'Courier New', 'Verdana', 'Trebuchet MS',
   'noopener noreferrer', 'Aa',
+  'the server lost the history of this document', 'the server lost the latest changes to this document',
 ]);
 const FILES = [
   'dom/toolbar.js', 'dom/link-ui.js', 'dom/find.js', 'dom/comments.js', 'dom/wordcount.js', 'dom/table-ui.js', 'dom/table-menu.js',
   'dom/table-actions.js', 'dom/table-resize.js', 'dom/remote-cursors.js', 'export/index.js', 'export/print.js', 'index.js',
-  'dom/suggest-ui.js',
+  'dom/suggest-ui.js', 'dom/ws-recovery.js',
 ];
 
 test('the scan finds the kinds of literal it is meant to', () => {

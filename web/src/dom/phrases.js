@@ -848,6 +848,17 @@ export const PHRASES = {
   'docx.damaged': 'damaged parts of the file, which can hold its styles, lists or links ({0})',
 
   'cursors.anonymous': 'Anonymous',
+
+  // {0} is one of the two reasons, or what the server said.
+  'kept.replaced': "Your document was replaced by the server's version ({0}).",
+  'kept.lostHistory': 'the server lost the history of this document',
+  'kept.lostEnd': 'the server lost the latest changes to this document',
+  'kept.unsent': '{0} of your changes had not reached it.',
+  'kept.until': 'Your copy from before is kept until you close the page.',
+  'kept.restore': 'Restore my copy',
+  'kept.notRestored': 'Your copy could not be restored ({0}). Download it to keep it.',
+  'kept.download': 'Download',
+  'kept.dismiss': 'Dismiss',
 };
 
 let overrides = {};

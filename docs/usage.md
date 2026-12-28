@@ -368,7 +368,7 @@ Save this as `together.html`, open `http://localhost:8738/together.html?me=7` an
 
 **Offline.** The user goes on typing. The transport tries again after about a quarter of a second, then ever longer up to about five, gets what it missed and sends what waited. Unsent edits are in the page's memory only, so closing the page loses them; `guardUnload` has the browser ask first. `status` is `connecting`, `online`, `offline` (after `setOffline(true)`) or `closed`.
 
-**When the server refuses.** It refuses an edit that does not fit the document or is over a [limit](#limits). It also cannot go on with a page when it lost the history, for instance after a restart without `--data`. In both cases the transport loads the server's document and sends a `reset` event with `snapshot` (what the user had, or null when that is what the server has, or on the first join), `lostChanges` (how many edits had not arrived), `lostComments` and `reason`. `KeptCopies` offers that copy to restore or download. Its words are English and not among the phrases; write your own bar if you need others.
+**When the server refuses.** It refuses an edit that does not fit the document or is over a [limit](#limits). It also cannot go on with a page when it lost the history, for instance after a restart without `--data`. In both cases the transport loads the server's document and sends a `reset` event with `snapshot` (what the user had, or null when that is what the server has, or on the first join), `lostChanges` (how many edits had not arrived), `lostComments` and `reason`. `KeptCopies` offers that copy to restore or download. What the server says of an edit it refused is in English.
 
 When you are done with the page, call `ed.destroy()`, `carets.destroy()` and `transport.close()`.
 

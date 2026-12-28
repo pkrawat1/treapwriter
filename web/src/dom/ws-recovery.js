@@ -1,6 +1,13 @@
 // What a page does with the copy a WsTransport `reset` event hands it: a bar
 // that offers to restore or download it, and a guard on closing the page
 // while there is work that only this page has.
+import { t } from './phrases.js';
+
+// The transport's own reasons. Any other is the server's, as it said it.
+const REASONS = {
+  'the server lost the history of this document': 'kept.lostHistory',
+  'the server lost the latest changes to this document': 'kept.lostEnd',
+};
 
 function download(name, json) {
   const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
@@ -34,8 +41,9 @@ export class KeptCopies {
     bar.className = 'tpw-kept-copy';
     bar.setAttribute('role', 'alert');
     const text = document.createElement('span');
-    const unsent = copy.lostChanges ? ` ${copy.lostChanges} of your changes had not reached it.` : '';
-    text.textContent = `Your document was replaced by the server's version (${copy.reason}).${unsent} Your copy from before is kept until you close the page.`;
+    const said = [t('kept.replaced', REASONS[copy.reason] ? t(REASONS[copy.reason]) : copy.reason)];
+    if (copy.lostChanges) said.push(t('kept.unsent', copy.lostChanges));
+    text.textContent = [...said, t('kept.until')].join(' ');
     bar.appendChild(text);
     const entry = { bar, saved: false };
     const button = (label, fn) => {
@@ -45,22 +53,22 @@ export class KeptCopies {
       b.addEventListener('click', fn);
       bar.appendChild(b);
     };
-    button('Restore my copy', () => {
+    button(t('kept.restore'), () => {
       try {
         this.restore(copy);
       } catch (err) {
-        text.textContent = `Your copy could not be restored (${err?.message ?? err}). Download it to keep it.`;
+        text.textContent = t('kept.notRestored', String(err?.message ?? err));
         return;
       }
       this._drop(copy);
     });
-    button('Download', () => {
+    button(t('kept.download'), () => {
       const { comments } = copy;
       const file = comments?.threads.length ? { ...copy.snapshot, comments } : copy.snapshot;
       download(this.fileName, JSON.stringify(file));
       entry.saved = true;
     });
-    button('Dismiss', () => this._drop(copy));
+    button(t('kept.dismiss'), () => this._drop(copy));
     this.copies.set(copy, entry);
     this.host.insertBefore(bar, this.before);
   }
