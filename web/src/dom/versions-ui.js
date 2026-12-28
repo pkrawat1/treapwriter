@@ -146,6 +146,8 @@ export class Versions {
       versions: this,
       keymap: { 'Mod-Shift-Alt-h': () => (this.open({ focus: true }), true) },
       readOnlyChanged: () => this._sync(),
+      // In a narrow window there is room over the text for one thing.
+      covers: (v, who) => void (who !== this && this.isOpen && this._covers() && this.close()),
       destroy: () => this._unbind(),
     });
     this.keeper.attach(view, () => this._threads());
@@ -315,6 +317,7 @@ export class Versions {
       this._again = setInterval(() => {
         if (!this.stage.ownerDocument.hidden) this.keeper.refresh();
       }, AGAIN_MS);
+      if (this._covers()) this.view._offer('covers', this);
     }
     this._sync();
     if (focus) (this.box.querySelector('[tabindex="0"]') ?? this.closeBtn).focus({ preventScroll: true });

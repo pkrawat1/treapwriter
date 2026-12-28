@@ -511,6 +511,26 @@ def on_a_phone(ed):
 
 
 @test
+def over_the_text_of_a_narrow_window_there_is_one_thing_at_a_time(ed):
+    shown = "['.wg-outline', '.wg-versions', '.wg-find'].map((s) => { const e = document.querySelector(s); return Boolean(e) && !e.hidden && e.getClientRects().length > 0; })"
+    opens = ['wg.ed.ui.outline.open({ focus: true })', 'wg.ed.ui.versions.open({ focus: true })', 'wg.find.open()']
+    for width, alone in ((390, True), (1400, False)):
+        ed.page.set_viewport_size({'width': width, 'height': 800})
+        ed.open('versionPause=600000')
+        for first in range(3):
+            for second in range(3):
+                if first == second:
+                    continue
+                ed.js(opens[first])
+                ed.js(opens[second])
+                want = [i == second or (not alone and i == first) for i in range(3)]
+                eq(ed.js(shown), want, f'{width}: {opens[first]} and then {opens[second]}')
+                # The keyboard is in what opened last.
+                eq(ed.js("(s) => Boolean(document.activeElement?.closest(s))", ['.wg-outline', '.wg-versions', '.wg-find'][second]), True)
+                ed.js('wg.ed.ui.outline.close(); wg.ed.ui.versions.close(); wg.find.close()')
+
+
+@test
 def peers_write_on_underneath(ed):
     p = open_collab(ed.page, ed.backend, 'latency=0&versionPause=600000')
     ui = "wgc.clients.get('alice').versions"

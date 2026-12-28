@@ -85,8 +85,11 @@ export class OutlinePanel {
         addHook(view, 'onSelectionChange', soon),
         // A long document draws another part of itself after the scroll.
         addHook(view, 'onRender', soon),
+        // In a narrow window there is room over the text for one thing.
+        view.use({ name: 'outline', covers: (v, who) => void (who !== this && this._covers() && this.close()) }),
       ];
       this._fill();
+      if (this._covers()) view._offer('covers', this);
     }
     if (focus) (this.tree.querySelector('[tabindex="0"]') ?? this.closeBtn).focus({ preventScroll: true });
   }

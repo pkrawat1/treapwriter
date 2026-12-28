@@ -204,6 +204,8 @@ export class FindBar {
     this._remove = view.use({
       name: 'find',
       readOnlyChanged: () => this._syncReadOnly(),
+      // In a narrow window there is room over the text for one thing.
+      covers: (v, who) => void (who !== this && this._covers() && this.close({ restore: false })),
       destroy: () => this._unbind(),
     });
     this._syncReadOnly();
@@ -287,6 +289,12 @@ export class FindBar {
     this._makeRoom();
   }
 
+  // Whether the bar is as wide as the text.
+  _covers() {
+    if (!this.isOpen || !this.view) return false;
+    return this.el.getBoundingClientRect().left - this.view.root.getBoundingClientRect().left < NARROW_PX;
+  }
+
   // In a narrow window the bar covers whole lines, and at the start of the
   // document nothing scrolls them out from under it.
   _makeRoom() {
@@ -326,6 +334,7 @@ export class FindBar {
       return;
     }
     this._place();
+    if (this._covers()) this.view._offer('covers', this);
     if (replace !== undefined) this.setReplaceVisible(replace || !this.replaceRow.hidden);
     const { anchor, head } = this.view.sel;
     const from = Math.min(anchor, head);
