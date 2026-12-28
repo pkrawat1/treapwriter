@@ -450,6 +450,48 @@ def nor_is_one_that_nobody_has_edited_yet(ed):
 
 
 @test
+def another_document_with_a_store_of_its_own_leaves_nothing_in_the_wrong_one(ed):
+    open_page(ed)
+    ed.js('''window.storeOf = () => {
+      const all = [];
+      return { all, list: async () => all.map(({ content, ...v }) => v), load: async (id) => all[id].content,
+        save: async (v) => all.push({ ...v, id: all.length }) - 1, rename: async () => {} };
+    }''')
+    for order, wait in [('tpw.setJSON(other); tpw.ui.versions.setStore(B)', 0), ('tpw.ui.versions.setStore(B); tpw.setJSON(other)', 0),
+                        ('tpw.ui.versions.setStore(B); setTimeout(() => tpw.setJSON(other), 300)', 300)]:
+        ed.js('window.A = storeOf(); window.B = storeOf()')
+        mount(ed, "doc: 'the other one'")
+        ed.js('void (window.other = tpw.getJSON(), tpw.destroy())')
+        mount(ed, "doc: 'the first one', versions: { store: A, times: { pause: 400, breath: 20, first: 20 } }")
+        ed.page.wait_for_function('A.all.length === 1')
+        ed.js('tpw.focus()')
+        ed.type('Typed. ')
+        ed.js(f'void (() => {{ {order}; }})()')
+        ed.page.wait_for_timeout(wait + 100)
+        ed.page.wait_for_function('B.all.length > 0')
+        ed.page.wait_for_timeout(700)
+        found = ed.js("[A, B].map((s) => s.all.map((v) => ['Typed', 'first', 'other'].filter((w) => v.content.includes(w)).join(' ')))")
+        eq(found, [['first', 'Typed first'], ['other']], order)
+        ed.js('tpw.destroy()')
+
+
+@test
+def the_same_document_in_another_store_is_in_it_as_it_was_once_it_is_edited(ed):
+    open_page(ed)
+    ed.js('''window.storeOf = () => {
+      const all = [];
+      return { all, list: async () => all.map(({ content, ...v }) => v), load: async (id) => all[id].content,
+        save: async (v) => all.push({ ...v, id: all.length }) - 1, rename: async () => {} };
+    }''')
+    ed.js('window.A = storeOf(); window.B = storeOf()')
+    mount(ed, "doc: 'text', versions: { store: A, times: { pause: 300, breath: 20, first: 20 } }")
+    ed.js('void (tpw.ui.versions.setStore(B), tpw.focus())')
+    ed.type('New ')
+    ed.page.wait_for_function('B.all.length === 2')
+    eq(ed.js("B.all.map((v) => v.content.includes('New'))"), [False, True])
+
+
+@test
 def a_composition_is_given_up_when_another_document_opens(ed):
     open_page(ed)
     mount(ed, "doc: 'word'")

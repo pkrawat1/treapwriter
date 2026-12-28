@@ -114,15 +114,17 @@ export class Versions {
     this.setStore(store);
   }
 
-  // Another document: its versions are elsewhere.
+  // Another document: its versions are elsewhere. The host opens it just before
+  // this or just after, and neither store is to get a version of the other's.
   setStore(store) {
     const { view } = this;
     this.leave({ focus: false });
     this._offKeeper?.();
-    this.keeper?.detach({ keep: true });
+    const opened = this.keeper?.untouched;
+    this.keeper?.detach({ keep: !opened });
     this.keeper = new VersionKeeper(store, { nameOf: (id) => this._nameOf(id), times: this._times });
     this._offKeeper = this.keeper.onChange(() => this._fill());
-    if (view) this.keeper.attach(view, () => this._threads());
+    if (view) this.keeper.attach(view, () => this._threads(), { later: !opened });
     this._rows = ROWS;
     this._fill();
     if (this.isOpen) this._refresh();
@@ -134,7 +136,8 @@ export class Versions {
     this._hooks = [
       addHook(view, 'onChange', (ev) => {
         this._edits++;
-        if (!ev?.remote) this.keeper.changed(view.authorId(), true);
+        if (ev?.kind === 'load') this.keeper.loaded(view.authorId());
+        else if (!ev?.remote) this.keeper.changed(view.authorId(), true);
         else this._givenUp();
       }),
       addHook(view, 'applyRemote', (batch, own) => {
@@ -200,6 +203,11 @@ export class Versions {
   // Before something takes the place of the document, `kind` says what.
   before(kind) {
     if (this._mayEdit && !isBlank(this.view.editor)) this.keeper.keep({ kind }).catch(() => {});
+  }
+
+  beforeLoad() {
+    // Until then the document is the one that an earlier store was for.
+    if (!this.keeper.waits) this.before('file');
   }
 
   // --- the panel

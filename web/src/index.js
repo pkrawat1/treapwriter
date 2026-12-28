@@ -298,7 +298,7 @@ function handle(view, ui, convert, destroy, alone) {
     if (editor.collabJoined()) throw new Error('treapwriter: this editor is in a collaboration session, so its document is not replaced but edited; see importIR and restoreJSON');
     const snapshot = toSnapshot(editor.constructor, doc, convert);
     ui.versions?.leave({ focus: false });
-    ui.versions?.before('file');
+    ui.versions?.beforeLoad();
     view.applyUntracked((e) => e.fromJSON(snapshot), 'load');
     if (alone) editor.setAlone?.(true);
     ui.scroller.scrollTop = 0;

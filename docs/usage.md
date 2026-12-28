@@ -453,7 +453,7 @@ Keep every field that `save` gets: `time`, `name`, `kind`, `people`, `hash` and 
 
 The editor makes a version when it opens a document that has text, after a minute without an edit, about every ten minutes of steady typing, before another document or an earlier version takes the place of the text, and when `destroy()` finds edits that are in no version yet. One that is the same as the newest is not saved again. In a session whoever edited last makes it. `times: { pause, stretch }` changes the two times, in milliseconds.
 
-The panel compares versions and goes back to one, which is an edit that undo reverts. To open a document with a history of its own, destroy the editor and make a new one with the other store. `ed.ui.versions.setStore(store)` changes the store in place, but together with `setJSON` it saves one version of the one document among those of the other, whichever you call first.
+The panel compares versions and goes back to one, which is an edit that undo reverts. To open a document with a history of its own, call `ed.setJSON(snapshot)` and `ed.ui.versions.setStore(store)`, in either order. If something has to be fetched between the two, set the store first: a new store gets nothing until a document is opened or edited. After `setJSON` alone, the versions of the new document go to the old store.
 
 ## Images
 

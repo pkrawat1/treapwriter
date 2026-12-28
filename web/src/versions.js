@@ -192,6 +192,8 @@ export class VersionKeeper {
     this._timer = 0;
     this._saving = Promise.resolve();
     this._start = null; // a copy of the document as it was opened
+    this.waits = false; // see attach()
+    this.untouched = false; // whether nobody has edited the document since it was loaded over another
     this._tries = 0;
     this._clean();
   }
@@ -220,12 +222,16 @@ export class VersionKeeper {
     this._share = 1 + Math.random();
   }
 
-  // `threads()` gives the comment threads to keep with the text.
-  attach(view, threads = () => []) {
+  // `threads()` gives the comment threads to keep with the text. With `later`
+  // the store came to a document that was open, and the host may be about to
+  // open the one the store is for. So the store gets nothing before an edit
+  // shows which of the two it is.
+  attach(view, threads = () => [], { later = false } = {}) {
     this.detach();
     this.view = view;
     this.threads = threads;
-    this._first = setTimeout(() => this._opened(), this.times.first * (1 + Math.random()));
+    this.waits = later;
+    if (!later) this._openSoon();
     // It may be in no version yet, as when somebody left before the pause, and
     // the first change, which can come at once, would take it away.
     const { editor } = view;
@@ -241,6 +247,20 @@ export class VersionKeeper {
     clearTimeout(this._timer);
     this._timer = 0;
     this.view = null;
+  }
+
+  // Another document is in the place of the one before it.
+  loaded(author) {
+    if (this.waits) {
+      this._start?.copy?.free();
+      this._start = null;
+    }
+    this.changed(author, true);
+    this.untouched = true;
+  }
+
+  _openSoon() {
+    this._first = setTimeout(() => this._opened(), this.times.first * (1 + Math.random()));
   }
 
   _opened() {
@@ -261,6 +281,11 @@ export class VersionKeeper {
   // To be told of every change: `author` made it, on this page if `mine`.
   changed(author, mine) {
     const now = Date.now();
+    if (this.waits) {
+      this.waits = false;
+      this._openSoon();
+    }
+    this.untouched = false;
     this._since ||= now;
     this._last = now;
     this._mine = mine;
