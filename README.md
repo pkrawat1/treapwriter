@@ -72,7 +72,7 @@ docs/superpowers/             old design specs (specs/) and plans (plans/), part
 
 ## Website
 
-`node scripts/build-site.mjs` builds it into `dist-site/`, and `python3 web/e2e/serve.py 8737 dist-site` shows it at http://localhost:8737/. `scripts/publish-site.sh` builds it from a clean working tree and pushes it to the branch `gh-pages`, which GitHub Pages serves.
+`node scripts/build-site.mjs` builds it into `dist-site/`, and `python3 web/e2e/serve.py 8737 dist-site` shows it at http://localhost:8737/. `scripts/publish-site.sh` builds it from a clean working tree, which has to be what `main` on GitHub has, and pushes it to the branch `gh-pages`, which GitHub Pages serves.
 
 ## Tests
 

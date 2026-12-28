@@ -333,7 +333,7 @@ The usual cause of a slow key is work that grows with the document: `editor.text
 
 ## The website
 
-[scripts/build-site.mjs](../scripts/build-site.mjs) makes the website in `dist-site`: the examples of [site/](../site), and these guides, which it reads with the editor's own Markdown import. It copies only the files that a page loads, and stops at a link in a guide that leads nowhere. [scripts/publish-site.sh](../scripts/publish-site.sh) pushes the result to the branch `gh-pages`. Build `web/pkg` from the same commit first. [test_site.py](../web/e2e/test_site.py) opens every page and types in every example.
+[scripts/build-site.mjs](../scripts/build-site.mjs) makes the website in `dist-site`: the examples of [site/](../site), and these guides, which it reads with the editor's own Markdown import. It copies only the files that a page loads, and stops at a link in a guide that leads nowhere. [scripts/publish-site.sh](../scripts/publish-site.sh) pushes the result to the branch `gh-pages`. It wants a clean tree, the commit that the remote's `main` has, and a `web/pkg` that is no older than the Rust sources. [test_site.py](../web/e2e/test_site.py) opens every page and types in every example.
 
 ## Recipes
 
