@@ -34,6 +34,7 @@ import { parseClipboardHtml } from './clipboard-parse.js';
 import { irToClipboardHtml } from './clipboard-html.js';
 import { pasteIR, rangeToClipIR } from './clipboard-paste.js';
 import { PrintPrep } from './export/print.js';
+import { authorId } from './author-id.js';
 
 export { DomView, setPhrases };
 export { insertPageBreak, insertLine, insertContents } from './dom/breaks.js';
@@ -110,8 +111,8 @@ export async function createEditor({
   if (!parent?.ownerDocument) throw new TypeError('treapwriter: createEditor needs a `parent` element');
   if (phrases) setPhrases(phrases);
   const TpwEditor = editor ? editor.constructor : await editorClass(backend);
-  const authorId = typeof author === 'function' ? author : () => author;
-  const convert = { atoms: new AtomRegistry(atoms), author: authorId() };
+  const who = typeof author === 'function' ? author : () => author;
+  const convert = { atoms: new AtomRegistry(atoms), author: authorId(who()) };
   // An editor of the host's may be waiting for its text from a server. One made
   // here has nobody else to give it the line that everything goes into.
   const alone = !editor;
@@ -161,7 +162,7 @@ export async function createEditor({
   const ui = { box, scroller, page: sheet, root, toolbar: null, linkUi: null, table: null, find: null, comments: null, suggestions: null, wordCount: null, outline: null, versions: null };
   try {
     const view = new DomView(root, editor, {
-      authorId, readOnly, mode, keymap: ownKeys ? undefined : keymap, atoms, scroller, onChange, onTransaction, onSelectionChange, onFocus, onBlur,
+      authorId: who, readOnly, mode, keymap: ownKeys ? undefined : keymap, atoms, scroller, onChange, onTransaction, onSelectionChange, onFocus, onBlur,
     });
     cleanups.push(() => view.destroy());
     const typography = inputRules ? typographyRules() : null;

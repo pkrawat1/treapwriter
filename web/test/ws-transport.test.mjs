@@ -156,6 +156,12 @@ async function joined(editor, opts = {}) {
   return { t, ws };
 }
 
+test('an author the server cannot take is refused at once, and not by a socket that never opens', () => {
+  const made = (author) => new WsTransport({ url: 'ws://x/ws', doc: 'd', editor: fakeEditor(), author, WebSocketImpl: FakeSocket });
+  for (const author of [70000, -1, 1.5, '7', undefined]) assert.throws(() => made(author), /65535/);
+  assert.equal(made(65535).author, 65535);
+});
+
 test('batches already reached are skipped, so stale catch-up never double-applies', async () => {
   const editor = fakeEditor();
   const { t, ws } = await joined(editor);

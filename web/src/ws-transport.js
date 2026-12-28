@@ -45,6 +45,8 @@
 // Both directions only need the `replace` steps' section lengths; mark and
 // block steps never move positions.
 
+import { authorId } from './author-id.js';
+
 const HISTORY = 256;
 const PING_MS = 15000;
 const DEAD_MS = 40000;
@@ -210,7 +212,7 @@ export class WsTransport {
     minBackoffMs = 250,
     maxBackoffMs = 5000,
   }) {
-    Object.assign(this, { url, doc, editor, author, name, color, clientId, WebSocketImpl });
+    Object.assign(this, { url, doc, editor, author: authorId(author), name, color, clientId, WebSocketImpl });
     this.getPositions = getPositions;
     this.onRemote = onRemote;
     this.onReset = onReset;

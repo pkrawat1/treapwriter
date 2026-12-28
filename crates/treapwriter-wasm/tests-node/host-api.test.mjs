@@ -15,6 +15,24 @@ import { scenarios } from '../../../web/test/host-api-scenarios.mjs';
 const require = createRequire(import.meta.url);
 const wasm = require('../pkg-node/treapwriter_wasm.js');
 
+test('an author above 16 bits is refused and nothing changes', () => {
+  const e = new wasm.TpwEditor();
+  e.load('ab', 1);
+  const before = e.docHash();
+  for (const author of [65536, 70000, -1]) {
+    for (const call of [
+      () => e.applyEdit(1, 1, 'Z', author, 0),
+      () => e.toggleMark(1, 2, 1, true, author, 0),
+      () => e.setBlockKind(1, 1, 1, author, 0),
+      () => e.insertTable(1, 2, 2, author, 0),
+      () => e.load('other', author),
+    ]) assert.throws(call, /65535/);
+  }
+  assert.equal(e.docHash(), before);
+  e.applyEdit(1, 1, 'Z', 65535, 0);
+  assert.equal(e.textContent(0, e.len()).trim(), 'Zab');
+});
+
 describe('host API scenarios, wasm and mock alike', () => {
   for (const s of scenarios) {
     test(s.name, () => {

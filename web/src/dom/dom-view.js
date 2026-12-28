@@ -43,6 +43,7 @@ import { isMac, keyCombos, normalizeCombo, baseKeymap, markKeymap, NATIVE_COMMAN
 import { suggestContext } from './suggest.js';
 import { keepingPage } from './page-attr.js';
 import { Announcer } from './announce.js';
+import { authorId } from '../author-id.js';
 import { activeBy, holds, onScroll, parentOf, selectionBy } from './tree.js';
 
 export { isMac };
@@ -185,7 +186,7 @@ export class DomView {
   // --- public surface (also what the input-rule and table-ops plugins call)
 
   authorId() {
-    return this._author();
+    return authorId(this._author());
   }
 
   // Adds a plugin and returns a function that takes it out again. All parts

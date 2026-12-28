@@ -211,6 +211,13 @@ struct WireAnswer {
     accept: bool,
 }
 
+/// The core keeps 16 bits of an author. The rest would be dropped on the way
+/// in, and the text be somebody else's.
+fn author_id(author: u32) -> Result<AuthorId, JsError> {
+    AuthorId::try_from(author)
+        .map_err(|_| JsError::new("treapwriter: an author is a whole number from 1 to 65535"))
+}
+
 fn sendable_to_js(sendable: Option<treapwriter_core::Sendable>) -> Result<JsValue, JsError> {
     match sendable {
         None => Ok(JsValue::NULL),
@@ -253,8 +260,10 @@ impl TpwEditor {
         TpwEditor { inner: Editor::new() }
     }
 
-    pub fn load(&mut self, text: &str, author: AuthorId) {
+    pub fn load(&mut self, text: &str, author: u32) -> Result<(), JsError> {
+        let author = author_id(author)?;
         self.inner.load(text, author);
+        Ok(())
     }
 
     /// Replace `[from, to)` with `text` and return the new document length.
@@ -275,11 +284,12 @@ impl TpwEditor {
         from: u32,
         to: u32,
         text: &str,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
         marks: Option<i32>,
         #[wasm_bindgen(unchecked_optional_param_type = "Attrs | null")] attrs: JsValue,
     ) -> Result<u32, JsError> {
+        let author = author_id(author)?;
         let m = marks.and_then(|m| if m < 0 { None } else { Some(m as u8) });
         let attrs: Option<BTreeMap<String, String>> = if attrs.is_undefined() || attrs.is_null() {
             None
@@ -312,16 +322,17 @@ impl TpwEditor {
         to: u32,
         key: &str,
         value: Option<String>,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
-    ) -> bool {
+    ) -> Result<bool, JsError> {
+        let author = author_id(author)?;
         let value = value.as_deref();
         let allowed = marks::attr::known(key) && value.map_or(true, |v| marks::attr::valid(key, v));
         if allowed {
             self.inner
                 .set_mark_attr(from as usize, to as usize, key, value, author, time_ms);
         }
-        allowed
+        Ok(allowed)
     }
 
     /// Valued marks text typed at `pos` would take on, as `{ key: value }`.
@@ -336,12 +347,13 @@ impl TpwEditor {
     /// otherwise, also when the range already was that way or is empty
     /// once clamped.
     #[wasm_bindgen(js_name = toggleMark)]
-    pub fn toggle_mark(&mut self, from: u32, to: u32, mark: u8, on: bool, author: AuthorId, time_ms: f64) -> bool {
+    pub fn toggle_mark(&mut self, from: u32, to: u32, mark: u8, on: bool, author: u32, time_ms: f64) -> Result<bool, JsError> {
+        let author = author_id(author)?;
         let known = mark != 0 && mark & !Marks::ALL == 0;
         if known {
             self.inner.toggle_mark(from as usize, to as usize, mark, on, author, time_ms);
         }
-        known
+        Ok(known)
     }
 
     #[wasm_bindgen(js_name = marksAt)]
@@ -374,9 +386,11 @@ impl TpwEditor {
     /// `setUndoCoalesceMs` is undone with it. For a selection replaced in an
     /// undo group of the caller's.
     #[wasm_bindgen(js_name = startTypingRun)]
-    pub fn start_typing_run(&mut self, from: u32, to: u32, author: AuthorId, time_ms: f64) {
+    pub fn start_typing_run(&mut self, from: u32, to: u32, author: u32, time_ms: f64) -> Result<(), JsError> {
+        let author = author_id(author)?;
         self.inner
             .start_typing_run(from as usize, to as usize, author, time_ms);
+        Ok(())
     }
 
     /// Merge consecutive adjacent typing (or deleting) by one author into
@@ -466,25 +480,27 @@ impl TpwEditor {
         pos: u32,
         rows: u32,
         cols: u32,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
         spans: Option<Vec<u32>>,
-    ) -> u32 {
+    ) -> Result<u32, JsError> {
+        let author = author_id(author)?;
         let spans: Vec<[usize; 4]> = spans
             .unwrap_or_default()
             .chunks_exact(4)
             .map(|s| [s[0] as usize, s[1] as usize, s[2] as usize, s[3] as usize])
             .collect();
-        self.inner
-            .insert_table_spanned(pos as usize, rows as usize, cols as usize, &spans, author, time_ms) as u32
+        Ok(self.inner
+            .insert_table_spanned(pos as usize, rows as usize, cols as usize, &spans, author, time_ms) as u32)
     }
 
     /// Insert a top-level paragraph for each line of `text` at the block
     /// boundary at `pos`, without splitting the block before it. Returns where
     /// the text of the first starts.
     #[wasm_bindgen(js_name = insertBlocks)]
-    pub fn insert_blocks(&mut self, pos: u32, text: &str, author: AuthorId, time_ms: f64) -> u32 {
-        self.inner.insert_blocks(pos as usize, text, author, time_ms) as u32
+    pub fn insert_blocks(&mut self, pos: u32, text: &str, author: u32, time_ms: f64) -> Result<u32, JsError> {
+        let author = author_id(author)?;
+        Ok(self.inner.insert_blocks(pos as usize, text, author, time_ms) as u32)
     }
 
     /// Set the block kind for every block touched by content range `[from, to)`,
@@ -492,8 +508,10 @@ impl TpwEditor {
     /// nothing, and table, row or cell (11 to 13) sets paragraph: only
     /// `insertTable` and the table ops build those.
     #[wasm_bindgen(js_name = setBlockKind)]
-    pub fn set_block_kind(&mut self, from: u32, to: u32, kind: u8, author: AuthorId, time_ms: f64) {
+    pub fn set_block_kind(&mut self, from: u32, to: u32, kind: u8, author: u32, time_ms: f64) -> Result<(), JsError> {
+        let author = author_id(author)?;
         self.inner.set_block_kind(from as usize, to as usize, kind, author, time_ms);
+        Ok(())
     }
 
     /// Set (`value` a string) or remove (`value` null) block attribute `key`
@@ -508,12 +526,14 @@ impl TpwEditor {
         to: u32,
         key: &str,
         value: Option<String>,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
-    ) {
+    ) -> Result<(), JsError> {
+        let author = author_id(author)?;
         let value = value.as_deref();
         self.inner
             .set_block_attr(from as usize, to as usize, key, value, author, time_ms);
+        Ok(())
     }
 
     /// `setBlockAttr` on the single block at flat `index`, containers
@@ -527,9 +547,10 @@ impl TpwEditor {
         index: u32,
         key: &str,
         value: Option<String>,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
-    ) -> bool {
+    ) -> Result<bool, JsError> {
+        let author = author_id(author)?;
         let value = value.as_deref();
         let allowed = block::attr::known(key)
             && value.map_or(true, |v| block::attr::valid(key, v))
@@ -538,7 +559,7 @@ impl TpwEditor {
             self.inner
                 .set_block_attr_at(index as usize, key, value, author, time_ms);
         }
-        allowed
+        Ok(allowed)
     }
 
     /// What a Word file has around its text (its headers, footers and
@@ -560,15 +581,19 @@ impl TpwEditor {
     /// Give the document another `page`. With `null` it has none, and no page
     /// setup, as when another document takes the place of this one.
     #[wasm_bindgen(js_name = setPage)]
-    pub fn set_page(&mut self, page: Option<String>, author: AuthorId, time_ms: f64) {
+    pub fn set_page(&mut self, page: Option<String>, author: u32, time_ms: f64) -> Result<(), JsError> {
+        let author = author_id(author)?;
         self.inner.set_page(page.as_deref(), author, time_ms);
+        Ok(())
     }
 
     /// Put the page and its setup back if the block they were on is gone. For a host to call
     /// after each edit of the user's; it makes no undo step.
     #[wasm_bindgen(js_name = keepPage)]
-    pub fn keep_page(&mut self, author: AuthorId, time_ms: f64) {
+    pub fn keep_page(&mut self, author: u32, time_ms: f64) -> Result<(), JsError> {
+        let author = author_id(author)?;
         self.inner.keep_page(author, time_ms);
+        Ok(())
     }
 
     /// Attributes of the block at flat `index`, as `{ key: value }`.
@@ -953,11 +978,12 @@ impl TpwEditor {
 
     /// Insert an empty row above or `below` row `index`.
     #[wasm_bindgen(js_name = tableInsertRow)]
-    pub fn table_insert_row(&mut self, table_pos: u32, index: u32, below: bool, author: AuthorId, time_ms: f64) -> f64 {
-        caret(
+    pub fn table_insert_row(&mut self, table_pos: u32, index: u32, below: bool, author: u32, time_ms: f64) -> Result<f64, JsError> {
+        let author = author_id(author)?;
+        Ok(caret(
             self.inner
                 .table_insert_row(table_pos as usize, index as usize, below, author, time_ms),
-        )
+        ))
     }
 
     /// Insert `count` empty rows above or `below` row `index`, in the time
@@ -969,83 +995,92 @@ impl TpwEditor {
         index: u32,
         below: bool,
         count: u32,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
-    ) -> f64 {
-        caret(self.inner.table_insert_rows(
+    ) -> Result<f64, JsError> {
+        let author = author_id(author)?;
+        Ok(caret(self.inner.table_insert_rows(
             table_pos as usize,
             index as usize,
             below,
             count as usize,
             author,
             time_ms,
-        ))
+        )))
     }
 
     /// Delete row `index`; the last row deletes the table.
     #[wasm_bindgen(js_name = tableDeleteRow)]
-    pub fn table_delete_row(&mut self, table_pos: u32, index: u32, author: AuthorId, time_ms: f64) -> f64 {
-        caret(
+    pub fn table_delete_row(&mut self, table_pos: u32, index: u32, author: u32, time_ms: f64) -> Result<f64, JsError> {
+        let author = author_id(author)?;
+        Ok(caret(
             self.inner
                 .table_delete_row(table_pos as usize, index as usize, author, time_ms),
-        )
+        ))
     }
 
     /// Delete rows `first..=last`, in the time of one; all of them delete
     /// the table.
     #[wasm_bindgen(js_name = tableDeleteRows)]
-    pub fn table_delete_rows(&mut self, table_pos: u32, first: u32, last: u32, author: AuthorId, time_ms: f64) -> f64 {
-        caret(
+    pub fn table_delete_rows(&mut self, table_pos: u32, first: u32, last: u32, author: u32, time_ms: f64) -> Result<f64, JsError> {
+        let author = author_id(author)?;
+        Ok(caret(
             self.inner
                 .table_delete_rows(table_pos as usize, first as usize, last as usize, author, time_ms),
-        )
+        ))
     }
 
     /// Insert an empty column left or `right` of column `index`.
     #[wasm_bindgen(js_name = tableInsertColumn)]
-    pub fn table_insert_column(&mut self, table_pos: u32, index: u32, right: bool, author: AuthorId, time_ms: f64) -> f64 {
-        caret(
+    pub fn table_insert_column(&mut self, table_pos: u32, index: u32, right: bool, author: u32, time_ms: f64) -> Result<f64, JsError> {
+        let author = author_id(author)?;
+        Ok(caret(
             self.inner
                 .table_insert_column(table_pos as usize, index as usize, right, author, time_ms),
-        )
+        ))
     }
 
     /// Delete column `index`; the last column deletes the table.
     #[wasm_bindgen(js_name = tableDeleteColumn)]
-    pub fn table_delete_column(&mut self, table_pos: u32, index: u32, author: AuthorId, time_ms: f64) -> f64 {
-        caret(
+    pub fn table_delete_column(&mut self, table_pos: u32, index: u32, author: u32, time_ms: f64) -> Result<f64, JsError> {
+        let author = author_id(author)?;
+        Ok(caret(
             self.inner
                 .table_delete_column(table_pos as usize, index as usize, author, time_ms),
-        )
+        ))
     }
 
     /// Delete the cells that open at `opens` together with the columns they
     /// are in; all columns delete the table.
     #[wasm_bindgen(js_name = tableDeleteCells)]
-    pub fn table_delete_cells(&mut self, table_pos: u32, opens: &[u32], author: AuthorId, time_ms: f64) -> f64 {
+    pub fn table_delete_cells(&mut self, table_pos: u32, opens: &[u32], author: u32, time_ms: f64) -> Result<f64, JsError> {
+        let author = author_id(author)?;
         let opens: Vec<usize> = opens.iter().map(|&p| p as usize).collect();
-        caret(self.inner.table_delete_cells(table_pos as usize, &opens, author, time_ms))
+        Ok(caret(self.inner.table_delete_cells(table_pos as usize, &opens, author, time_ms)))
     }
 
     /// Delete the whole table.
     #[wasm_bindgen(js_name = tableDelete)]
-    pub fn table_delete(&mut self, table_pos: u32, author: AuthorId, time_ms: f64) -> f64 {
-        caret(self.inner.table_delete(table_pos as usize, author, time_ms))
+    pub fn table_delete(&mut self, table_pos: u32, author: u32, time_ms: f64) -> Result<f64, JsError> {
+        let author = author_id(author)?;
+        Ok(caret(self.inner.table_delete(table_pos as usize, author, time_ms)))
     }
 
     /// Turn the header row on or off. Returns whether anything changed.
     #[wasm_bindgen(js_name = tableSetHeaderRow)]
-    pub fn table_set_header_row(&mut self, table_pos: u32, on: bool, author: AuthorId, time_ms: f64) -> bool {
-        self.inner
-            .table_set_header_row(table_pos as usize, on, author, time_ms)
+    pub fn table_set_header_row(&mut self, table_pos: u32, on: bool, author: u32, time_ms: f64) -> Result<bool, JsError> {
+        let author = author_id(author)?;
+        Ok(self.inner
+            .table_set_header_row(table_pos as usize, on, author, time_ms))
     }
 
     /// Set the column widths in CSS px; an empty list removes them.
     /// Returns whether anything changed.
     #[wasm_bindgen(js_name = tableSetColumnWidths)]
-    pub fn table_set_column_widths(&mut self, table_pos: u32, widths: Vec<u32>, author: AuthorId, time_ms: f64) -> bool {
-        self.inner
-            .table_set_column_widths(table_pos as usize, &widths, author, time_ms)
+    pub fn table_set_column_widths(&mut self, table_pos: u32, widths: Vec<u32>, author: u32, time_ms: f64) -> Result<bool, JsError> {
+        let author = author_id(author)?;
+        Ok(self.inner
+            .table_set_column_widths(table_pos as usize, &widths, author, time_ms))
     }
 
     /// Merge the cells in rows `r0..=r1` and columns `c0..=c1` (widened to
@@ -1059,10 +1094,11 @@ impl TpwEditor {
         c0: u32,
         r1: u32,
         c1: u32,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
-    ) -> f64 {
-        caret(self.inner.table_merge_cells(
+    ) -> Result<f64, JsError> {
+        let author = author_id(author)?;
+        Ok(caret(self.inner.table_merge_cells(
             table_pos as usize,
             r0 as usize,
             c0 as usize,
@@ -1070,18 +1106,19 @@ impl TpwEditor {
             c1 as usize,
             author,
             time_ms,
-        ))
+        )))
     }
 
     /// `tableMergeCells` for each `r0, c0, r1, c1` of `rects`, all as the
     /// table is now, in the time of one.
     #[wasm_bindgen(js_name = tableMergeRects)]
-    pub fn table_merge_rects(&mut self, table_pos: u32, rects: Vec<u32>, author: AuthorId, time_ms: f64) -> f64 {
+    pub fn table_merge_rects(&mut self, table_pos: u32, rects: Vec<u32>, author: u32, time_ms: f64) -> Result<f64, JsError> {
+        let author = author_id(author)?;
         let rects: Vec<[usize; 4]> = rects
             .chunks_exact(4)
             .map(|r| [r[0] as usize, r[1] as usize, r[2] as usize, r[3] as usize])
             .collect();
-        caret(self.inner.table_merge_rects(table_pos as usize, &rects, author, time_ms))
+        Ok(caret(self.inner.table_merge_rects(table_pos as usize, &rects, author, time_ms)))
     }
 
     /// Split every merged cell with a slot in rows `r0..=r1` and columns
@@ -1095,10 +1132,11 @@ impl TpwEditor {
         c0: u32,
         r1: u32,
         c1: u32,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
-    ) -> bool {
-        self.inner.table_split_cells(
+    ) -> Result<bool, JsError> {
+        let author = author_id(author)?;
+        Ok(self.inner.table_split_cells(
             table_pos as usize,
             r0 as usize,
             c0 as usize,
@@ -1106,16 +1144,17 @@ impl TpwEditor {
             c1 as usize,
             author,
             time_ms,
-        )
+        ))
     }
 
     /// Split the merged cell covering `(row, col)` back into single cells.
     #[wasm_bindgen(js_name = tableSplitCell)]
-    pub fn table_split_cell(&mut self, table_pos: u32, row: u32, col: u32, author: AuthorId, time_ms: f64) -> f64 {
-        caret(
+    pub fn table_split_cell(&mut self, table_pos: u32, row: u32, col: u32, author: u32, time_ms: f64) -> Result<f64, JsError> {
+        let author = author_id(author)?;
+        Ok(caret(
             self.inner
                 .table_split_cell(table_pos as usize, row as usize, col as usize, author, time_ms),
-        )
+        ))
     }
 
     /// `tableSplitCell` with the content `down` rows and `right` columns from
@@ -1129,11 +1168,12 @@ impl TpwEditor {
         col: u32,
         down: u32,
         right: u32,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
-    ) -> f64 {
+    ) -> Result<f64, JsError> {
+        let author = author_id(author)?;
         let (cell, to) = ((row as usize, col as usize), (down as usize, right as usize));
-        caret(self.inner.table_split_cell_to(table_pos as usize, cell, to, author, time_ms))
+        Ok(caret(self.inner.table_split_cell_to(table_pos as usize, cell, to, author, time_ms)))
     }
 }
 
@@ -1224,9 +1264,10 @@ impl TpwEditor {
     pub fn restore_json(
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "Snapshot | string")] json: JsValue,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
     ) -> Result<(), JsError> {
+        let author = author_id(author)?;
         Ok(self.inner.restore_snapshot(&read_snapshot(json)?, author, time_ms)?)
     }
 
@@ -1247,9 +1288,10 @@ impl TpwEditor {
         first: u32,
         end: u32,
         #[wasm_bindgen(unchecked_param_type = "Snapshot | string")] json: JsValue,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
     ) -> Result<(), JsError> {
+        let author = author_id(author)?;
         let at = (self.opens_at(first), self.opens_at(end));
         Ok(self.inner.put_snapshot(at, &read_snapshot(json)?, None, author, time_ms)?)
     }
@@ -1262,9 +1304,10 @@ impl TpwEditor {
         from: u32,
         to: u32,
         #[wasm_bindgen(unchecked_param_type = "SnapshotRun[]")] runs: JsValue,
-        author: AuthorId,
+        author: u32,
         time_ms: f64,
     ) -> Result<(), JsError> {
+        let author = author_id(author)?;
         let runs: Vec<treapwriter_core::SnapshotRun> = from_js(runs)?;
         let units = runs.iter().map(|r| r.text.encode_utf16().count()).sum::<usize>();
         let block = self.opens_at(block) + 1;

@@ -243,7 +243,7 @@ export interface EditorOptions {
   editor?: TpwEditor;
   /** 'mock' runs without WebAssembly. For tests only. */
   backend?: 'mock';
-  /** Who the user's edits belong to, 1 by default. */
+  /** Who the user's edits belong to, a whole number from 1 to 65535. 1 by default. */
   author?: number | (() => number);
   readOnly?: boolean;
   mode?: Mode;

@@ -176,6 +176,19 @@ def doc_is_a_snapshot_html_or_plain_text(ed):
 
 
 @test
+def an_author_that_would_be_stored_as_another_is_refused(ed):
+    open_page(ed)
+    made = """(author) => treapwriter.createEditor({ parent: document.getElementById('host'), ...common, doc: 'text', author: eval(author) })
+      .then((e) => { e.destroy(); return 'made'; }, (e) => e.message)"""
+    for author in ('70000', '-1', '1.5', 'NaN', '"7"', '() => 70000', 'null'):
+        said = ed.js(made, author)
+        assert '65535' in said, (author, said)
+    eq(ed.js("document.getElementById('host').childNodes.length"), 0)
+    for author in ('1', '65535', '() => 65535'):
+        eq(ed.js(made, author), 'made')
+
+
+@test
 def without_a_doc_the_editor_starts_with_an_empty_line(ed):
     open_page(ed)
     for change in [

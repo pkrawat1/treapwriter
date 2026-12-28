@@ -84,7 +84,7 @@ Only `parent` is required.
 |---|---|---|
 | `doc` | empty | What to open, see [The document](#the-document). |
 | `editor` | none | A `TpwEditor` you made, in place of `doc`, for [collaboration](#collaboration). |
-| `author` | `1` | The number that edits are attributed to, or a function that returns it. From 1 to 65535: the core keeps 16 bits and drops the rest without an error. |
+| `author` | `1` | The number that edits are attributed to, or a function that returns it. From 1 to 65535, anything else throws. |
 | `label` | `'Document'` | The accessible name of the text. |
 | `mode` | `'edit'` | `'suggest'` turns edits into suggestions, `'view'` is read-only. |
 | `readOnly` | `false` | Starts read-only. |
@@ -360,7 +360,7 @@ Save this as `together.html`, open `http://localhost:8738/together.html?me=7` an
 
 `createEditor` gets the transport's `editor`, and the transport gets `routeRemote(editor, ...)`, so that peers' edits go through the view and leave the caret, undo and a word being composed in place. The transport, `routeRemote`, `RemoteCursors` and `KeptCopies` are imported by the address of their files: neither `src/index.js` nor `web/package.json` exports them, and they have no types yet.
 
-**Authors.** `author` is a number from 1 to 65535, the same for one person every time and different for each person in a document. The server answers a larger one with an `error` event, and the page stays at `connecting`. The document stores numbers only, so keep the names on your side and give them through `suggestions.authors`. `name` and `color` are for the caret that others see. The color has to be a hex, `rgb()` or `hsl()` value.
+**Authors.** `author` is a number from 1 to 65535, the same for one person every time and different for each person in a document. `createEditor`, `WsTransport` and the core's own methods throw for a larger one. The document stores numbers only, so keep the names on your side and give them through `suggestions.authors`. `name` and `color` are for the caret that others see. The color has to be a hex, `rgb()` or `hsl()` value.
 
 **A new document.** The server makes a document when somebody first joins its id: 1 to 64 letters, digits, `-` or `_`. On a disk that does not tell capitals from small letters, as on most Macs, `Plan` and `plan` are one document. Each starts with the same short English text, and no flag changes that. Have one person's page replace it with `importIR`, as [above](#the-document), and not everyone who finds the document new, or the text goes in twice. A Rust program can use the crate as a library and give a start text in `Config::seed`.
 
