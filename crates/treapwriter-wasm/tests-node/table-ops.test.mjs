@@ -9,12 +9,6 @@
 // leaks a permanent stray empty paragraph per rebuild on the real core's
 // sentinel/token block layout). This file pins both fixes stay fixed.
 //
-// CI runs this file too (a `*.test.mjs` glob over this whole directory —
-// see .github/workflows/ci.yml's "WASM integration tests" step), same as
-// this directory's other integration tests (table.test.mjs, blocks.test.mjs,
-// block-collab.test.mjs, remote.test.mjs, caret-islands.test.mjs,
-// toolbar-items.test.mjs).
-//
 // Build first:  wasm-pack build crates/treapwriter-wasm --target nodejs --out-dir pkg-node --dev
 // Run:          node --test crates/treapwriter-wasm/tests-node/table-ops.test.mjs
 import { test, describe } from 'node:test';
