@@ -381,12 +381,14 @@ def two_who_go_back_at_the_same_moment_have_it_once(ed):
         p.evaluate(f"{ui(who)}.open()")
         p.locator(f'[data-client={who}] .tpw-versions-item', has_text='Start').click()
         p.wait_for_function(f"{ui(who)}.shown")
-    # Each has gone back before hearing of the other, and carol types then.
-    for who in ('alice', 'bob', 'carol'):
-        p.evaluate('(who) => tpwc.setLatency(who, 400)', who)
-    place(p, 'carol', 'Collaborating', 0)
+    # Each has gone back before hearing of the other, alice's is the first to
+    # reach the server, and carol types then.
+    for who, ms in (('alice', 400), ('bob', 800), ('carol', 400)):
+        p.evaluate('([who, ms]) => tpwc.setLatency(who, ms)', [who, ms])
     eq(p.evaluate(f"Promise.all([{ui('alice')}.restore(), {ui('bob')}.restore()])"), [True, True])
     eq([texts(p, who) for who in ('alice', 'bob')], [start, start])
+    # Going back took the focus to who did it last.
+    place(p, 'carol', 'Collaborating', 0)
     p.keyboard.type('Carol: ')
     place(p, 'bob', 'Each ', 0)
     p.keyboard.type('Bob, after it: ')
