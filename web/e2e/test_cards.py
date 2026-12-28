@@ -534,5 +534,165 @@ def the_comment_button_is_off_where_there_is_nothing_to_comment_on(ed):
     eq(ed.js("[document.querySelector('#comment-btn').disabled, tpw.comments.beginComment()]"), [True, False])
 
 
+# --- a panel over the text of a narrow window
+
+PANELS = {'outline': '.tpw-outline', 'versions': '.tpw-versions'}
+# What of the panels and the cards shows, and whether a card lies on a panel.
+OVER = """(root) => {
+  root ??= document;
+  const seen = (s) => [...root.querySelectorAll(s)].filter((e) => e.getClientRects().length);
+  const cards = seen('.tpw-sug-card, .tpw-comment-card');
+  const panels = seen('.tpw-outline, .tpw-versions');
+  const [a, b] = [cards, panels].map((all) => all.map((e) => e.getBoundingClientRect()));
+  return {
+    cards: cards.map((c) => (c.querySelector('.tpw-sug-what, .tpw-cc-body') ?? c.querySelector('textarea')).textContent).sort(),
+    panels: panels.length,
+    meet: a.some((x) => b.some((y) => x.left < y.right && y.left < x.right && x.top < y.bottom && y.top < x.bottom)),
+  };
+}"""
+BOTH = ['Format: bold', 'Which one?']
+
+
+def reviewed(ed, width, rtl=False):
+    """A document whose second paragraph has a comment and a suggestion on all
+    of it, with the caret in the first."""
+    ed.page.set_viewport_size({'width': width, 'height': 800})
+    fresh(ed, 'Title', TEXT, *['More'] * 8, query='versionPause=600000')
+    if rtl:
+        ed.js("document.documentElement.dir = 'rtl'")
+    r = ed.leaf('The')
+    ed.select(r['start'], r['start'] + r['len'])
+    ed.press('Mod+b')
+    ed.js('tpw.comments.beginComment()')
+    ed.type('Which one?')
+    ed.press('Mod+Enter')
+    ed.caret('Title')
+    settle(ed)
+
+
+def over(ed):
+    settle(ed)
+    return ed.js(OVER)
+
+
+def focus_in(ed, selector):
+    return ed.js('(s) => Boolean(document.activeElement?.closest(s))', selector)
+
+
+def click_beside(ed, panel):
+    """Clicks the commented text where the panel leaves some of it free."""
+    at = ed.js("""(panel) => {
+      const p = document.querySelector(panel).getBoundingClientRect();
+      for (const r of document.querySelector('#editor .tpw-comment-on').getClientRects()) {
+        for (let x = r.left + 2; x < r.right - 2; x += 4) {
+          const y = (r.top + r.bottom) / 2;
+          if ((x < p.left - 2 || x > p.right + 2) && document.elementFromPoint(x, y)?.closest('.tpw-comment-on')) return [x, y];
+        }
+      }
+      return null;
+    }""", panel)
+    assert at, 'some of the text shows beside the panel'
+    ed.page.mouse.click(*at)
+
+
+@test
+def the_caret_leaves_a_panel_over_the_text_and_its_cards_wait(ed):
+    for width in (390, 560, 640, 800):
+        for rtl in (False, True):
+            reviewed(ed, width, rtl)
+            for name, panel in PANELS.items():
+                said = f'{width}{" rtl" if rtl else ""} {name}'
+                # The outline is at the other side, which leaves the cards room
+                # earlier.
+                room = width >= {'outline': 640, 'versions': 800}[name]
+                want = {'cards': BOTH if room else [], 'panels': 1, 'meet': False}
+                ed.js(f'tpw.ed.ui.{name}.open()')
+                ed.press('ArrowDown')
+                settle(ed)
+                eq(ed.js('tpw.comments.active !== null'), True, 'the caret is in the comment')
+                eq(over(ed), want, f'{said}: the caret went there')
+                eq(focus_in(ed, '#editor'), True, said)
+                ed.js(f'tpw.ed.ui.{name}.close()')
+                eq(over(ed), {'cards': BOTH, 'panels': 0, 'meet': False}, f'{said}: closed')
+                ed.js(f'tpw.ed.ui.{name}.open({{ focus: true }})')
+                eq(over(ed), want, f'{said}: opened over the cards')
+                eq(focus_in(ed, panel), True, said)
+                ed.press('Escape')
+                eq(over(ed), {'cards': BOTH, 'panels': 0, 'meet': False}, f'{said}: closed with a key')
+                eq(focus_in(ed, '#editor'), True, said)
+                ed.caret('Title')
+
+
+@test
+def a_card_asked_for_closes_the_panel_it_would_lie_under(ed):
+    for width, rtl in ((390, False), (560, True)):
+        reviewed(ed, width, rtl)
+        there = {'cards': BOTH, 'panels': 0, 'meet': False}
+        for name, panel in PANELS.items():
+            said = f'{width} {name}'
+            opens = f'tpw.ed.ui.{name}.open()'
+            ed.js(opens)
+            click_beside(ed, panel)
+            eq(over(ed), there, f'{said}: a click on the text')
+            eq(focus_in(ed, '#editor'), True, said)
+            ed.caret('Title')
+            ed.js(opens)
+            ed.press('ArrowDown')
+            settle(ed)
+            ed.press('Alt+F12')
+            eq(focus_in(ed, '.tpw-sug-card, .tpw-comment-card'), True, f'{said}: the key that goes to the card')
+            # That is the one card in use now.
+            eq(over(ed), {**there, 'cards': ['Which one?']}, said)
+            ed.press('Escape')
+            ed.caret('Title')
+            ed.js(opens)
+            ed.js('tpw.suggestions.next()')
+            eq(over(ed), there, f'{said}: the next suggestion')
+            ed.caret('Title')
+
+
+@test
+def a_comment_half_written_waits_under_a_panel(ed):
+    for name, panel in PANELS.items():
+        # The first comment of a document, which has no column of cards yet.
+        ed.page.set_viewport_size({'width': 390, 'height': 800})
+        fresh(ed, 'Title', TEXT, mode='edit', query='versionPause=600000')
+        ed.js(f'tpw.ed.ui.{name}.open()')
+        pick(ed, 'The', 'Berlin')
+        ed.press('Mod+Alt+m')
+        eq(over(ed), {'cards': [''], 'panels': 0, 'meet': False}, name)
+        ed.type('Which')
+        # From a button that leaves the keyboard where it is.
+        ed.js(f'tpw.ed.ui.{name}.open()')
+        eq(over(ed), {'cards': [], 'panels': 1, 'meet': False}, name)
+        eq(focus_in(ed, '#editor'), True, 'not in a field that is gone')
+        ed.js(f'tpw.ed.ui.{name}.close()')
+        eq(over(ed)['cards'], [''], name)
+        eq(ed.js("document.querySelector('.tpw-cc-new').value"), 'Which')
+        ed.page.click('.tpw-cc-new')
+        ed.type(' one?')
+        ed.press('Mod+Enter')
+        eq(over(ed)['cards'], ['Which one?'], name)
+
+
+@test
+def the_cards_of_an_earlier_version_wait_too(ed):
+    reviewed(ed, 390)
+    ed.js("tpw.ed.ui.versions.save('Start')")
+    ed.js('tpw.ed.ui.versions.open()')
+    ed.page.locator('.tpw-versions-item', has_text='Start').click()
+    ed.page.wait_for_function("document.querySelector('.tpw-versions').hidden")
+    old = "document.querySelector('.tpw-version')"
+    ed.js("""() => { const v = tpw.ed.ui.versions.shown; v.focus(); v.setSelection(v.leaves[1].start + 2, v.leaves[1].start + 2); }""")
+    settle(ed)
+    eq(ed.js(f'({OVER})({old})')['cards'], BOTH)
+    ed.page.click('.tpw-version-list')
+    settle(ed)
+    eq(ed.js(f'({OVER})({old})')['cards'], [], 'the list lies over them')
+    ed.js('tpw.ed.ui.versions.close()')
+    settle(ed)
+    eq(ed.js(f'({OVER})({old})')['cards'], BOTH)
+
+
 if __name__ == '__main__':
     run()

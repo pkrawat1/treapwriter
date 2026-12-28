@@ -25,6 +25,19 @@ export function meet(a, b) {
   return x.left < y.right && y.left < x.right && x.top < y.bottom && y.top < x.bottom;
 }
 
+// For a panel that can lie over the text (outline.js, versions-ui.js): whether
+// the cards in `column` have to wait until it is closed, as they would lie under
+// it. One that the user asked for is `wanted`, and closes it instead.
+export function holdsCards(panel, column, wanted) {
+  if (!panel.isOpen || !panel._covers()) return false;
+  // Not meet(): the panel is as tall as what shows of the text, and the column
+  // has no height.
+  const [a, b] = [panel.el.getBoundingClientRect(), column.getBoundingClientRect()];
+  if (a.left >= b.right || b.left >= a.right) return false;
+  if (wanted) panel.close();
+  return !wanted;
+}
+
 // The part of the window in which something in `el`'s place can be seen:
 // what every scrolling or clipping box around it leaves.
 export function shownBox(el) {

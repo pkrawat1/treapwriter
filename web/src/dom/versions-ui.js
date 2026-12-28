@@ -17,6 +17,7 @@ import { describeFormats } from './format-words.js';
 import { atomOf } from './model.js';
 import { pageLocale, t } from './phrases.js';
 import { Pacer, drain, runSliced } from './sliced.js';
+import { holdsCards } from './place.js';
 import { activeBy } from './tree.js';
 import { authorColor } from '../colors.js';
 import { DIFF_KEY } from '../format-attrs.js';
@@ -149,6 +150,7 @@ export class Versions {
       readOnlyChanged: () => this._sync(),
       // In a narrow window there is room over the text for one thing.
       covers: (v, who, inWay) => void (who !== this && this.isOpen && this._covers() && (inWay?.(this.el) ?? true) && this.close()),
+      holdsCards: (v, column, wanted) => holdsCards(this, column, wanted),
       destroy: () => this._unbind(),
     });
     this.keeper.attach(view, () => this._threads());
@@ -318,7 +320,7 @@ export class Versions {
       this._again = setInterval(() => {
         if (!this.stage.ownerDocument.hidden) this.keeper.refresh();
       }, AGAIN_MS);
-      if (this._covers()) this.view._offer('covers', this);
+      if (this._covers()) this._tell('covers');
     }
     this._sync();
     if (focus) (this.box.querySelector('[tabindex="0"]') ?? this.closeBtn).focus({ preventScroll: true });
@@ -334,9 +336,15 @@ export class Versions {
     this.el.hidden = true;
     this.stage.classList.remove('tpw-has-versions');
     this._sync();
+    this._tell('uncovers');
     if (!inside) return;
     if (this.shown) this.backBtn.focus({ preventScroll: true });
     else this.view?.focus();
+  }
+
+  // An earlier version has cards of its own.
+  _tell(what) {
+    for (const view of [this.view, this.shown]) view?._offer(what, this);
   }
 
   toggle(opts) {
@@ -639,6 +647,7 @@ export class Versions {
     this.comments = new Comments({ store, fixed: true });
     this.comments.attach(this.shown);
     attachSuggestions(this.shown, { authors: this.authors });
+    this.shown.use({ name: 'versions', holdsCards: (v, column, wanted) => holdsCards(this, column, wanted) });
     this.parts(this.shown);
     if (changes) {
       addHook(this.shown, 'onRender', () => this._paint());

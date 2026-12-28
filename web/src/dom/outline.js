@@ -4,6 +4,7 @@
 import { imeKey } from './keymap.js';
 import { updateLines } from './lines.js';
 import { outlineIndexFor, watchHeadings } from './outline-index.js';
+import { holdsCards } from './place.js';
 import { goTo } from './places.js';
 import { addHook } from './view-hooks.js';
 import { t } from './phrases.js';
@@ -86,7 +87,11 @@ export class OutlinePanel {
         // A long document draws another part of itself after the scroll.
         addHook(view, 'onRender', soon),
         // In a narrow window there is room over the text for one thing.
-        view.use({ name: 'outline', covers: (v, who, inWay) => void (who !== this && this._covers() && (inWay?.(this.el) ?? true) && this.close()) }),
+        view.use({
+          name: 'outline',
+          covers: (v, who, inWay) => void (who !== this && this._covers() && (inWay?.(this.el) ?? true) && this.close()),
+          holdsCards: (v, column, wanted) => holdsCards(this, column, wanted),
+        }),
       ];
       this._fill();
       if (this._covers()) view._offer('covers', this);
@@ -103,7 +108,9 @@ export class OutlinePanel {
     this.view.doc.defaultView.cancelAnimationFrame(this._frame);
     this._frame = 0;
     for (const undo of this._undo.splice(0)) undo();
-    if (inside && !this.view._destroyed) this.view.focus();
+    if (this.view._destroyed) return;
+    this.view._offer('uncovers', this);
+    if (inside) this.view.focus();
   }
 
   toggle(opts) {

@@ -76,6 +76,7 @@ export class Comments {
     this._removed = new Set(); // threads deleted here, which a redo deletes again
     this._unhooks = [];
     this._raf = 0;
+    this._wanted = false; // see _want
     this._button = null;
     this._abort = new AbortController();
     this._offStore = store.onChange(() => this._schedule());
@@ -155,7 +156,9 @@ export class Comments {
     };
     const click = (e) => {
       const span = e.target.closest?.('.tpw-comment-on');
-      if (span) this.setActive(this._pickId(span));
+      if (!span) return;
+      this.setActive(this._pickId(span));
+      this._want();
     };
     view.root.addEventListener('keydown', keydown);
     view.root.addEventListener('click', click);
@@ -184,6 +187,8 @@ export class Comments {
         this.composerSend.disabled = on;
         this._schedule();
       },
+      covers: () => void this._schedule(),
+      uncovers: () => void this._schedule(),
       destroy: () => this._unbind(),
     });
     this._paintSpans();
@@ -258,6 +263,7 @@ export class Comments {
     this.active = null;
     this._margin.pick();
     this._highlightPending();
+    this._want();
     this.refresh();
     this.composerText.focus();
     return true;
@@ -378,6 +384,10 @@ export class Comments {
   // Puts the keyboard on the card of the comment at the caret, if any.
   // Escape there goes back to the text.
   focusCard() {
+    if (this.active && !this.cards.has(this.active)) {
+      this._want();
+      this.refresh();
+    }
     const card = this.cards.get(this.active);
     card?.reply.focus();
     return Boolean(card);
@@ -385,6 +395,14 @@ export class Comments {
 
   focusThread(id) {
     this.setActive(id, { reveal: true });
+    this._want();
+  }
+
+  // The user asked for the card in use, and did not only pass with the caret: a
+  // panel that lies over its place goes (see holdsCards).
+  _want() {
+    this._wanted = true;
+    this._schedule();
   }
 
   // Makes a thread the active one and selects the text it is on, which also
@@ -572,6 +590,8 @@ export class Comments {
       // cards it has not got back to yet stay as they are.
       for (const id of this.cards.keys()) if (!this.anchors.has(id)) return;
     }
+    const wanted = this._wanted;
+    this._wanted = false;
     if (this._revive && this.index.ready) {
       this._revive = false;
       for (const t of this.store.threads.values()) if (t.deleted && this.anchors.has(t.id)) this.store.setDeleted(t.id, false);
@@ -644,6 +664,7 @@ export class Comments {
     this._margin.setFloor(resolvedCount && !over ? this.toggle.offsetHeight + GAP : 0);
     if (over) {
       items = items.filter((it) => it.id === (this.pending ? NEW_ID : this.active));
+      if (items.length && view._offer('holdsCards', this.panel, wanted)) items = [];
     }
 
     // Build only the cards near the viewport. Heights of the rest are the

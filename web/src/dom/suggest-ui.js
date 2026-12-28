@@ -102,6 +102,7 @@ export class Suggestions {
     this._colored = new Set();
     this._unhooks = [];
     this._raf = 0;
+    this._wanted = false; // as in Comments
   }
 
   attach(view) {
@@ -136,7 +137,9 @@ export class Suggestions {
 
     const click = (e) => {
       const hit = e.target.closest?.('[data-sug]');
-      if (hit && view.root.contains(hit)) this.setActive(hit.dataset.sug);
+      if (!hit || !view.root.contains(hit)) return;
+      this.setActive(hit.dataset.sug);
+      this._want();
     };
     view.root.addEventListener('click', click);
     this._unhooks.push(() => view.root.removeEventListener('click', click));
@@ -177,6 +180,8 @@ export class Suggestions {
         this._schedule();
         if (view.mode !== 'view') view.announce(t(view.mode === 'suggest' ? 'suggest.modeSuggest' : 'suggest.modeEdit'), { key: 'mode' });
       },
+      covers: () => void this._schedule(),
+      uncovers: () => void this._schedule(),
       destroy: () => this._unbind(),
     });
     this._schedule();
@@ -397,6 +402,7 @@ export class Suggestions {
     if (!this._selectLines(id)) this.view.setSelection(s.from, s.to);
     this._pickedSel = { ...this.view.sel };
     this.setActive(id);
+    this._want();
     return true;
   }
 
@@ -428,6 +434,9 @@ export class Suggestions {
     if (!this.active) {
       const { anchor, head } = this.view.sel;
       if (this.index.update()) this.setActive(this._at(Math.min(anchor, head), Math.max(anchor, head)));
+    }
+    if (!this.cards.has(this.active)) {
+      this._want();
       this.refresh();
     }
     const card = this.cards.get(this.active)?.el;
@@ -441,6 +450,12 @@ export class Suggestions {
     this.active = id;
     this._paintActive();
     for (const [key, card] of this.cards) card.el.classList.toggle('tpw-active', key === id);
+    this._schedule();
+  }
+
+  // As in Comments.
+  _want() {
+    this._wanted = true;
     this._schedule();
   }
 
@@ -564,6 +579,8 @@ export class Suggestions {
     // A long document is read in slices; the cards it has not got back to
     // yet stay as they are until it has.
     if (!ready) for (const id of this.cards.keys()) if (!all.has(id)) return;
+    const wanted = this._wanted;
+    this._wanted = false;
     if (this._follow && ready) this._followSelection();
     if (this.active && !all.has(this.active)) this.active = null;
     this._paintAuthors(true);
@@ -600,7 +617,10 @@ export class Suggestions {
       if (box) items.push({ id: s.id, ...box, at: s.from, s });
     }
     const over = this._over();
-    if (over) items = items.filter((it) => it.id === this.active);
+    if (over) {
+      items = items.filter((it) => it.id === this.active);
+      if (items.length && view._offer('holdsCards', this.panel, wanted)) items = [];
+    }
 
     const shown = view._viewport();
     const lo = shown.top - pageTop - BAND;
