@@ -131,8 +131,9 @@
 
 /* The words are English until a host sets others. In a page read from the
    right each is still read from its own first letter, or the dots that end it
-   would come first. */
-:is(.tpw-tb-choice, .tpw-popup-menu button, .tpw-table-menu button, .tpw-overflow-menu button, .tpw-outline-empty) {
+   would come first. A choice of the toolbar has its words in a bdi, as
+   Firefox does not take this for a button that is a flex box. */
+:is(.tpw-popup-menu button, .tpw-table-menu button, .tpw-overflow-menu button, .tpw-outline-empty) {
   unicode-bidi: plaintext;
 }
 

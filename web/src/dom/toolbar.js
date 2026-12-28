@@ -561,7 +561,11 @@ export class FormatToolbar {
       const b = this._choice(menu, 'tpw-tb-choice', c.label, (v) => c.run(v));
       b.dataset.choice = c.id;
       if (c.icon) b.innerHTML = c.icon;
-      b.append(c.label);
+      // Read from its own first letter in a page read from the right, where
+      // the dots that end some would come first (see dom.css).
+      const words = this.doc.createElement('bdi');
+      words.textContent = c.label;
+      b.append(words);
       if (c.isActive) {
         b.setAttribute('role', 'menuitemcheckbox');
         b.setAttribute('aria-checked', String(Boolean(c.isActive(view, state))));
