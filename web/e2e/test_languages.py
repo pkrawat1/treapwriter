@@ -389,6 +389,36 @@ def labels_that_end_in_dots_end_in_them_in_a_right_to_left_page(ed):
 
 
 @test
+def in_a_page_read_from_the_right_the_cards_are_on_the_other_side_of_the_outline(ed):
+    box = "(s) => { const r = document.querySelector(s).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }"
+    for width in (1500, 800):
+        ed.page.set_viewport_size({'width': width, 'height': 900})
+        ed.open()
+        ed.js("document.documentElement.dir = 'rtl'")
+        r = ed.leaf('This page')
+        ed.select(r['start'], r['start'] + 9)
+        ed.press('Mod+Alt+KeyM')
+        ed.type('a comment')
+        ed.press('Mod+Enter')
+        ed.js("tpw.ed.ui.outline.open()")
+        ed.caret('This page', 3)
+        ed.page.wait_for_selector('.tpw-comment-card.tpw-active')
+        outline, page = ed.js(box, '.tpw-outline'), ed.js(box, '.tpw-page')
+        card = ed.js(box, '.tpw-comment-card.tpw-active')
+        assert card[1] <= outline[0], (width, 'a comment', card, outline)
+        if width < 1000:
+            continue
+        assert outline[0] >= page[1] and card[1] <= page[0], (card, page, outline)
+        # What is suggested has its card there too.
+        ed.js("tpw.view.setMode('suggest')")
+        ed.caret('Bullets group', 3)
+        ed.type('x')
+        ed.page.wait_for_selector('.tpw-sug-card')
+        card = ed.js(box, '.tpw-sug-card')
+        assert card[1] <= outline[0], (width, 'a suggestion', card, outline)
+
+
+@test
 def a_comment_in_hebrew_ends_with_its_full_stop(ed):
     load(ed, '<p>some words here</p>')
     ed.select(ed.leaf('some')['start'], ed.leaf('some')['start'] + 4)

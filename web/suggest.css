@@ -191,7 +191,7 @@
   /* As for comments: room for the cards beside the page when it has it. */
   @container tpw-scroller (min-width: 900px) {
     .tpw-scroller.tpw-has-suggestions > .tpw-page {
-      margin-right: max(288px, (100cqw - 816px) / 2);
+      margin-inline-end: max(288px, (100cqw - 816px) / 2);
     }
   }
 }
@@ -199,7 +199,7 @@
 .tpw-suggestions {
   position: absolute;
   top: 0;
-  left: calc(100% + 16px);
+  inset-inline-start: calc(100% + 16px);
   width: 264px;
   font: 13px/1.4 system-ui, sans-serif;
   color: var(--tpw-text);
@@ -281,8 +281,7 @@
 @container tpw-scroller (max-width: 899.98px) {
   .tpw-suggestions {
     --tpw-suggestions-over: 1;
-    left: auto;
-    right: 8px;
+    inset-inline: auto 8px;
     width: min(320px, 100% - 16px);
     z-index: 5;
   }

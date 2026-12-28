@@ -19,11 +19,12 @@
     box-shadow: 0 0 0 4px var(--tpw-comment-accent);
   }
 
-  /* The panel sits right of the page. A page with that much room beside it
-     stays where it is, and one without moves left by what is missing. */
+  /* The panel sits beside the page where its lines end, which leaves the
+     other side to the outline. A page with that much room beside it stays
+     where it is, and one without moves over by what is missing. */
   @container tpw-scroller (min-width: 900px) {
     .tpw-scroller.tpw-has-comments > .tpw-page {
-      margin-right: max(288px, (100cqw - 816px) / 2);
+      margin-inline-end: max(288px, (100cqw - 816px) / 2);
     }
   }
 }
@@ -31,7 +32,7 @@
 .tpw-comments {
   position: absolute;
   top: 0;
-  left: calc(100% + 16px);
+  inset-inline-start: calc(100% + 16px);
   width: 264px;
   font: 13px/1.4 system-ui, sans-serif;
   color: var(--tpw-text);
@@ -165,7 +166,7 @@
 .tpw-cc-toggle {
   position: absolute;
   top: 0;
-  left: 0;
+  inset-inline-start: 0;
 }
 
 /* No room beside the page: the panel lies over it, and comments.js shows
@@ -173,16 +174,14 @@
 @container tpw-scroller (max-width: 899.98px) {
   .tpw-comments {
     --tpw-comments-over: 1;
-    left: auto;
-    right: 8px;
+    inset-inline: auto 8px;
     width: min(320px, 100% - 16px);
     z-index: 6;
   }
 
   .tpw-cc-toggle {
     top: 6px;
-    left: auto;
-    right: 0;
+    inset-inline: auto 0;
   }
 }
 
