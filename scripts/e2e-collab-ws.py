@@ -679,6 +679,39 @@ def going_back_to_a_version(ctx, server, _shots):
     in_step("the one of both undone")
     first_difference(without_his(), changed, "what it was before both")
 
+    # Both at the same moment once more, while a third one writes in a line that
+    # goes. Each of the two gives those letters a paragraph again, as its own
+    # author, and everybody has to end with the same ones.
+    ann.type_at_start("A line that goes")
+    ann.page.keyboard.press("Enter")
+    cal = DomPage(ctx, server, doc, "Cal", 13)
+    refusals(cal)
+    wait_until(same(server, doc, ann, ben, cal), "the line that goes")
+    for at in (ann, ben):
+        at.js("c.transport.setOffline(true)")
+        assert at.page.evaluate(back) is True
+    cal.js("""(() => {
+      const at = c.editor.blocks(0, 1)[0].pos + 3;
+      c.editor.applyEdit(at, at, '<cal>', 13, Date.now());
+      c.view.refresh();
+      c.view.notifyChange();
+    })()""")
+    wait_until(cal.quiet, "Cal's letters at the server")
+    for at in (ann, ben):
+        at.js("c.transport.setOffline(false)")
+        wait_until(at.quiet, "one of the two is heard")
+    wait_until(same(server, doc, ann, ben, cal), "both went back beside a third")
+    for at in (ann, ben, cal):
+        assert_none(at.page.evaluate("window.refused"), "both went back beside a third")
+    blocks = json.loads(ann.js(look))
+    hers = [i for i, b in enumerate(blocks) if any("<cal>" in run[0] for run in b[3])]
+    assert len(hers) == 1 and blocks[hers[0]][3][0][0] == "<cal>", [blocks[i] for i in hers]
+    # An empty paragraph can stay beside hers, which is a known fault.
+    rest = [b for i, b in enumerate(blocks) if i != hers[0] and (b[3] or abs(i - hers[0]) > 1)]
+    first_difference(json.dumps(rest), was, "the version once, beside a third one's letters")
+    assert not cal.errors, cal.errors
+    cal.page.close()
+
     # Without a connection, while Ben writes in what goes and in what stays.
     ann.js("c.transport.setOffline(true)")
     assert ann.page.evaluate(back) is True
