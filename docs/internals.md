@@ -1,10 +1,10 @@
 # Internals
 
-For a developer who will change the engine. To embed the editor or write a plugin, read the [README](../README.md) first: it covers `createEditor`, plugins, atoms and your own attributes. Much of the detail behind this guide is in the header comment of each file it links to.
+For a developer who will change the engine. To embed the editor read [usage.md](usage.md), and to extend it from outside read [plugins.md](plugins.md). Much of the detail behind this guide is in the header comment of each file it links to.
 
 ## Set up
 
-The [README](../README.md#build--run) says what to install first.
+The [README](../README.md#quick-start) says what to install first.
 
 ```sh
 ./scripts/build-wasm.sh          # web/pkg for browsers, pkg-node for the node tests

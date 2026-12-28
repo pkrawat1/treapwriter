@@ -1,6 +1,6 @@
 # Write a plugin
 
-A plugin adds keys, typing rules, painted text and paste handling to an editor. Toolbar buttons and drawn objects are added beside it. This page starts with ten lines and ends with a complete example. The [README](../README.md) covers building and embedding the editor, and [web/index.d.ts](../web/index.d.ts) has the type of every name used here, `Plugin` and `AtomType` among them for objects of your own.
+A plugin adds keys, typing rules, painted text and paste handling to an editor. Toolbar buttons and drawn objects are added beside it. This page starts with ten lines and ends with a complete example. [Using the editor in your page](usage.md) covers building and embedding it, and [web/index.d.ts](../web/index.d.ts) has the type of every name used here, `Plugin` and `AtomType` among them for objects of your own.
 
 ## A first plugin
 
@@ -89,7 +89,7 @@ ed.view.command((ctx, from, to) => {
 
 These calls change the document at once in every mode, suggesting included. When that would be wrong, look at `view.mode` first. Pass `ctx.author` and no number of your own, or the edit is attributed to somebody else.
 
-Positions count UTF-16 units, as JavaScript strings do, and each edge of a block takes one more. `view.textBlocks(from, to)` lists blocks with their `text` and the `pos` where it starts, so `pos + text.indexOf('word')` is where a word is. Every edit moves what is behind it, so make several edits from the last to the first. To keep a position for longer, keep `view.editor.changeSeq()` with it and ask `view.mapPositions`, see [Changes](../README.md#changes).
+Positions count UTF-16 units, as JavaScript strings do, and each edge of a block takes one more. `view.textBlocks(from, to)` lists blocks with their `text` and the `pos` where it starts, so `pos + text.indexOf('word')` is where a word is. Every edit moves what is behind it, so make several edits from the last to the first. To keep a position for longer, keep `view.editor.changeSeq()` with it and ask `view.mapPositions`, see [Changes and saving](usage.md#changes-and-saving).
 
 For a change that is not the user's, such as a title you looked up for a link, use `view.applyUntracked((editor, ctx) => { ... })`. Undo passes over it, and peers get it. It also runs in a read-only document.
 
