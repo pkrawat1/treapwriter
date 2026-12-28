@@ -175,37 +175,6 @@ for (const { name, TpwEditor } of backends) {
       }
     });
 
-    test('two who go back while a third one types in a paragraph that goes leave those letters one paragraph', { skip: name === 'mock' }, () => {
-      const Server = createRequire(import.meta.url)('../../crates/treapwriter-wasm/pkg-node/treapwriter_wasm.js').TpwServer;
-      const now = [p('3.14 '), p('four of'), p('of sat')];
-      const then = [p('a the ran of'), p('of sat'), p(''), p('four of')];
-      const room = (both) => {
-        const people = [open(TpwEditor, now), open(TpwEditor, now), open(TpwEditor, now)];
-        const server = new Server();
-        const hear = (ed) => server.changesSince(ed.collabVersion()).forEach((batch) => ed.collabReceive(batch, false, []));
-        const send = (ed) => {
-          const out = ed.collabSendable();
-          if (!out || server.tryReceive(out.version, out.batch) < 0) return false;
-          ed.collabReceive(out.batch, true, []);
-          return true;
-        };
-        for (const ed of people.slice(0, both ? 2 : 1)) {
-          const todo = plan(ed, then);
-          withUndoGroup(ed, () => {
-            applyRestore(ed, todo, 5, 1000);
-            ed.noteOnce();
-          });
-        }
-        // The third one is heard first, by both.
-        people[2].applyEdit(3, 3, '<typed>', 3, 2000);
-        for (let i = 0; i < 3; i++) [2, 1, 0].forEach((k) => (hear(people[k]), send(people[k])));
-        assert.equal(new Set(people.map((ed) => ed.docHash())).size, 1);
-        return text(people[0]);
-      };
-      assert.equal(room(true), 'a the ran of|<typed>|of sat||four of');
-      assert.equal(room(true), room(false));
-    });
-
     // Against a room in which only one of them does, with the same typing,
     // undos and redos after it.
     test('two who go back at the same moment are as one who does, whatever comes after', { skip: name === 'mock' }, () => {

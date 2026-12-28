@@ -5098,13 +5098,7 @@ impl Editor {
         if !own {
             self.collab.note_edits();
             if let Some((id, ours)) = self.done_by(&batch.changes) {
-                // Both have mended alike what the same steps left of a third
-                // one's text, and mending it twice would leave a paragraph
-                // too many.
-                let unconfirmed = &self.collab.unconfirmed;
-                let alike = |at: &usize| self.collab.mends(*at) && unconfirmed.get(*at) == batch.changes.get(*at);
-                let mended = (ours..unconfirmed.len()).take_while(alike).count();
-                return self.receive_done(id, ours, ours + mended, batch, positions);
+                return self.receive_done(id, ours, batch, positions);
             }
         }
         let base = if own { Doc::default() } else { self.collab_base() };
@@ -5172,26 +5166,24 @@ impl Editor {
     /// here first, those of the undo entry `id` (see [`Editor::done_by`]). The
     /// document has what they do, so they are the server's from now on as if
     /// it had taken ours, and the edit is the peer's to undo. What was done
-    /// here since is over them as it was. The first `same` steps are the
-    /// same: these and what mends the document after them.
+    /// here since is over them as it was.
     fn receive_done(
         &mut self,
         id: u64,
         ours: usize,
-        same: usize,
         mut batch: Batch,
         positions: &[usize],
     ) -> Result<Vec<usize>, crate::validate::StepError> {
-        let rest = batch.changes.split_off(same);
+        let rest = batch.changes.split_off(ours);
         // Checked as it will be once the first steps are the server's, and
         // before they are: an `Err` leaves nothing of the batch taken in.
         if !rest.is_empty() {
-            if self.collab.unconfirmed.len() == same {
+            if self.collab.unconfirmed.len() == ours {
                 crate::validate::validate_batch_in(&self.doc, &self.blocks, &rest)?;
             } else {
                 let mut base = self.collab_base();
-                let taken = batch.changes.iter().filter_map(text_change);
-                taken.for_each(|cs| crate::validate::apply_text(&mut base, cs));
+                let same = batch.changes.iter().filter_map(text_change);
+                same.for_each(|cs| crate::validate::apply_text(&mut base, cs));
                 crate::validate::validate_batch_doc(&base, &rest)?;
             }
         }

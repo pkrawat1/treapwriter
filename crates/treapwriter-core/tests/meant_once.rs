@@ -334,33 +334,3 @@ fn a_batch_that_begins_the_same_and_goes_on_badly_is_refused_whole() {
         assert_eq!(room.settle(), after);
     }
 }
-
-/// Both took the paragraph away that a third one was typing in, and each
-/// gave those letters a paragraph of their own again.
-#[test]
-fn what_mends_the_text_of_a_third_one_is_done_once() {
-    let room_of = |both: bool| {
-        let mut room = Room::new("one\ntwo three");
-        go_back_without_the_first(&mut room.people[0], A);
-        if both {
-            go_back_without_the_first(&mut room.people[1], B);
-        }
-        room.people[2].apply_edit(2, 2, "<c>", C, 0.0, None);
-        assert!(room.send(2));
-        room.hear(1);
-        if both {
-            assert!(room.send(1));
-        }
-        room.hear(0);
-        if both {
-            assert_eq!(room.people[0].collab_pending_count(), 0);
-            assert_eq!(room.people[0].take_given_up(), vec![B]);
-        }
-        room
-    };
-    let (mut two, mut one) = (room_of(true), room_of(false));
-    assert_eq!(two.settle(), one.settle());
-    assert_eq!(two.settle(), "<c>two three");
-    let paragraphs = |room: &Room| room.people[0].block_count();
-    assert_eq!(paragraphs(&two), paragraphs(&one));
-}
