@@ -147,7 +147,7 @@ export class Versions {
       keymap: { 'Mod-Shift-Alt-h': () => (this.open({ focus: true }), true) },
       readOnlyChanged: () => this._sync(),
       // In a narrow window there is room over the text for one thing.
-      covers: (v, who) => void (who !== this && this.isOpen && this._covers() && this.close()),
+      covers: (v, who, inWay) => void (who !== this && this.isOpen && this._covers() && (inWay?.(this.el) ?? true) && this.close()),
       destroy: () => this._unbind(),
     });
     this.keeper.attach(view, () => this._threads());

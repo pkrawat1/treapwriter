@@ -5,7 +5,7 @@
 // rectangles beside the editor when it is missing: neither adds a node to
 // the editable DOM, which the view diffs against the model.
 import { imeKey, isMac, keyCombos } from './keymap.js';
-import { keepPlaced, shownBox } from './place.js';
+import { keepPlaced, meet, shownBox } from './place.js';
 import { t } from './phrases.js';
 import { addHook } from './view-hooks.js';
 import { scanSuggestions, struckRanges, suggestionIndexFor } from './suggest.js';
@@ -204,8 +204,9 @@ export class FindBar {
     this._remove = view.use({
       name: 'find',
       readOnlyChanged: () => this._syncReadOnly(),
-      // In a narrow window there is room over the text for one thing.
-      covers: (v, who) => void (who !== this && this._covers() && this.close({ restore: false })),
+      // In a narrow window there is room over the text for one thing, and in
+      // one less narrow none for what would lie on the bar.
+      covers: (v, who) => void (who !== this && (this._covers() || meet(this.el, who.el)) && this.close({ restore: false })),
       destroy: () => this._unbind(),
     });
     this._syncReadOnly();
@@ -347,7 +348,8 @@ export class FindBar {
       return;
     }
     this._place();
-    if (this._covers()) this.view._offer('covers', this);
+    const wide = this._covers();
+    this.view._offer('covers', this, (el) => wide || meet(this.el, el));
     if (replace !== undefined) this.setReplaceVisible(replace || !this.replaceRow.hidden);
     const { anchor, head } = this.view.sel;
     const from = Math.min(anchor, head);

@@ -3,6 +3,7 @@ version in the place of the text (src/dom/versions-ui.js)."""
 from harness import test, eq, run, MOD
 from test_collab import leaf, open_collab, place, texts, wait_converged
 from test_embed import mount, open_page
+from test_export import wait_frames
 
 ITEMS = "[...document.querySelectorAll('.tpw-versions-item')].map((e) => e.querySelector('.tpw-versions-main').textContent)"
 VISIBLE = "(s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden').length"
@@ -527,6 +528,34 @@ def over_the_text_of_a_narrow_window_there_is_one_thing_at_a_time(ed):
                 eq(ed.js(shown), want, f'{width}: {opens[first]} and then {opens[second]}')
                 # The keyboard is in what opened last.
                 eq(ed.js("(s) => Boolean(document.activeElement?.closest(s))", ['.tpw-outline', '.tpw-versions', '.tpw-find'][second]), True)
+                ed.js('tpw.ed.ui.outline.close(); tpw.ed.ui.versions.close(); tpw.find.close()')
+
+
+@test
+def in_a_window_of_half_width_nothing_lies_on_the_find_bar(ed):
+    names = ['.tpw-outline', '.tpw-versions', '.tpw-find']
+    boxes = "(names) => names.map((s) => { const e = document.querySelector(s); if (!e || e.hidden || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return [r.left, r.right, r.top, r.bottom]; })"
+    opens = ['tpw.ed.ui.outline.open({ focus: true })', 'tpw.ed.ui.versions.open({ focus: true })', 'tpw.find.open()']
+    # The bar is less wide than the text, which the outline lies over at both
+    # widths and the versions at the second.
+    for width, both in ((720, [(1, 2), (2, 1)]), (600, [])):
+        for rtl in (False, True):
+            ed.page.set_viewport_size({'width': width, 'height': 800})
+            ed.open('versionPause=600000')
+            if rtl:
+                ed.js("document.documentElement.dir = 'rtl'")
+            for first, second in ((0, 2), (2, 0), (1, 2), (2, 1)):
+                said = f'{width}{" rtl" if rtl else ""}: {opens[first]} and then {opens[second]}'
+                ed.js(opens[first])
+                wait_frames(ed)
+                ed.js(opens[second])
+                wait_frames(ed)
+                at = ed.js(boxes, names)
+                eq([bool(at[first]), bool(at[second])], [(first, second) in both, True], said)
+                if at[first]:
+                    (a, b) = (at[first], at[second])
+                    assert min(a[1], b[1]) <= max(a[0], b[0]) or min(a[3], b[3]) <= max(a[2], b[2]), (said, a, b)
+                eq(ed.js("(s) => Boolean(document.activeElement?.closest(s))", names[second]), True, said)
                 ed.js('tpw.ed.ui.outline.close(); tpw.ed.ui.versions.close(); tpw.find.close()')
 
 

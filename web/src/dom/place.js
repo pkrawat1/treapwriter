@@ -19,6 +19,12 @@ export function liftOverKeyboard(el) {
   el.style.marginBottom = covered > 0 ? `${covered}px` : '';
 }
 
+// Whether two elements lie on each other.
+export function meet(a, b) {
+  const [x, y] = [a.getBoundingClientRect(), b.getBoundingClientRect()];
+  return x.left < y.right && y.left < x.right && x.top < y.bottom && y.top < x.bottom;
+}
+
 // The part of the window in which something in `el`'s place can be seen:
 // what every scrolling or clipping box around it leaves.
 export function shownBox(el) {
