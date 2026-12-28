@@ -256,8 +256,8 @@ def an_example_that_starts_takes_neither_the_caret_nor_the_page(ed):
                 time.sleep(0.05)
             wait(ed, "(id) => !document.querySelector(`#${id} .again`).disabled", again)
             eq(ed.js("getSelection().anchorNode.parentElement.closest('.example')?.id"), 'together', again)
-            # Firefox lays out in parts of a pixel.
-            assert abs(ed.js('scrollY') - at) < 1, (again, at, ed.js('scrollY'))
+            # The text above ends in a part of a pixel, which the browsers round.
+            assert abs(ed.js('scrollY') - at) <= 1, (again, at, ed.js('scrollY'))
 
 
 @test(backends=['wasm'])
