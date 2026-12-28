@@ -1,6 +1,6 @@
 // Never run: types.test.mjs compiles it to check index.d.ts from a host's side.
 import {
-  createEditor, codeHighlight, insertText, loadCore, setPhrases, htmlToIR, irToHtml, documentIR, importIR,
+  attachExport, createEditor, codeHighlight, insertText, loadCore, setPhrases, htmlToIR, irToHtml, documentIR, importIR,
   type AtomType, type Editor, type IRBlock, type Plugin, type Snapshot, type Transaction, type VersionStore,
 } from '../index.js';
 
@@ -33,6 +33,10 @@ const mentions: Plugin = {
   keymap: { 'Mod-Alt-m': (view) => view.command((ctx, from, to) => insertText(ctx, from, to, '@')) },
   inputRules: [{ regex: /->$/, apply: (view, m, from, to) => view.command((ctx) => insertText(ctx, from, to, '→')) }],
   highlights: { mention: 'color: teal' },
+  handlePaste(view, event, ir) {
+    const had = 'clipboardData' in event ? event.clipboardData?.types.length : 'dataTransfer' in event ? event.dataTransfer?.types.length : Number(event.shiftKey);
+    return !had && !ir.length;
+  },
   decorate: (view, { from, to }) => view.textBlocks(from, to).map((b) => ({ from: b.pos, to: b.pos + b.text.length, name: 'mention' })),
 };
 
@@ -67,6 +71,9 @@ export async function start(parent: HTMLElement, saved: Snapshot): Promise<Edito
   const ir: IRBlock[] = [...htmlToIR('<p>x</p>'), { kind, inlines: [{ text: owner ?? '', marks: 1, attrs: { 'x-mention': 'u1' } }] }];
   console.log(irToHtml(ir), irToHtml(documentIR(ed.view.index)));
   importIR(ed.view, ir, { replace: true });
+  const files = attachExport(() => ed.view, document.createElement('button'), document.createElement('input'));
+  const opened: boolean = await files.importFile(new File(['# Notes'], 'notes.md'), { replace: false });
+  console.log(opened);
   const { TpwServer } = await loadCore();
   console.log(new TpwServer());
   ed.ui.find?.open({ replace: true });

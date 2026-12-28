@@ -86,15 +86,21 @@ export interface Plugin {
   /**
    * CSS declarations for each name `decorate` returns. Only what
    * `::highlight()` takes has an effect: colours, text-decoration and
-   * text-shadow. The names find, find-current and comment-pending are taken.
+   * text-shadow. The names find, find-current, comment-pending, link-pending
+   * and symbol-pending are taken.
    */
   highlights?: Record<string, string>;
   /** The ranges to paint in the text from `from` to `to`. It must not change the document or the DOM. */
   decorate?(view: DomView, range: { from: number; to: number }): Decoration[];
   /** Returns the content to use in place of what was pasted or dropped. */
   transformPasted?(ir: IRBlock[]): IRBlock[];
-  /** True when it did the paste itself. `ir` is empty for files, which the event has. */
-  handlePaste?(view: DomView, event: ClipboardEvent, ir: IRBlock[]): boolean | void;
+  /**
+   * True when it did the paste itself. `ir` is empty for files, which the
+   * event has. The event is an InputEvent when the browser pastes from a menu
+   * of its own, and in Chrome on a Mac the key press for Cmd+Shift+V, which
+   * has no data: take text from `ir`.
+   */
+  handlePaste?(view: DomView, event: ClipboardEvent | InputEvent | KeyboardEvent, ir: IRBlock[]): boolean | void;
   /** The same for a drop at `pos`. */
   handleDrop?(view: DomView, event: DragEvent, ir: IRBlock[], pos: number): boolean | void;
   /** A promise of the image's address. The document then never holds its bytes. */
@@ -178,7 +184,7 @@ export class DomView {
   announce(message: string, options?: { key?: string; wait?: number }): void;
   setReadOnly(on: boolean): void;
   setMode(mode: Mode): void;
-  /** Returns a function that takes the plugin out. High priority puts its keys before the built-in ones. */
+  /** Returns a function that takes the plugin out. High priority puts its keys and its other hooks before those of the editor's own parts. */
   use(plugin: Plugin, options?: { priority?: 'high' }): () => void;
   destroy(): void;
 
@@ -556,6 +562,12 @@ export function attachExport(getView: () => DomView, button: HTMLElement, fileIn
   toMarkdown(): string;
   toHtml(): string;
   toDocx(): Promise<Uint8Array>;
+  /**
+   * Opens a Markdown, HTML, text or Word file, by the ending of its name, in
+   * place of the document as one step to undo. With `replace: false` it goes in
+   * at the caret. Resolves to whether it did.
+   */
+  importFile(file: File, options?: { replace?: boolean }): Promise<boolean>;
   print(): void;
   destroy(): void;
 };

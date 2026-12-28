@@ -54,7 +54,7 @@ Plugins are asked in the order they were added. The editor's own parts are plugi
 | `readOnlyChanged(view, on)` | The document was locked or unlocked | Nothing |
 | `modeChanged(view, mode)` | The mode is now `'edit'`, `'suggest'` or `'view'`. After `readOnlyChanged` when both changed | Nothing |
 
-`ir` is the form that HTML, Word files and the clipboard go through, `IRBlock[]` in the types. It is empty for files, which are in the event, and `transformPasted` is not called for them. For Cmd+Shift+V on a Mac the `event` of `handlePaste` can be the key press, without `clipboardData`, so take text from `ir`. What the user drags from one place in the document to another is moved by the editor, and reaches only a `handleDrop` of high priority.
+`ir` is the form that HTML, Word files and the clipboard go through, `IRBlock[]` in the types. It is empty for files, which are in the event, and `transformPasted` is not called for them. The `event` of `handlePaste` can also be an `InputEvent`, or for Cmd+Shift+V on a Mac the key press, both without `clipboardData`, so take text from `ir`. What the user drags from one place in the document to another is moved by the editor, and reaches only a `handleDrop` of high priority.
 
 While `uploadImage` runs, the document has a placeholder. It goes away when the promise fails, which the user is told, or when the page closes. `view.uploading` counts the uploads under way, for a page that wants to ask before it closes.
 

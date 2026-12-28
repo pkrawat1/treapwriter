@@ -3,7 +3,7 @@
 // tsc of TSC or the one on the PATH, and is skipped without either.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -30,6 +30,22 @@ test('index.d.ts names what the module exports, and nothing else', () => {
   const types = read('index.d.ts');
   const declared = new Set([...types.matchAll(/^export (?:declare )?(?:function|class|const) (\w+)/gm)].map((m) => m[1]));
   assert.deepEqual([...declared].sort(), [...names].filter(Boolean).sort());
+});
+
+test('index.d.ts and the guide name every highlight that the editor has', () => {
+  const taken = new Set();
+  for (const file of readdirSync(path('src/dom'))) {
+    const source = read(`src/dom/${file}`);
+    for (const [, given] of source.matchAll(/highlights\.define\(([^)]*)/g)) {
+      const names = given.startsWith('HIGHLIGHTS') ? source.match(/const HIGHLIGHTS = \{[^}]*/)[0] : given;
+      for (const [, name] of names.matchAll(/'?([\w-]+)'?: '/g)) taken.add(name);
+    }
+  }
+  assert.ok(taken.size > 1);
+  const said = read('index.d.ts').match(/The names ([^.]*) are\s+(?:\* )?taken/)[1].match(/[\w-]+/g).filter((w) => w !== 'and');
+  assert.deepEqual(said.sort(), [...taken].sort());
+  const guide = read('../docs/plugins.md').match(/The editor has ([^.]*)\./)[1].match(/[\w-]+/g).filter((w) => w !== 'and');
+  assert.deepEqual(guide.sort(), [...taken].sort());
 });
 
 test('the package lists the files its exports name', () => {

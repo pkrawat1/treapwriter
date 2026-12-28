@@ -167,7 +167,7 @@ const page = files.toHtml(); // a whole HTML page, with paper, header and footer
 const word = await files.toDocx(); // a Uint8Array
 ```
 
-To open Markdown, HTML, text or Word from a program, call `files.importFile(new File([markdown], 'notes.md'))`, which goes by the ending of the name. It replaces the document as one step to undo, or with `{ replace: false }` as a second argument goes in at the caret. It is what the menu calls, but `index.d.ts` does not have it yet.
+To open Markdown, HTML, text or Word from a program, call `files.importFile(new File([markdown], 'notes.md'))`, which goes by the ending of the name. It replaces the document as one step to undo, or with `{ replace: false }` as a second argument goes in at the caret. It is what the menu calls.
 
 ## Changes and saving
 
