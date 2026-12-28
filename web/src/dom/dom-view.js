@@ -1213,6 +1213,7 @@ export class DomView {
     const before = this._selBefore();
     const ctx = { ...this._ctx(), armed: this._armedFormat() };
     const was = [this.editor.changeSeq(), this.editor.undoStep()];
+    const [content] = this.editor.touchedSince(0);
     let result;
     try {
       result = this._keepingNotes(ctx, () => keepingPage(this.editor, ctx.author, (dropPage) => fn({ ...ctx, dropPage })));
@@ -1223,6 +1224,7 @@ export class DomView {
       throw err;
     }
     if (!Number.isInteger(result?.anchor)) result = this._selAfter(was);
+    else if (this.editor.touchedSince(0)[0] === content) result = { ...result, selectOnly: true };
     if (!result) return false;
     this._show(before, result, kind);
     return true;

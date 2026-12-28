@@ -75,7 +75,7 @@ An error in `decorate`, `destroy`, `uploadImage`, `modeChanged`, `readOnlyChange
 
 ## Change the document
 
-Make every change of the user's inside `view.command(fn, kind)`. It calls `fn(ctx, from, to, selection)`, where `from` and `to` are the ends of the selection, and then draws the result, reports it and records it as one undo step, however many edits `fn` made. `fn` may return `{ anchor, head }`, the selection to show. Without it the selection stays on its text. `command` returns false when nothing changed, as in a read-only document. Return a selection only after an edit: with one, `command` reports a change even if there was none. `kind` is what the `transaction` event says happened, `'format'` if you leave it out.
+Make every change of the user's inside `view.command(fn, kind)`. It calls `fn(ctx, from, to, selection)`, where `from` and `to` are the ends of the selection, and then draws the result, reports it and records it as one undo step, however many edits `fn` made. `fn` may return `{ anchor, head }`, the selection to show. Without it the selection stays on its text. `command` returns false when it did nothing, as in a read-only document. With a selection and no edit it selects and returns true, and no `transaction` or `change` event is sent. `kind` is what the `transaction` event says happened, `'format'` if you leave it out.
 
 `insertText(ctx, from, to, text)` replaces a range, and deletes it when `text` is empty. The new text looks like what it replaces, unless you add mark bits and attributes: `insertText(ctx, from, to, 'here', 1, { link: 'https://example.com/' })` is a bold link. A `\n` starts a new paragraph. In suggesting mode it leaves a suggestion. It returns the caret after the new text, or null when it did nothing.
 

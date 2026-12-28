@@ -751,6 +751,20 @@ def a_plugin_that_fails_to_hear_of_the_mode_does_not_stop_the_change(ed):
 
 
 @test
+def a_command_that_only_selects_reports_no_change(ed):
+    open_page(ed)
+    mount(ed, "doc: 'some text', onTransaction: (e) => (window.told ??= []).push(e.kind)")
+    start = ed.js('tpw.view.leaves[0].start')
+    ed.js("tpw.focus()")
+    eq(ed.js("(s) => tpw.view.command(() => ({ anchor: s + 2, head: s + 4 }))", start), True)
+    eq(ed.js('[window.told ?? [], tpw.editor.canUndo(), tpw.view.getSelection()]'), [[], False, {'anchor': start + 2, 'head': start + 4}])
+    # Edits that change no text, on their own and as part of the step before.
+    ed.js("(s) => tpw.view.command((ctx) => { ctx.editor.toggleMark(s, s + 4, 1, true, 1, ctx.now()); return { anchor: s, head: s }; }, 'mark')", start)
+    ed.js("(s) => tpw.view.command((ctx) => { ctx.editor.setBlockAttr(s, s, 'x-a', 'b', 1, ctx.now()); return { anchor: s, head: s }; }, 'block')", start)
+    eq(ed.js('told'), ['mark', 'block'])
+
+
+@test
 def what_is_hidden_does_not_show_whatever_its_layout(ed):
     open_page(ed)
     mount(ed, "doc: '<h1>T</h1><p>text</p>', comments: true, suggestions: true, wordCount: true")
