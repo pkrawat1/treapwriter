@@ -227,8 +227,17 @@ export class FindBar {
   // under the hands of who types there.
   _syncReadOnly() {
     const locked = this.view.readOnly;
-    if (locked && !this.replaceRow.contains(activeBy(this.el))) this.setReplaceVisible(false);
+    const at = activeBy(this.el);
+    if (locked && !this.replaceRow.contains(at)) this.setReplaceVisible(false);
     this.toggleBtn.hidden = locked;
+    // What stays for who types there shows that it does nothing for now.
+    if (locked && (at === this.replaceBtn || at === this.replaceAllBtn)) this.replaceInput.focus();
+    this._syncReplaceButtons();
+  }
+
+  _syncReplaceButtons() {
+    const none = !(Number(this.countEl.dataset.count) > 0) || Boolean(this.view?.readOnly);
+    this.replaceBtn.disabled = this.replaceAllBtn.disabled = none;
   }
 
   _unbind() {
@@ -590,7 +599,7 @@ export class FindBar {
     c.dataset.index = String(this.index);
     const has = n > 0;
     this.prevBtn.disabled = this.nextBtn.disabled = !has;
-    this.replaceBtn.disabled = this.replaceAllBtn.disabled = !has;
+    this._syncReplaceButtons();
   }
 
   // Puts the focus on `el` when it is in the bar. A button that has nothing

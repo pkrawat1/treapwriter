@@ -160,7 +160,10 @@ def a_replacement_goes_on_after_a_lock(ed):
     ed.type('GA')
     lock(ed, True)
     ed.press('Enter')
+    # The buttons beside it say that they do nothing for now.
+    eq(ed.js("[...document.querySelectorAll('.wg-find-replace-one, .wg-find-replace-all')].map((b) => b.disabled)"), [True, True])
     lock(ed, False)
+    eq(ed.js("[...document.querySelectorAll('.wg-find-replace-one, .wg-find-replace-all')].map((b) => b.disabled)"), [False, False])
     held(ed, 'wg-find-replace', 'GA')
     ed.type('MMA')
     ed.press('Enter')
