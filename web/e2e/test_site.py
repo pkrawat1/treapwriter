@@ -358,10 +358,13 @@ def the_sample_is_saved_and_opened_again(ed):
 DATE = 'new Date().toDateString()'
 
 
+# A reader scrolls with a wheel, a finger or a key. Without one an editor that
+# was typed in during a scroll holds the page at its caret.
 def click_behind(ed, id, words):
     """Puts the caret behind the last word of the paragraph that has `words`."""
     at = ed.js("""(a) => {
       const p = [...document.querySelectorAll(`#${a.id} .tpw-dom p`)].find((p) => p.textContent.includes(a.words));
+      document.dispatchEvent(new WheelEvent('wheel'));
       p.scrollIntoView({ block: 'center' });
       const r = p.getBoundingClientRect();
       return [r.right - 3, r.bottom - 8];
@@ -378,6 +381,7 @@ def select_word(ed, id, word):
       const from = walk.currentNode.data.indexOf(a.word);
       range.setStart(walk.currentNode, from);
       range.setEnd(walk.currentNode, from + a.word.length);
+      document.dispatchEvent(new WheelEvent('wheel'));
       walk.currentNode.parentElement.scrollIntoView({ block: 'center' });
       const r = range.getBoundingClientRect();
       return [r.left + r.width / 2, r.top + r.height / 2];
