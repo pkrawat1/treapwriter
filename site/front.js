@@ -10,6 +10,7 @@ async function run(section) {
     const stage = section.querySelector('.stage');
     const here = document.createElement('div');
     here.className = 'here';
+    stage.setAttribute('aria-busy', 'true');
     stage.replaceChildren(here);
     try {
       const { start } = await import(`./examples/${stage.dataset.example}.js`);

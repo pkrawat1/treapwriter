@@ -106,7 +106,7 @@ function frontPage() {
     const files = [`site/examples/${name}.js`, ...more.trim().split(/\s+/).filter(Boolean)];
     examples.push(files[0]);
     const code = files.map((f) => codeBlock(read(f).trimEnd(), 'js', `<a href="${sourceUrl(f)}">${f}</a>`)).join('');
-    return `<div class="stage" data-example="${name}" aria-busy="true"><noscript>The editor needs JavaScript.</noscript></div>
+    return `<div class="stage" data-example="${name}"><noscript>The editor needs JavaScript.</noscript></div>
 <div class="under"><button type="button" class="again" hidden>Start afresh</button>
 <details><summary>The code</summary>${code}</details></div>`;
   });

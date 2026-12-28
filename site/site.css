@@ -350,13 +350,6 @@ input:is([type='range'], [type='checkbox']) {
   margin-top: 1rem;
 }
 
-.offstage {
-  position: fixed;
-  inset: 0;
-  overflow: hidden;
-  visibility: hidden;
-}
-
 .under {
   position: relative;
   margin-top: 0.6rem;

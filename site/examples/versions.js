@@ -1,5 +1,4 @@
-import { createEditor, htmlToIR, importIR, MemoryVersions } from '../../web/src/index.js';
-import { offstage } from '../el.js';
+import { createEditor, MemoryVersions } from '../../web/src/index.js';
 
 const names = { 1: 'You', 2: 'Ana', 3: 'Ben' };
 const authors = { name: (id) => names[id] ?? null };
@@ -31,23 +30,26 @@ export async function start(here) {
   return () => ed.destroy();
 }
 
-// An editor that nobody sees goes through the drafts and saves each. Only the
-// dates are made up.
+// Each draft is saved from an editor that nobody sees. Nobody typed them
+// either, so when that was and who did it is put in here.
 async function writeHistory(store) {
-  let draft = drafts[0];
-  const dated = {
-    list: () => store.list(),
-    load: (id) => store.load(id),
-    save: (version) => store.save({ ...version, time: Date.now() - draft.daysAgo * 86400000 }),
-  };
-  const aside = offstage();
-  const ed = await createEditor({ parent: aside, author: () => draft.author, versions: { store: dated, authors } });
-  for (draft of drafts) {
-    importIR(ed.view, htmlToIR(draft.html), { replace: true });
-    await ed.ui.versions.save(draft.name);
+  let last = null;
+  for (const { name, author, daysAgo, html } of drafts) {
+    const dated = {
+      list: () => store.list(),
+      load: (id) => store.load(id),
+      rename: (id, to) => store.rename(id, to),
+      save: (version) => store.save({ ...version, time: Date.now() - daysAgo * 86400000, people: [{ id: author, name: names[author] }] }),
+    };
+    const ed = await createEditor({
+      parent: document.createElement('div'),
+      doc: html,
+      author: () => author,
+      versions: { store: dated, authors },
+    });
+    await ed.ui.versions.save(name);
+    last = ed.getJSON();
+    ed.destroy();
   }
-  const last = ed.getJSON();
-  ed.destroy();
-  aside.remove();
   return last;
 }
