@@ -48,6 +48,16 @@ test('index.d.ts and the guide name every highlight that the editor has', () => 
   assert.deepEqual(guide.sort(), [...taken].sort());
 });
 
+test('the package has every file that the guides load', () => {
+  const pkg = JSON.parse(read('package.json'));
+  const given = new Set(Object.values(pkg.exports).map((x) => (typeof x === 'string' ? x : x.default)));
+  for (const guide of ['usage', 'plugins']) {
+    for (const [, file] of read(`../docs/${guide}.md`).matchAll(/(?:from |href=)['"]\/web\/([^'"]+)['"]/g)) {
+      assert.ok(given.has(`./${file}`), `${file} is not exported`);
+    }
+  }
+});
+
 test('the package lists the files its exports name', () => {
   const pkg = JSON.parse(read('package.json'));
   const targets = Object.values(pkg.exports).flatMap((x) => (typeof x === 'string' ? [x] : Object.values(x))).map((x) => x.slice(2));

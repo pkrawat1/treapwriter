@@ -10,7 +10,13 @@
       "types": "./index.d.ts",
       "default": "./src/index.js"
     },
+    "./src/ws-transport.js": "./src/ws-transport.js",
+    "./src/dom/collab.js": "./src/dom/collab.js",
+    "./src/dom/remote-cursors.js": "./src/dom/remote-cursors.js",
+    "./src/dom/ws-recovery.js": "./src/dom/ws-recovery.js",
     "./treapwriter.css": "./treapwriter.css",
+    "./dom-collab.css": "./dom-collab.css",
+    "./ws-recovery.css": "./ws-recovery.css",
     "./wasm": {
       "types": "./pkg/treapwriter_wasm.d.ts",
       "default": "./pkg/treapwriter_wasm.js"
@@ -27,6 +33,8 @@
     "comments.css",
     "suggest.css",
     "versions.css",
+    "dom-collab.css",
+    "ws-recovery.css",
     "src",
     "pkg/treapwriter_wasm.js",
     "pkg/treapwriter_wasm.d.ts",
