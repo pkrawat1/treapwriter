@@ -1,6 +1,6 @@
 """Version history: versions made while writing, the panel, and an earlier
 version in the place of the text (src/dom/versions-ui.js)."""
-from harness import test, eq, run
+from harness import test, eq, run, MOD
 from test_collab import leaf, open_collab, place, texts, wait_converged
 from test_embed import mount, open_page
 
@@ -396,11 +396,11 @@ def two_who_go_back_at_the_same_moment_have_it_once(ed):
     # It is one step, of the one whose it became. The other has the typing to undo.
     place(p, 'bob', 'Each ', 0)
     while p.evaluate("wgc.clients.get('bob').view.editor.canUndo()"):
-        p.keyboard.press('ControlOrMeta+z')
+        p.keyboard.press(f'{MOD}+z')
     wait_converged(p)
     eq([line.replace('Carol: ', '') for line in texts(p, 'alice')], start)
     place(p, 'alice', 'Each ', 0)
-    p.keyboard.press('ControlOrMeta+z')
+    p.keyboard.press(f'{MOD}+z')
     wait_converged(p)
     assert any('and every' in line for line in texts(p, 'bob')) and any('A new line. ' in line for line in texts(p, 'bob')), texts(p, 'bob')
 

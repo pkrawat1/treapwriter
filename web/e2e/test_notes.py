@@ -2,7 +2,7 @@
 suggested, copied and moved, in a locked text and in one read from the right."""
 import json
 
-from harness import test, eq, run, FIREFOX
+from harness import test, eq, run, FIREFOX, MOD
 from pdf import page_links, page_texts
 from test_breaks import doc, choose
 from test_embed import mount, open_page as embed
@@ -72,7 +72,8 @@ def a_note_that_begins_with_a_list_item_has_its_number(ed):
       const text = document.createRange();
       text.selectNodeContents(r.el);
       // The number, how far left of the words it ends, and whether it is in the page.
-      const said = (style) => (style.content.startsWith('"') ? style.content.replaceAll('"', '').trim() : '');
+      // Firefox tells the parts of it apart.
+      const said = (style) => (style.content.startsWith('"') ? style.content.replace(/"\s*"/g, '').replaceAll('"', '').trim() : '');
       const at = said(before) ? box.left + parseFloat(before.left) + parseFloat(before.width) : box.left;
       return [r.el.nodeName, said(before) || said(marker), Math.round(text.getBoundingClientRect().left - at) > 0, at > wg.view.root.getBoundingClientRect().left];
     }))()"""
@@ -322,16 +323,16 @@ def two_who_add_notes_at_the_same_moment_have_them_in_order(ed):
     p = open_collab(ed.page, ed.backend, 'latency=0')
     notes = """(who) => wgc.clients.get(who).view.leaves.filter((r) => r.el.classList.contains('wg-note')).map((r) => `${r.el.dataset.noteNumber}> ${r.text}`)"""
     place(p, 'carol' if p.evaluate("wgc.clients.has('carol')") else 'bob', 'Move the', None)
-    p.keyboard.press('ControlOrMeta+Alt+f')
+    p.keyboard.press(f'{MOD}+Alt+f')
     p.keyboard.type('the last')
     wait_converged(p)
     for who in ('alice', 'bob'):
         p.evaluate('(who) => wgc.setLatency(who, 300)', who)
     # Bob's is the first the server hears of, and Alice's reference the first in the text.
     place(p, 'bob', 'Each ', 4)
-    p.keyboard.press('ControlOrMeta+Alt+f')
+    p.keyboard.press(f'{MOD}+Alt+f')
     place(p, 'alice', 'Collaborating', 5)
-    p.keyboard.press('ControlOrMeta+Alt+f')
+    p.keyboard.press(f'{MOD}+Alt+f')
     wait_converged(p)
     eq([p.evaluate(notes, who) for who in ('alice', 'bob')], [['1> ', '2> ', '3> the last']] * 2)
     # She is in it still, and it is one step to take back.
@@ -339,8 +340,8 @@ def two_who_add_notes_at_the_same_moment_have_them_in_order(ed):
     wait_converged(p)
     eq(p.evaluate(notes, 'bob'), ['1> hers', '2> ', '3> the last'])
     while p.evaluate("wgc.clients.get('alice').view.editor.canUndo() && wgc.clients.get('alice').view.leaves.some((r) => r.text === 'hers')"):
-        p.keyboard.press('ControlOrMeta+z')
-    p.keyboard.press('ControlOrMeta+z')
+        p.keyboard.press(f'{MOD}+z')
+    p.keyboard.press(f'{MOD}+z')
     wait_converged(p)
     eq(p.evaluate(notes, 'bob'), ['1> ', '2> the last'])
     eq(p.evaluate("wgc.clients.get('alice').view.leaves[0].text.includes('\u2020')"), False)
