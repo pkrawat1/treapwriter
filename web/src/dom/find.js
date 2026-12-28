@@ -194,6 +194,13 @@ export class FindBar {
       // taken from it to the match that turns up.
       addHook(view, 'onFocus', () => this._dropReveal()),
     ];
+    // A panel that opens beside the text moves its corner, and the window is
+    // as wide as it was.
+    if (typeof ResizeObserver !== 'undefined') {
+      const sizes = new ResizeObserver(() => this.isOpen && this._place());
+      for (let el = view.root.parentElement; el; el = el.parentElement) sizes.observe(el);
+      this._hooks.push(() => sizes.disconnect());
+    }
     this._remove = view.use({
       name: 'find',
       readOnlyChanged: () => this._syncReadOnly(),

@@ -136,6 +136,22 @@ def escape_inside_the_editor_closes_the_bar_too(ed):
 
 
 @test
+def a_panel_that_opens_beside_the_text_is_not_under_the_bar(ed):
+    ed.page.set_viewport_size({'width': 1400, 'height': 900})
+    ed.open('versionPause=600000')
+    open_find(ed, 'the')
+    sides = "['.wg-find', '.wg-versions'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; })"
+    before = ed.js(sides)[0]
+    ed.js('wg.ed.ui.versions.open()')
+    wait_frames(ed)
+    bar, panel = ed.js(sides)
+    assert bar[1] <= panel[0], (bar, panel)
+    ed.js('wg.ed.ui.versions.close()')
+    wait_frames(ed)
+    eq(ed.js(sides)[0], before)
+
+
+@test
 def match_case_whole_word_and_regex_toggles(ed):
     ed.open()
     ed.js("wg.editor.load('Cat cat concat CAT cat_x cats', 0); wg.view.refresh()")
