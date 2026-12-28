@@ -7,7 +7,7 @@ import { backends } from './dom-backends.mjs';
 import { ModelIndex, fetchRows, noteOf } from '../src/dom/model.js';
 import { deleteBackward, deleteForward, deleteRange, insertText, splitBlock } from '../src/dom/commands.js';
 import { acceptAll, rejectAll, suggestContext } from '../src/dom/suggest.js';
-import { insertNote, keepingNotes, noteIndexFor } from '../src/dom/note-index.js';
+import { insertNote, keepingNotes, noteIndexFor, putNoteInOrder } from '../src/dom/note-index.js';
 import { pasteIR, rangeToClipIR, readCopy } from '../src/clipboard-paste.js';
 import { NOTE_KEY, refsIn } from '../src/notes.js';
 
@@ -162,5 +162,41 @@ test('anything at once', { skip }, () => {
       }
     }
     sync();
+  }
+});
+
+test('two add notes at once in the same place, and the one whose reference is first puts its note first', { skip }, () => {
+  for (const first of ['a', 'b']) {
+    const { people: [a, b], sync } = room('one two three', 2);
+    a.note('three', 'C');
+    sync();
+    const ids = new Map();
+    for (const [p, word] of [[a, 'one'], [b, 'two']]) {
+      p.note(word);
+      ids.set(p, noteOf(p.rows().find((r) => noteOf(r) && !r.text)));
+    }
+    // The one heard second has its note behind the other's.
+    const [early, late] = first === 'a' ? [a, b] : [b, a];
+    early.push();
+    late.push();
+    early.pull();
+    const out = a.rows().filter(noteOf).map((r) => noteIndexFor(a.editor).readNow().shape.labels.get(noteOf(r)));
+    assert.deepEqual(out, first === 'a' ? ['1', '2', '3'] : ['2', '1', '3'], 'as the server took them');
+    // Each looks after its own, as the view does when it hears of a peer's.
+    for (const p of [a, b]) {
+      assert.equal(noteIndexFor(p.editor).readNow().isBehind(ids.get(p)), p === a && first === 'b');
+      p.do((ctx) => putNoteInOrder(ctx, ids.get(p)));
+    }
+    assert.equal(sync(), 'one[1] two[2] three[3]\n1> \n2> \n3> C', `${first} first`);
+    // It is part of adding it.
+    a.editor.undo();
+    assert.equal(sync(), 'one two[1] three[2]\n1> \n2> C', `${first} first, undone`);
+    a.editor.redo();
+    assert.equal(sync(), 'one[1] two[2] three[3]\n1> \n2> \n3> C', `${first} first, redone`);
+    // One that somebody has written in stays where it is.
+    const at = b.rows().find((r) => noteOf(r) === ids.get(a)).start;
+    b.do(insertText, at, at, 'said');
+    sync();
+    assert.equal(a.do((ctx) => putNoteInOrder(ctx, ids.get(a))), null);
   }
 });

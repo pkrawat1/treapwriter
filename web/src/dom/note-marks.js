@@ -1,9 +1,10 @@
 // How notes (notes.js) show in the document, and the ways to and fro between a
 // reference and its note.
 import { REF, isEndnote, noteId } from '../notes.js';
-import { insertNote, noteIndexFor } from './note-index.js';
+import { insertNote, noteIndexFor, putNoteInOrder } from './note-index.js';
 import { noteOf } from './model.js';
 import { t } from './phrases.js';
+import { addHook } from './view-hooks.js';
 
 let made = 0;
 
@@ -19,11 +20,37 @@ export class NoteMarks {
     this._seq = -1;
     this._any = false;
     this.id = `wg-notes-${++made}`;
+    // The note added here last, and the undo step that added it.
+    this._added = null;
     this._unlisten = this.index.listen(() => this.drew());
+    // Not in the middle of it: whoever brought the batch still has to hear
+    // where it left the carets.
+    this._unhook = addHook(view, 'applyRemote', (batch, own) => !own && this._added && queueMicrotask(() => this._inOrder()));
   }
 
   destroy() {
     this._unlisten();
+    this._unhook();
+  }
+
+  added(id) {
+    this._added = { id, step: this.view.editor.undoStep() };
+  }
+
+  // A peer's batch can have a note in it that was added at the same moment
+  // and stands where ours would (see putNoteInOrder).
+  _inOrder() {
+    const { view } = this;
+    const added = this._added;
+    if (!added) return;
+    // Something else was done since: the note is no more only what was added.
+    if (view._destroyed || view.editor.undoStep() !== added.step) return void (this._added = null);
+    if (view.readOnly || view.composing || !this.index.readNow().isBehind(added.id)) return;
+    const inNote = noteAt(view) === added.id;
+    view._run((ctx) => {
+      const row = putNoteInOrder(ctx, added.id);
+      return row && inNote ? { anchor: row.start, head: row.start } : null;
+    }, 'block');
   }
 
   // The element for one reference in the text.
@@ -202,6 +229,7 @@ export function insertFootnote(view) {
   const id = noteAt(view);
   if (id) return goToReference(view, id);
   if (!view.command((ctx, from, to) => insertNote(ctx, from, to), 'block')) return false;
+  view.notes.added(noteAt(view));
   view.announce(t('note.added', view.notes.index.shape.labels.get(noteAt(view))), { key: 'note' });
   return true;
 }

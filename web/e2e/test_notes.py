@@ -318,6 +318,35 @@ def a_note_whose_text_a_peer_took(ed):
 
 
 @test
+def two_who_add_notes_at_the_same_moment_have_them_in_order(ed):
+    p = open_collab(ed.page, ed.backend, 'latency=0')
+    notes = """(who) => wgc.clients.get(who).view.leaves.filter((r) => r.el.classList.contains('wg-note')).map((r) => `${r.el.dataset.noteNumber}> ${r.text}`)"""
+    place(p, 'carol' if p.evaluate("wgc.clients.has('carol')") else 'bob', 'Move the', None)
+    p.keyboard.press('ControlOrMeta+Alt+f')
+    p.keyboard.type('the last')
+    wait_converged(p)
+    for who in ('alice', 'bob'):
+        p.evaluate('(who) => wgc.setLatency(who, 300)', who)
+    # Bob's is the first the server hears of, and Alice's reference the first in the text.
+    place(p, 'bob', 'Each ', 4)
+    p.keyboard.press('ControlOrMeta+Alt+f')
+    place(p, 'alice', 'Collaborating', 5)
+    p.keyboard.press('ControlOrMeta+Alt+f')
+    wait_converged(p)
+    eq([p.evaluate(notes, who) for who in ('alice', 'bob')], [['1> ', '2> ', '3> the last']] * 2)
+    # She is in it still, and it is one step to take back.
+    p.keyboard.type('hers')
+    wait_converged(p)
+    eq(p.evaluate(notes, 'bob'), ['1> hers', '2> ', '3> the last'])
+    while p.evaluate("wgc.clients.get('alice').view.editor.canUndo() && wgc.clients.get('alice').view.leaves.some((r) => r.text === 'hers')"):
+        p.keyboard.press('ControlOrMeta+z')
+    p.keyboard.press('ControlOrMeta+z')
+    wait_converged(p)
+    eq(p.evaluate(notes, 'bob'), ['1> ', '2> the last'])
+    eq(p.evaluate("wgc.clients.get('alice').view.leaves[0].text.includes('\u2020')"), False)
+
+
+@test
 def what_a_note_says_is_only_text(ed):
     doc(ed, ['one two'])
     add(ed, 'one', 3, '<img src=x onerror=alert(1)>')

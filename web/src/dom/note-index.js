@@ -87,10 +87,22 @@ class NoteIndex extends BlockIndex {
     return this.entries.flatMap((e) => e.refs.filter((r) => !id || r.id === id).map((r) => ({ ...r, pos: e.start + r.at })));
   }
 
-  // Puts an empty note in for a reference that has none.
+  // Puts an empty note in for a reference that has none. Returns its row.
   addMissing(ctx, id) {
     const [row] = insertNoteBlocks(ctx, this.readNow().refs(id)[0].pos, isEndnote(id), ['']);
     this.editor.setBlockAttr(row.start, row.start, NOTE_KEY, id, ctx.author, ctx.now());
+    return row;
+  }
+
+  // Whether the note `id` stands behind one whose reference comes later in the
+  // text. Footnotes among themselves, and endnotes.
+  isBehind(id) {
+    const [own] = this.readNow().note(id);
+    const [ref] = this.refs(id);
+    if (!own || !ref) return false;
+    const first = new Map();
+    for (const r of this.refs()) if (!first.has(r.id)) first.set(r.id, r.pos);
+    return this.entries.some((e) => e.note && e.note !== id && isEndnote(e.note) === isEndnote(id) && e.start < own.start && first.get(e.note) > ref.pos);
   }
 
   // The blocks of note `id`, as { start, end }.
@@ -149,14 +161,41 @@ export function insertNote(ctx, from, to, { endnote = false } = {}) {
     const id = newNoteId(endnote);
     const { link, 'was-link': was, comment, del, ...look } = at > leaf.start ? editor.markAttrsAt(at) : {};
     insertText(ctx, at, at, REF, -1, { ...look, [NOTE_KEY]: id });
-    const [row] = insertNoteBlocks(ctx, at, endnote, ['']);
-    editor.setBlockAttr(row.start, row.start, NOTE_KEY, id, ctx.author, ctx.now());
-    // Without it an editor from before notes would leave an empty line behind
-    // where the reference is rejected.
-    const ins = suggestedWith(ctx, id);
-    if (ins) editor.setBlockAttr(row.start, row.start, 'ins', ins, ctx.author, ctx.now());
+    const row = addNew(ctx, id);
     return { anchor: row.start, head: row.start };
   });
+}
+
+// The empty note of the reference to `id` that has just been put in.
+function addNew(ctx, id) {
+  const { editor } = ctx;
+  const row = noteIndexFor(editor).addMissing(ctx, id);
+  // Without it an editor from before notes would leave an empty line behind
+  // where the reference is rejected.
+  const ins = suggestedWith(ctx, id);
+  if (ins) editor.setBlockAttr(row.start, row.start, 'ins', ins, ctx.author, ctx.now());
+  return row;
+}
+
+// Two who add notes at the same moment each put theirs where it belongs, and
+// where that is the same place, the server has them in the order they came.
+// The one whose note `id` then stands behind the other's, though its reference
+// comes first, puts it where it belongs, as part of the undo step before:
+// that of adding it. Only while nothing is written in it, as a note that is
+// taken out and put in again is another one to those who write in it. Returns
+// its row, or null if it stays.
+export function putNoteInOrder(ctx, id) {
+  const { editor } = ctx;
+  const notes = noteIndexFor(editor).readNow();
+  const own = notes.note(id);
+  if (own.length !== 1 || own[0].end > own[0].start || !notes.isBehind(id)) return null;
+  editor.beginUndoGroup();
+  try {
+    takeNotes(ctx, new Set([id]));
+    return addNew(ctx, id);
+  } finally {
+    editor.endUndoGroupJoined();
+  }
 }
 
 // Runs `edit`, a command, and has the notes follow the references: a note goes
