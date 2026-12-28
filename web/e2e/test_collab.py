@@ -40,11 +40,18 @@ def leaf(page, client, prefix):
 def place(page, client, prefix, off, head=None):
     """Focuses `client`'s editor with the caret `off` units into the leaf
     containing `prefix` (None: its end), or a selection to `head`."""
-    r = leaf(page, client, prefix)
-    pos = r['start'] + (r['len'] if off is None else off)
-    end = pos if head is None else r['start'] + head
-    page.evaluate("""(a) => { const v = tpwc.clients.get(a.client).view; v.focus(); v.setSelection(a.pos, a.end); }""",
-                  {'client': client, 'pos': pos, 'end': end})
+    # Found and set in one go: what a peer types between the two would leave
+    # the caret short of where the leaf is by then.
+    pos = page.evaluate("""(a) => {
+      const v = tpwc.clients.get(a.client).view;
+      const r = v.leaves.find((r) => r.text.includes(a.prefix));
+      if (!r) return null;
+      const pos = r.start + (a.off ?? r.len);
+      v.focus();
+      v.setSelection(pos, a.head === null ? pos : r.start + a.head);
+      return pos;
+    }""", {'client': client, 'prefix': prefix, 'off': off, 'head': head})
+    assert pos is not None, f'{client}: no leaf with {prefix!r}'
     return pos
 
 
