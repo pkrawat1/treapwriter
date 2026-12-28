@@ -49,7 +49,7 @@ export function edited(doc, next, opts) {
       default: if (leaf) {
         const text = leaf.runs.map((r) => r.text).join('').split(' ');
         text.splice(next(text.length + 1), next(3), ...(next(2) ? [WORDS[next(WORDS.length)]] : []));
-        leaf.runs = text.join(' ') ? [run(text.join(' '), { marks: next(2) })] : [];
+        leaf.runs = text.join(' ') ? [run(text.join(' '), { marks: next(2), author: 1 + next(2) })] : [];
       }
     }
   }

@@ -58,7 +58,7 @@
 }
 
 .wg-version-title > span {
-  margin-inline-start: 8px;
+  margin-inline: 8px;
   color: var(--wg-text-muted);
 }
 
@@ -85,6 +85,10 @@
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+.wg-version-steps > span {
+  unicode-bidi: plaintext;
 }
 
 .wg-version-change {

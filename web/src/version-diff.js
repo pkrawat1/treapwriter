@@ -330,12 +330,39 @@ export function* matchNodes(a, b, names, pacer, { moves = false } = {}) {
   return steps;
 }
 
+// Of `each and every one` in the place of `each one` it cannot be seen which of
+// the spaces came. The one with the same author as the words did.
+function byAuthor(to, words, runs) {
+  if (new Set(runs.map((r) => r.author)).size < 2) return;
+  const authors = [];
+  let [k, end] = [0, 0];
+  for (const { at } of words) {
+    while (at >= end && k < runs.length) end += runs[k++].text.length;
+    authors.push(runs[k - 1]?.author);
+  }
+  const mixed = (from, until) => new Set(authors.slice(from, until)).size;
+  for (let i = 0; i < to.length; i++) {
+    const until = i + 1 < to.length ? to[i + 1] : words.length;
+    const from = to[i] + 1;
+    if (to[i] < 0 || until < 0 || until - from < 1 || until - from > 500 || mixed(from, until) === 1) continue;
+    let back = 1;
+    while (i - back + 1 >= 0 && back <= until - from && to[i - back + 1] === from - back && words[from - back].id === words[until - back].id) {
+      if (mixed(from - back, until - back) === 1) {
+        for (let n = 0; n < back; n++) to[i - n] = until - 1 - n;
+        break;
+      }
+      back++;
+    }
+  }
+}
+
 // The words of two texts as [from, to, kind] in parts: 0 in both, -1 in `a`
 // only, 1 in `b` only, `from` and `to` in `a` for the first two. Null when there
 // is not enough in common to show one as an edit of the other.
 export function* diffWords(a, b, names, pacer) {
   const [x, y] = [names.words(a), names.words(b)];
   const to = yield* alignSame(x.map((w) => w.id), y.map((w) => w.id), pacer);
+  byAuthor(to, y, b.block.runs ?? []);
   let parts = [];
   const put = (kind, words, i, n, atB) => {
     if (i === n) return;

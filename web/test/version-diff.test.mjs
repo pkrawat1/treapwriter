@@ -46,6 +46,15 @@ test('who wrote it is on what came, and on what went where that is known', () =>
   assert.deepEqual(compare([p('a b'), p('gone')], [p('a b')]).changes[0].authors, []);
 });
 
+test('of two equal spaces the one came that the author of the words wrote', () => {
+  const now = [{ ...p(''), runs: [run('each'), run(' and every', { author: 7 }), run(' one')] }];
+  const r = compare([p('each one')], now);
+  assert.deepEqual(drawn(r), ['each{+ and every+} one']);
+  assert.deepEqual(r.changes[0].authors, [7]);
+  now[0].runs = [run('each '), run('and every ', { author: 7 }), run('one')];
+  assert.deepEqual(drawn(compare([p('each one')], now)), ['each {+and every +}one']);
+});
+
 test('formats are said', () => {
   const r = compare([p('Now some words here'), p('Title')], [{ ...p(''), runs: [run('Now '), run('some', { marks: 1 }), run(' '), run('words', { marks: 1, attrs: { color: 'red' } }), run(' here')] }, p('Title', { kind: H1, attrs: { align: 'center' } })]);
   assert.deepEqual(drawn(r), ['Now <~some~> <~words~> here', 'fmt Title']);

@@ -419,7 +419,7 @@ export class Versions {
     el.dataset.id = id;
     // Somebody's words, whichever way they read.
     this._make('bdi', 'wg-versions-main', el, main);
-    if (more) this._make('div', 'wg-versions-more-text', el, more);
+    if (more) this._make('bdi', '', this._make('div', 'wg-versions-more-text', el), more);
     if (people.length) {
       const row = this._make('div', 'wg-versions-people', el);
       for (const p of people) {
