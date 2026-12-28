@@ -2,7 +2,7 @@
 // touches the DOM, so the node tests run it on both backends.
 import { rangeToClipIR, withComments, pasteIR } from '../clipboard-paste.js';
 import { parseClipboardHtml } from '../clipboard-parse.js';
-import { PARAGRAPH, parseImageText } from '../clipboard-ir.js';
+import { PARAGRAPH, breakOf, parseImageText } from '../clipboard-ir.js';
 import { plainTextToIR } from '../clipboard-transfer.js';
 import { deleteRange } from '../dom/commands.js';
 import { rejectedCopy, setBlockSugs } from '../dom/suggest.js';
@@ -61,7 +61,9 @@ export function documentIR(index, { suggestions = 'strip', comments = false } = 
   const read = () => rangeToClipIR(index, 0, index.editor.len(), { keepIndent: true, keepSuggestions: suggestions === 'keep' });
   const ir = comments ? withComments(read) : read();
   for (const b of ir) {
-    if (b.kind !== 0 || b.image || b.table || b.inlines.length !== 1) continue;
+    // A break or the contents is written like a picture and stays a paragraph
+    // (see PAGE_BREAK), or a file would have its name in place of it.
+    if (b.kind !== 0 || b.image || b.table || b.inlines.length !== 1 || breakOf(b)) continue;
     const img = parseImageText(b.inlines[0].text);
     if (img) {
       const link = b.inlines[0].attrs?.link;

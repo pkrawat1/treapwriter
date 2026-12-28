@@ -340,6 +340,32 @@ def two_writers_at_the_same_place(ed):
 
 
 @test
+def a_file_has_them_and_not_their_names(ed):
+    toc = '![Table of contents](tpw:toc)'
+    lines = [toc, [1, 'Head'], 'one', PB, 'two', HR, 'three']
+    doc(ed, lines)
+    # A break that is suggested is one in the file too.
+    ed.js("tpw.view.setMode('suggest')")
+    ed.caret('three', 0)
+    ed.press('Mod+Enter')
+    ed.js("tpw.view.setMode('edit')")
+    texts = "tpw.editor.blocks(0, tpw.editor.blockCount()).map((b) => b.text)"
+    want = [toc, 'Head', 'one', PB, 'two', HR, PB, 'three']
+    eq(ed.js(texts), want)
+    md, html = ed.js('tpwExport.toMarkdown()'), ed.js('tpwExport.toHtml()')
+    assert '[image' not in md and '[image' not in html, (md, html)
+    assert html.count('break-after:page') == 2 and '<hr' in html and 'Head</a>' in html, html
+    assert '\n---\n' in md, md
+    back = ed.js("""async () => {
+      const bytes = await tpwExport.toDocx();
+      await tpwExport.importFile(new File([bytes], 'breaks.docx'), { replace: true });
+      const e = tpw.editor;
+      return [e.blocks(0, e.blockCount()).map((b) => b.text), e.blocks(0, e.blockCount()).map((b) => Object.keys(b.attrs ?? {}).filter((k) => k === 'ins').length)];
+    }""")
+    eq(back, [want, [0, 0, 0, 0, 0, 0, 1, 0]])
+
+
+@test
 def a_comment_on_one_names_it(ed):
     doc(ed, ['one', PB, 'two'])
     ed.page.click('.tpw-page-break')
