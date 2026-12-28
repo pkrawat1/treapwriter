@@ -1,5 +1,6 @@
 """Tables with more columns than the page has room for: they scroll sideways."""
 from harness import *
+from test_screen_reader import table_action
 from test_tables import cell_center, col_widths, lay_out, selected
 
 TABLE = "document.querySelector('#editor > table')"
@@ -204,6 +205,162 @@ def a_table_that_comes_while_the_editor_is_hidden_fits_once_it_shows(ed):
     }""")
     show(True)
     eq(ed.js(f"{TABLE}.classList.contains('tpw-table-wide')"), True)
+
+
+# --- words -------------------------------------------------------------------
+
+ROUTE = [
+    ['Day', 'From and to', 'Distance', 'Climb', 'Overnight'],
+    ['1', 'Porthleven to Lizard', '23 km', '610 m', 'Campsite'],
+    ['2', 'Lizard to Coverack', '17 km', '540 m', 'Guesthouse'],
+]
+
+
+def broken(ed):
+    """The words of the table that go on in a next line, of up to 24 letters."""
+    return ed.js(f"""() => [...{TABLE}.querySelectorAll('td')].flatMap((td) => {{
+      const walk = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+      const out = [];
+      while (walk.nextNode()) {{
+        for (const m of walk.currentNode.data.matchAll(/[^\\s-]+/g)) {{
+          const r = document.createRange();
+          r.setStart(walk.currentNode, m.index);
+          r.setEnd(walk.currentNode, m.index + m[0].length);
+          if (m[0].length <= 24 && new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size > 1) out.push(m[0]);
+        }}
+      }}
+      return out;
+    }})""")
+
+
+def scrolls(ed):
+    return ed.js(f'{TABLE}.scrollWidth > {TABLE}.clientWidth')
+
+
+@test
+def a_column_is_as_wide_as_its_longest_word(ed):
+    for width in (320, 390, 768, 1200):
+        ed.page.set_viewport_size({'width': width, 'height': 800})
+        lay_out(ed, ROUTE)
+        eq(broken(ed), [], f'at {width}')
+        eq(scrolls(ed), width < 600, f'at {width}')
+        eq(ed.js('document.documentElement.scrollWidth <= innerWidth'), True)
+    # All of them the same where the words fit.
+    assert max(col_widths(ed)) - min(col_widths(ed)) < 1, col_widths(ed)
+    ed.page.set_viewport_size({'width': 390, 'height': 800})
+    ed.page.wait_for_function(f'{TABLE}.scrollWidth > {TABLE}.clientWidth')
+    eq(broken(ed), [], 'a window made narrow')
+    ed.page.emulate_media(media='print')
+    eq(ed.js(f'[getComputedStyle({TABLE}).display, {TABLE}.offsetWidth <= {TABLE}.parentElement.clientWidth]'), ['table', True])
+
+
+@test
+def a_very_long_word_or_address_still_breaks(ed):
+    ed.page.set_viewport_size({'width': 390, 'height': 800})
+    long = 'x' * 60
+    lay_out(ed, [['Day', long, 'Climb'], ['1', '\u6771\u4eac\u90fd\u6e0b\u8c37\u533a\u795e\u5357\u6771\u4eac\u90fd\u6e0b\u8c37\u533a', 'b'],
+                 ['2', 'https://example.com/some-where/undecipherables-and/more', 'c']])
+    assert not scrolls(ed), col_widths(ed)
+    assert max(col_widths(ed)) - min(col_widths(ed)) < 2, col_widths(ed)
+    # What has a slash or a hyphen in it and is no address.
+    lay_out(ed, [['Day', 'kilometres/hour', 'mother-in-law', 'c'], ['1', '2', '3', '4']])
+    eq(broken(ed), [])
+
+
+@test
+def a_column_grows_and_shrinks_with_the_word_that_is_typed(ed):
+    ed.page.set_viewport_size({'width': 390, 'height': 800})
+    lay_out(ed, [['a', 'b', 'c', 'd'], ['e', 'f', 'g', 'h']])
+    before = col_widths(ed)
+    assert not scrolls(ed)
+    ed.caret('f', None)
+    ed.type('oundations')
+    eq(broken(ed), [])
+    assert col_widths(ed)[1] > before[1] + 5, (before, col_widths(ed))
+    for _ in range(10):
+        ed.press('Backspace')
+    now = col_widths(ed)
+    assert max(abs(a - b) for a, b in zip(before, now)) <= 1, (before, now)
+    # A word that goes with its row.
+    ed.type('oundations')
+    assert col_widths(ed)[1] > before[1] + 5
+    table_action(ed, 'Delete row')
+    now = col_widths(ed)
+    assert max(abs(a - b) for a, b in zip(before, now)) <= 1, (before, now)
+
+
+@test(backends=['wasm'])
+def what_is_in_a_cell_counts_with_its_looks(ed):
+    ed.page.set_viewport_size({'width': 390, 'height': 800})
+    ed.open()
+    word = 'Accommodation'
+    for cell in (f'<h2>{word}</h2>', f'<ul><li><ul><li>{word}</li></ul></li></ul>', f'<p><b>Accommo</b><i>dation</i></p>',
+                 f'<p><span style="font-size: 24pt">{word}</span></p>', f'<p>iiiiiiiiiiiiiiiii <code>{word}</code></p>'):
+        ed.js('(h) => tpw.ed.setHTML(h)', f'<table><tr><td>a</td><td>{cell}</td><td>c</td><td>d</td></tr><tr><td>1</td><td>2</td><td>3</td><td>4</td></tr></table>')
+        lines = ed.js(f"""() => {{
+          const td = {TABLE}.querySelectorAll('td')[1];
+          const texts = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+          const tops = new Set();
+          const r = document.createRange();
+          while (texts.nextNode()) {{
+            r.selectNodeContents(texts.currentNode);
+            for (const b of r.getClientRects()) if (!texts.currentNode.data.includes('iii ')) tops.add(Math.round(b.bottom / 6));
+          }}
+          return tops.size;
+        }}""")
+        eq(lines, 1, cell)
+
+
+@test(backends=['wasm'])
+def a_merged_cell_shares_its_word_among_its_columns(ed):
+    ed.page.set_viewport_size({'width': 390, 'height': 800})
+    ed.open()
+    ed.js('(h) => tpw.ed.setHTML(h)', '<table><tr><td rowspan="2">a</td><td colspan="2"><h1>Responsibilities</h1></td><td>Distance</td></tr>'
+          '<tr><td>b</td><td>c</td><td>d</td></tr><tr><td>1</td><td>2</td><td>3</td><td>4</td></tr></table>')
+    eq(broken(ed), [])
+    widths = col_widths(ed)
+    assert abs(widths[1] - widths[2]) < 1 and widths[1] > widths[0] + 20, widths
+
+
+@test(backends=['wasm'])
+def a_width_somebody_set_stays(ed):
+    ed.page.set_viewport_size({'width': 1200, 'height': 800})
+    lay_out(ed, [['Accommodation', 'b', 'c'], ['1', '2', '3']])
+    set_widths = lambda w: ed.js("""(w) => {
+      const { editor, view } = tpw;
+      const grid = editor.tableAt(view.leaves.find((l) => l.text === 'b').start);
+      editor.tableSetColumnWidths(grid.open, w, 0, 0);
+      view.refresh();
+    }""", w)
+    set_widths([72, 300, 300])
+    eq([round(w) for w in col_widths(ed)], [72, 300, 300])
+    eq(broken(ed), ['Accommodation'])
+    ed.page.set_viewport_size({'width': 390, 'height': 800})
+    ed.page.wait_for_selector('.tpw-table-wide')
+    assert abs(col_widths(ed)[0] - 72) <= 1, 'no wider than it was set'
+    # One wide enough for its word on a full page is so here.
+    set_widths([150, 261, 261])
+    eq(broken(ed), [])
+
+
+@test
+def a_drag_beside_a_long_word_stays_where_it_was_dropped(ed):
+    ed.page.set_viewport_size({'width': 390, 'height': 800})
+    lay_out(ed, [['Accommodation', 'Responsibilities', 'Transportation'], ['r1c0', 'r1c1', 'r1c2']])
+    before = col_widths(ed)
+    assert scrolls(ed)
+    x, y = ed.js("""(() => {
+      const td = tpw.view.leaves.find((l) => l.text === 'r1c0').el.closest('td').getBoundingClientRect();
+      return [td.right, td.top + td.height / 2];
+    })()""")
+    m = ed.page.mouse
+    m.move(x - 1, y)
+    m.down()
+    m.move(x - 41, y, steps=4)
+    m.up()
+    after = col_widths(ed)
+    assert abs(before[0] - 40 - after[0]) <= 2 and abs(before[1] + 40 - after[1]) <= 2 and abs(before[2] - after[2]) <= 2, (before, after)
+    eq(broken(ed), ['Accommodation'], 'as somebody wants it')
 
 
 if __name__ == '__main__':

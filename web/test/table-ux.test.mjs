@@ -81,11 +81,30 @@ test('columnPixels keeps a narrow column readable at the cost of the others', ()
   assert.equal(Math.round(px.reduce((a, b) => a + b, 0)), 335);
 });
 
+test('columnPixels gives a column what its longest word needs', () => {
+  assert.equal(columnPixels(undefined, 4, 400, [90, 100, 20, 60]), null, 'an equal share is enough');
+  assert.deepEqual(columnPixels(undefined, 4, 400, [130, 20, 20, 20]), [130, 90, 90, 90]);
+  assert.deepEqual(columnPixels(undefined, 4, 350, [40, 100, 130, 110]), [48, 100, 130, 110], 'the table scrolls');
+});
+
+test('columnPixels makes a column no wider for its words than it was set', () => {
+  assert.equal(columnPixels('72,300,300', 3, 672, [120, 20, 20]), null);
+  assert.deepEqual(columnPixels('72,300,300', 3, 350, [120, 20, 20]).map(Math.round), [72, 139, 139]);
+  assert.deepEqual(columnPixels('172,250,250', 3, 350, [120, 160, 160]).map(Math.round), [172, 250, 250], 'as it was set');
+  assert.deepEqual(columnPixels('1000,1000,1000', 3, 350, [120, 160, 160]).map(Math.round), [224, 224, 224], 'a full page');
+});
+
 test('a drag in a table that scrolls stores what is drawn after it', () => {
   const drawn = columnPixels(undefined, 8, 350);
   for (const dx of [60, -60, 20]) {
     const next = resizeColumns(drawn, 2, dx);
     assert.deepEqual(columnPixels(next.join(','), 8, 350).map(Math.round), next);
+  }
+  const words = [100, 180, 150, 90];
+  const wide = columnPixels(undefined, 4, 350, words);
+  for (const dx of [40, -40, 20]) {
+    const next = resizeColumns(wide, 1, dx);
+    assert.deepEqual(columnPixels(next.join(','), 4, 350, words).map(Math.round), next);
   }
 });
 

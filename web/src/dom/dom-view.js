@@ -22,6 +22,7 @@ import { textDelta, tableModel } from '../plugins/table-model.js';
 import * as tableOps from '../plugins/table-ops.js';
 import { changeTable } from './table-commands.js';
 import { CellSelection } from './cell-selection.js';
+import { forgetWords, wordsChanged } from './long-words.js';
 import { fitTables, keepFocusOff, markMore, clipToTable, scrollTableTo } from './wide-table.js';
 import { CutComments } from './cut-comments.js';
 import { ContentsBlocks, withContents } from './contents.js';
@@ -1074,6 +1075,15 @@ export class DomView {
       this._followCaret();
     });
     this._sizes.observe(this.root);
+    // The words of a table are as wide as the font that shows them.
+    this.doc.fonts?.addEventListener('loadingdone', () => {
+      const tables = this._tables();
+      for (const t of tables) {
+        forgetWords(t);
+        t.tpwRoom = null;
+      }
+      if (tables.length) fitTables(tables, this.root);
+    }, { signal: this._scrolls.signal });
     this._sized = new WeakSet();
     this._leftAt = new WeakMap();
     // The window has no size an observer could watch.
@@ -2809,6 +2819,13 @@ export class DomView {
       }
     }
     row.el.tpwRow = row;
+    if (row.depth > 0 && wordsChanged(row.el)) {
+      const table = this._tables().find((t) => t.contains(row.el));
+      if (table) {
+        table.tpwRoom = null;
+        fitTables([table], this.root);
+      }
+    }
     this.leaves[at] = row;
     // A table, row or cell around the block keeps the text it was read with,
     // which nothing takes from a drawn row.
@@ -2915,6 +2932,13 @@ export class DomView {
       });
       drawn.forEach(boxAtom);
       const tables = this._tables(next);
+      // A table that something was drawn in, or taken from, may need wider
+      // columns for its words or do with narrower ones.
+      let table = null;
+      for (let k = 0; k < n && k <= n - s && (p < n - s || p < m - s); k++) {
+        if (next[k].depth <= 0) table = tables.includes(next[k].el) ? next[k].el : null;
+        if (table && k >= p - 1) table.tpwGroups = table.tpwRoom = null;
+      }
       if (tables.some((t) => !t.tpwRoom)) fitTables(tables, this.root);
       for (const { el, idx } of fresh) {
         if (!el.classList.contains('tpw-table-wide')) continue;

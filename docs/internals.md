@@ -219,7 +219,7 @@ Both logs are short. An answer without a range means they no longer reach back t
 
 `DomView._sync` draws. If the change is inside one drawn block, `_syncText` redraws that block. Otherwise it compares the blocks before and after by a signature, keeps the equal ones at both ends and builds the rest.
 
-Above 2,000 blocks (`virtualizeAbove`) only the blocks near the screen and those of the selection are in the DOM. `HeightMap` estimates the height of the others, and spacers take their place. So never look for a block in the DOM: ask `view.index` or the core. A table is always drawn whole.
+Above 2,000 blocks (`virtualizeAbove`) only the blocks near the screen and those of the selection are in the DOM. `HeightMap` estimates the height of the others, and spacers take their place. So never look for a block in the DOM: ask `view.index` or the core. A table is always drawn whole, and the longest words in it decide how narrow its columns may get ([long-words.js](../web/src/dom/long-words.js)).
 
 Highlights use the CSS Custom Highlight API and add no elements.
 

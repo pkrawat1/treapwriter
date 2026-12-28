@@ -550,6 +550,7 @@ The browser tests run in Chrome and in Firefox on a Mac, with a touch screen onl
 
 ## Limits
 
+- A table whose columns would be narrower than their longest word scrolls sideways on the screen, instead of breaking the word. Words of more than 24 letters may still break, and so do those in a column that somebody made narrower than they are. On paper all columns share the width of the page.
 - Find searches the source text of a formula or picture, not what it shows.
 - A comment has at most 4,000 characters, and the same words, picture or formula at most eight comments. Whoever makes a ninth is told so, and what they wrote waits for other words.
 - The server takes at most 256 MB in one submit, with ten minutes to arrive while others wait for it, and 64 MB in one edit. A document keeps at most 32 MB of comment operations. A batch is refused if it could leave one block or one run of text with more than 64 attributes that are not the editor's own (`x-` keys, and keys this version does not know).

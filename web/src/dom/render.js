@@ -393,7 +393,7 @@ function placeTable(rows, i, opts, usedLists) {
   if (table.tpwColKey !== colKey) {
     // Shares of the text column, from the colwidths attribute when it has
     // one per column; table-layout: fixed keeps typing in one cell from
-    // resizing the others.
+    // resizing the others, but for a word that would break (fitTables).
     const was = table.tpwColgroup.children;
     const colEls = columnPercents(attrs.colwidths, cols).map((pct, k) => {
       const col = table.ownerDocument.createElement('col');

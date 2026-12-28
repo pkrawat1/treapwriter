@@ -4,6 +4,7 @@
 // Nothing is added around the table, so what walks the DOM sees the same tree.
 // Only the screen gets this (dom.css). Print and export keep the shares.
 import { columnPercents, storedWidths, MIN_COLUMN } from './table-grid.js';
+import { forgetWords, wordWidths } from './long-words.js';
 
 // Columns that would be narrower than LEAST, a few letters, are READABLE.
 const LEAST = 48;
@@ -14,18 +15,34 @@ const PAGE = 672;
 const FADE = 20;
 
 // Pixel widths for `n` columns in `room` pixels, or null when the shares that
-// columnPercents gives do.
-export function columnPixels(colwidths, n, room) {
+// columnPercents gives do. `words` is what each column needs to show its
+// longest word in one piece. A column somebody set gets that much too, but no
+// more than it was set to.
+export function columnPixels(colwidths, n, room, words = null) {
   const share = columnPercents(colwidths, n).map((p) => p / 100);
   const stored = storedWidths(colwidths, n);
   const sum = stored?.reduce((a, b) => a + b, 0) ?? 0;
   // Narrower than a drag can make them, they are ratios and not pixels.
   const own = sum >= n * MIN_COLUMN;
-  let total = room;
-  // What a drag stored in this window is what is drawn after it.
-  if (room < n * LEAST) total = Math.max(room, own ? Math.min(sum, n * READABLE) : n * READABLE);
   // A column somebody made narrow on a full page may stay that narrow.
-  const least = share.map((s, i) => Math.min(LEAST, own ? stored[i] : LEAST, s * PAGE));
+  const legible = share.map((s, i) => Math.min(LEAST, own ? stored[i] : LEAST, s * PAGE));
+  const least = legible.map((w, i) => {
+    const most = own ? stored[i] : stored ? share[i] * PAGE : Infinity;
+    return Math.max(w, Math.min(words?.[i] ?? 0, most));
+  });
+  const need = least.reduce((a, b) => a + b, 0);
+  let total = room;
+  if (room < n * LEAST || need > room) {
+    let most = room < n * LEAST ? n * READABLE : 0;
+    // What a drag stored in this window is what is drawn after it, and nothing
+    // is drawn wider than it was set, or than a full page if its words do
+    // with that.
+    if (own) {
+      if (least.some((w, i) => w > legible[i])) most = Math.max(most, PAGE, legible.reduce((a, w, i) => a + Math.max(w, words?.[i] ?? 0), 0));
+      most = Math.min(sum, most);
+    }
+    total = Math.max(room, need, most);
+  }
   const out = share.map((s) => s * total);
   if (out.every((w, i) => w >= least[i] - 0.5)) return total === room ? null : out;
   // The others give up what the narrow ones need.
@@ -47,14 +64,19 @@ export function columnPixels(colwidths, n, room) {
 // inside a cell renders as the cell's own paragraphs.
 export function fitTables(tables, root) {
   if (!tables.length) return;
-  const { paddingLeft, paddingRight } = root.ownerDocument.defaultView.getComputedStyle(root);
+  const { paddingLeft, paddingRight, fontSize, fontFamily } = root.ownerDocument.defaultView.getComputedStyle(root);
+  const font = `${fontSize} ${fontFamily}`;
   const room = root.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
   if (!(room > 0)) return;
   for (const table of tables) {
     if (table.tpwRoom === room) continue;
     table.tpwRoom = room;
     const cols = [...table.tpwColgroup.children];
-    const px = cols.length ? columnPixels(table.tpwRow?.attrs?.colwidths, cols.length, room) : null;
+    if (table.tpwFont !== font) forgetWords(table);
+    table.tpwFont = font;
+    // One wider than what shows of the table would never be seen whole.
+    const words = wordWidths(table, cols.length).map((w) => Math.min(w, room - 2 * FADE));
+    const px = cols.length ? columnPixels(table.tpwRow?.attrs?.colwidths, cols.length, room, words) : null;
     table.classList.toggle('tpw-table-wide', Boolean(px));
     // Half of each outer border lies outside the columns, which would make a
     // table that just fits scroll by a pixel.
