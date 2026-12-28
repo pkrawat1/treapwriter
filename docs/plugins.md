@@ -135,7 +135,7 @@ A decoration is colour or underline over text, which the document knows nothing 
 ```js
 ed.view.use({
   name: 'todo',
-  highlights: { todo: 'background-color: #fff3a3' },
+  highlights: { todo: 'background-color: #fff3a3; color: #3d3000' },
   decorate: (view, { from, to }) => view.textBlocks(from, to).flatMap(({ text, pos }) =>
     [...text.matchAll(/TODO/g)].map((m) => ({ from: pos + m.index, to: pos + m.index + 4, name: 'todo' }))),
 });
