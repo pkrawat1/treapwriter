@@ -221,7 +221,7 @@ ${body}
     title: 'Guides - Treapwriter',
     description: 'The guides to Treapwriter.',
     head: sheet('site/site.css', '../'),
-    body: `<main id="main" class="prose alone" tabindex="-1"><h1>Guides</h1><ul>${GUIDES.map((g) => `<li><p><a href="${g.name}.html">${g.menu}</a></p><p>${g.description}</p></li>`).join('')}</ul></main>`,
+    body: `<main id="main" class="prose alone" tabindex="-1"><h1>Guides</h1><ul>${GUIDES.map((g) => `<li><a href="${g.name}.html">${g.menu}</a><br />${g.description}</li>`).join('')}</ul></main>`,
   });
 }
 

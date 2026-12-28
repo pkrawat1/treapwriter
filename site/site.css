@@ -26,6 +26,13 @@
   --tpw-app-bg: light-dark(#eef0ed, #0c100f);
   --tpw-pane-bg: light-dark(#f3f4f1, #0c100f);
   --tpw-page-bg: light-dark(#fff, #171d1c);
+  --tpw-surface: light-dark(#fff, #1f2625);
+  --tpw-control-bg: light-dark(#f6f8f6, #2a3331);
+  --tpw-hover-bg: light-dark(#eef0ed, #323c3a);
+  --tpw-border: light-dark(#d3d8d4, #3d4845);
+  --tpw-code-bg: light-dark(#f6f8f6, #1f2725);
+  --tpw-code-inline-bg: light-dark(#eff1ee, #2b3432);
+  --tpw-header-row-bg: light-dark(#f3f4f1, #262e2c);
 }
 
 :root[data-theme='light'] {
@@ -337,6 +344,10 @@ input:is([type='range'], [type='checkbox']) {
   .columns {
     grid-template: 1fr 1fr / 1fr;
   }
+}
+
+.alone li + li {
+  margin-top: 1rem;
 }
 
 .offstage {
